@@ -1,3 +1,41 @@
+# WallForge RC2 — installation and operation
+
+Released 2026-12-04: [v0.1.0-rc.2](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0-rc.2). Experimental read-only preview, Ubuntu 24.04 x86_64 Docker only. Do not run installer directly on a host or expose publicly. No SDK or Node required for the binary package.
+
+## Download and verify
+```bash
+mkdir -p wallforge-rc2 && cd wallforge-rc2
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0-rc.2/wallforge-local-preview-linux-x64.tar.gz
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0-rc.2/SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
+mkdir bundle
+tar -xzf wallforge-local-preview-linux-x64.tar.gz -C bundle
+```
+Expected archive SHA256: `593312bfd6e833501595eff0fec9494e753f50c99ec745df626a7b6a5a00364b`. Stop on mismatch.
+
+## Install and start
+On a disposable Linux Docker host with Docker installed, run:
+```bash
+docker run -d --name wallforge-rc2 --cap-add NET_ADMIN \
+  -p 127.0.0.1:5443:5443 -v "$PWD/bundle:/bundle:ro" \
+  ubuntu:24.04 sleep infinity
+docker exec -it wallforge-rc2 bash /bundle/install.sh
+docker exec -d wallforge-rc2 bash /opt/wallforge/start.sh
+docker cp wallforge-rc2:/opt/wallforge/tls/localhost.crt ./localhost.crt
+curl --cacert localhost.crt https://localhost:5443/api/health
+```
+Set a unique disposable password when prompted for wfadmin. Verify the local certificate and trust it only for the test browser/profile; open https://localhost:5443 and sign in as wfadmin. Never disable TLS verification. The certificate is self-signed, valid 14 days. The installer preserves existing wfadmin credentials on reinstall. Admin can view audit; viewer can view inventory only. Neither can modify UFW or users. Root is denied. To authorize another existing local non-system account inside the container use `docker exec wallforge-rc2 usermod -aG wallforge-viewer USERNAME`.
+
+## Troubleshooting and rollback
+Check `docker ps -a`, `docker exec wallforge-rc2 ufw status numbered`, and the HTTPS health command above. If startup fails, run the start script in foreground after stopping the existing service/container process. HTTP 429 means wait at least one minute before retrying login; do not weaken the limiter. 401 means verify credentials/group membership; 403 means insufficient role or HTTPS requirement. To stop: `docker stop wallforge-rc2`. To restart: `docker start wallforge-rc2` then `docker exec -d wallforge-rc2 bash /opt/wallforge/start.sh`. To remove the disposable installation: `docker rm -f wallforge-rc2` (destroys container-local state and keys; retain only necessary evidence securely). Remove the test certificate from the browser trust store. No host firewall changes are required.
+
+## Verification and limitations
+[Main CI run 93](https://github.com/mehrdadbahrainy/wallforge/actions/runs/47364967856): all six jobs succeeded, including checksum verification, install/reinstall and exact artifact tests, followed by publication of the same archive. Source commit 6b46926046d9c98bcd58143a34ce3597a2b98500. Independent review, measured full coverage, external IPv6 traffic, actual systemd boot/reboot and durable journald remain unverified. In-memory audit resets on service restart. No production deployment, firewall editing, LDAP/AD or user management. Earlier lab evidence is historical, not a new RC2 test.
+
+---
+
+## Historical source-build guide (pre-release)
+
 # WallForge v0.1.0 development installation (Ubuntu)
 
 > **Developer preview only — not a public production release.** All host-affecting tests must use a disposable Ubuntu VM or a machine with out-of-band console access. This version is read-only and must never be opened directly to the public Internet.
