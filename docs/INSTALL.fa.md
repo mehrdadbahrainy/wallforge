@@ -1,3 +1,41 @@
+# راهنمای نصب و راه‌اندازی وال‌فورج RC2
+
+نسخه آزمایشی فقط‌خواندنی [v0.1.0-rc.2](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0-rc.2) در ۴ دسامبر ۲۰۲۶ منتشر شد. بسته فقط برای محیط آزمایشی Docker روی Ubuntu 24.04 معماری x86_64 است؛ روی میزبان مستقیم نصب نکنید و در اینترنت عمومی قرار ندهید. برای بسته آماده نیازی به SDK دات‌نت یا Node نیست.
+
+## دریافت و اعتبارسنجی
+```bash
+mkdir -p wallforge-rc2 && cd wallforge-rc2
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0-rc.2/wallforge-local-preview-linux-x64.tar.gz
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0-rc.2/SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
+mkdir bundle
+tar -xzf wallforge-local-preview-linux-x64.tar.gz -C bundle
+```
+هش مورد انتظار: `593312bfd6e833501595eff0fec9494e753f50c99ec745df626a7b6a5a00364b`. در صورت عدم تطابق ادامه ندهید.
+
+## نصب و اجرا
+روی میزبان آزمایشی دارای Docker:
+```bash
+docker run -d --name wallforge-rc2 --cap-add NET_ADMIN \
+  -p 127.0.0.1:5443:5443 -v "$PWD/bundle:/bundle:ro" \
+  ubuntu:24.04 sleep infinity
+docker exec -it wallforge-rc2 bash /bundle/install.sh
+docker exec -d wallforge-rc2 bash /opt/wallforge/start.sh
+docker cp wallforge-rc2:/opt/wallforge/tls/localhost.crt ./localhost.crt
+curl --cacert localhost.crt https://localhost:5443/api/health
+```
+هنگام درخواست رمز، برای wfadmin رمز آزمایشی یکتا تعیین کنید. گواهی محلی خودامضا (اعتبار ۱۴ روز) را پس از بررسی فقط در مرورگر آزمایشی مورد اعتماد قرار دهید. نشانی https://localhost:5443 را باز کنید و با wfadmin وارد شوید. بررسی TLS را غیرفعال نکنید. نصب مجدد رمز موجود را حفظ می‌کند. مدیر مشاهده گزارش رخدادها و بازدیدکننده مشاهده اطلاعات را دارد؛ هیچ‌کدام اجازه تغییر فایروال یا کاربران ندارند. ورود root ممنوع است. برای دادن مجوز مشاهده به حساب محلی غیرسیستمی موجود داخل کانتینر: `docker exec wallforge-rc2 usermod -aG wallforge-viewer USERNAME`.
+
+## عیب‌یابی و حذف
+با `docker ps -a` وضعیت کانتینر و با `docker exec wallforge-rc2 ufw status numbered` وضعیت فایروال آزمایشی را بررسی کنید. دستور health بالا اتصال HTTPS را بررسی می‌کند. خطای 429: حداقل یک دقیقه صبر و دوباره تلاش کنید؛ محدودیت امنیتی را تغییر ندهید. خطای 401: رمز و گروه کاربر؛ خطای 403: سطح دسترسی یا HTTPS را بررسی کنید. توقف: `docker stop wallforge-rc2`. اجرای مجدد: `docker start wallforge-rc2` و سپس `docker exec -d wallforge-rc2 bash /opt/wallforge/start.sh`. حذف کامل محیط آزمایشی: `docker rm -f wallforge-rc2` (اطلاعات و کلیدهای داخل کانتینر حذف می‌شوند). گواهی آزمایشی را از فهرست اعتماد مرورگر حذف کنید. نیازی به تغییر فایروال میزبان نیست.
+
+## نتیجه تست و محدودیت‌ها
+[اجرای ۹۳ گیت‌هاب](https://github.com/mehrdadbahrainy/wallforge/actions/runs/47364967856): هر شش مرحله موفق، شامل بررسی هش، نصب و نصب مجدد و تست خود بسته، سپس انتشار همان بسته. کامیت انتشار: 6b46926046d9c98bcd58143a34ce3597a2b98500. پوشش کامل کد، بررسی مستقل امنیتی، ترافیک خارجی IPv6، بوت و ریبوت واقعی systemd و ماندگاری journald تأیید نشده‌اند. گزارش رخدادهای پنل در حافظه است و با اجرای مجدد سرویس پاک می‌شود. مدیریت نوشتنی فایروال و کاربران و LDAP/AD وجود ندارد. این نسخه برای محیط عملیاتی نیست.
+
+---
+
+## آرشیو راهنمای ساخت از سورس (پیش از انتشار)
+
 # نصب آزمایشی WallForge نسخه 0.1.0 روی اوبونتو
 
 > این نسخه هنوز برای انتشار عمومی و استفاده روی سرور عملیاتی تایید نشده است. آزمایش‌های واقعی PAM و UFW را روی ماشین مجازی اوبونتو انجام دهید.
