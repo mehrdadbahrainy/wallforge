@@ -4,7 +4,18 @@ All notable changes to WallForge will be documented here.
 
 This project follows [Semantic Versioning](https://semver.org/) and a versioned [roadmap](docs/ROADMAP.md). Use the categories **Added**, **Changed**, **Fixed**, **Security**, **Breaking**, and **Known issues** where relevant.
 
-> **No version of WallForge has been released yet.** Entries below are unreleased development work only, not shipped capabilities.
+## [0.1.0-rc.2] - 2026-12-04
+
+Published [v0.1.0-rc.2](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0-rc.2) by GitHub Actions on main commit `6b46926046d9c98bcd58143a34ce3597a2b98500`. [Run 93](https://github.com/mehrdadbahrainy/wallforge/actions/runs/47364967856): six successful jobs (API, Angular, Linux integration, package build, exact artifact validation, publication). Archive 48,901,399 bytes; SHA256 `593312bfd6e833501595eff0fec9494e753f50c99ec745df626a7b6a5a00364b`. The earlier HTTP 429 test collision was resolved by isolating the login-budget suite in a fresh service process; security limits retained. Independent security review, full measured coverage, external IPv6 traffic and real systemd/reboot/journal persistence remain unverified. Historical RC1 evidence below is not RC2 evidence.
+
+### Added
+- Published read-only PAM/UFW/user inventory and SVG UI preview, with checksummed Linux x64 package.
+### Fixed
+- Isolated consecutive login test suites without weakening rate limiting.
+### Known issues
+- Docker preview only; not production-ready.
+
+> Historical development notes follow.
 
 ## [Unreleased]
 
