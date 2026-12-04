@@ -184,6 +184,9 @@ jobs:
           docker exec -d wf-ci bash /opt/wallforge/start.sh
           docker exec wf-ci python3 /tests/supplemental-container.py
           docker exec -e WALLFORGE_DISPOSABLE_LAB=1 wf-ci python3 /tests/pam-policy-container.py
+          # Run the login-budget suite against a fresh service process in the disposable lab.
+          docker restart wf-ci
+          docker exec -d wf-ci bash /opt/wallforge/start.sh
           docker exec wf-ci python3 /tests/local-container.py
   publish-preview:
     name: Publish v0.1.0-rc.2 preview
