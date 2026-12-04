@@ -154,3 +154,55 @@ jobs:
             SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
+
+  artifact-validation:
+    runs-on: ubuntu-24.04
+    needs: [local-preview-bundle]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v4
+        with:
+          name: wallforge-local-preview-linux-x64
+          path: bundle
+      - name: Verify and install exact release artifact in disposable Ubuntu
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          mkdir -p unpacked
+          tar -xzf bundle/wallforge-local-preview-linux-x64.tar.gz -C unpacked
+          dotnet publish tests/WallForge.LinuxIntegration/WallForge.LinuxIntegration.csproj -c Release -r linux-x64 --self-contained true -o harness
+          docker run -d --name wf-ci --cap-add NET_ADMIN -v "$PWD/unpacked:/bundle:ro" -v "$PWD/harness:/tmp/wallforge-validation-integration:ro" -v "$PWD/tests/e2e:/tests:ro" ubuntu:24.04 sleep infinity
+          trap 'docker rm -f wf-ci' EXIT
+          docker exec wf-ci bash -c 'useradd -m -s /bin/bash wfadmin; printf "wfadmin:%s\n" "$(openssl rand -hex 24)" | chpasswd' || docker exec wf-ci id wfadmin
+          docker exec wf-ci bash /bundle/install.sh
+          docker exec wf-ci bash /bundle/install.sh
+          docker exec wf-ci apt-get update -qq
+          docker exec wf-ci apt-get install -y -qq python3
+          docker exec -d wf-ci bash /opt/wallforge/start.sh
+          docker exec wf-ci python3 /tests/supplemental-container.py
+          docker exec -e WALLFORGE_DISPOSABLE_LAB=1 wf-ci python3 /tests/pam-policy-container.py
+          docker exec wf-ci python3 /tests/local-container.py
+  publish-preview:
+    name: Publish v0.1.0-rc.2 preview
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [artifact-validation]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wallforge-local-preview-linux-x64
+      - name: Verify checksum and publish candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          if gh release view v0.1.0-rc.2 >/dev/null 2>&1; then exit 0; fi
+          gh release create v0.1.0-rc.2 wallforge-local-preview-linux-x64.tar.gz SHA256SUMS.txt --target "$RELEASE_COMMIT" --prerelease --title "WallForge v0.1.0-rc.2" --notes "Experimental read-only Linux x64 Docker preview. Automated CI and package validation passed. Independent security review, real VM reboot/systemd, external IPv6 and measured full coverage remain unverified. Not for production."
