@@ -1,3 +1,7 @@
+## RC2 publication — 2026-12-04
+
+Published [v0.1.0-rc.2](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0-rc.2) by GitHub Actions on main commit `6b46926046d9c98bcd58143a34ce3597a2b98500`. [Run 93](https://github.com/mehrdadbahrainy/wallforge/actions/runs/47364967856): six successful jobs (API, Angular, Linux integration, package build, exact artifact validation, publication). Archive 48,901,399 bytes; SHA256 `593312bfd6e833501595eff0fec9494e753f50c99ec745df626a7b6a5a00364b`. The earlier HTTP 429 test collision was resolved by isolating the login-budget suite in a fresh service process; security limits retained. Independent security review, full measured coverage, external IPv6 traffic and real systemd/reboot/journal persistence remain unverified. Historical RC1 evidence below is not RC2 evidence.
+
 # Active UFW Docker acceptance — 2026-11-27
 **UFW enabled successfully in the existing Ubuntu container. PRE-RELEASE ONLY; stable gates remain open.**
 
