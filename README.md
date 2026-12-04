@@ -5,7 +5,13 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall and local Linux access management**.
 
 > [!WARNING]
-> **v0.1.0 development implementation is under review, NOT RELEASED.** GitHub Actions builds Angular and .NET and passes Ubuntu 24.04 PAM/UFW and authenticated HTTPS API integration tests, but manual installation, browser testing and a security review remain mandatory. Never expose an early build directly to the public internet.
+> **RC2 is published as an experimental read-only Docker preview.** GitHub Actions builds Angular and .NET and passes Ubuntu 24.04 PAM/UFW and authenticated HTTPS API integration tests, but manual installation, browser testing and a security review remain mandatory. Never expose an early build directly to the public internet.
+
+## Download RC2
+
+[Release](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0-rc.2) · [English installation](docs/INSTALL.en.md) · [راهنمای فارسی](docs/INSTALL.fa.md) · [CI evidence](https://github.com/mehrdadbahrainy/wallforge/actions/runs/47364967856)
+
+Ubuntu 24.04 x86_64 disposable Docker only; verify SHA256 before installation. Not for production.
 
 ## Architecture (planned)
 
@@ -53,7 +59,7 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 
 **وال‌فورج** یک پروژه متن‌باز برای مدیریت امن فایروال اوبونتو و دسترسی کاربران محلی لینوکس است.
 
-**وضعیت فعلی: پیش‌نمایش توسعه 0.1.0، در حال بررسی و بدون انتشار تاییدشده.**
+**وضعیت فعلی: نسخه آزمایشی فقط‌خواندنی RC2 منتشر شده است.**
 
 - رابط کاربری: Angular و TypeScript
 - API: ASP.NET Core
@@ -90,4 +96,4 @@ cd frontend && npm install && npm run typecheck && npm run build
 
 ## v0.1.0 local validation and review candidate
 
-Local validation evidence and release blockers: [test report](docs/TEST_REPORT_v0.1.0.md), [resolved/pending issues](docs/ISSUES_v0.1.0.md), [release checklist](docs/RELEASE_CHECKLIST_v0.1.0.md), [CI status](docs/CI_STATUS_v0.1.0.md), and [unpublished candidate notes](docs/RELEASE_NOTES_v0.1.0.md). The original owner-approved raster assets are preserved; header/login now use transparent SVG derivatives with a responsive header. See [branding provenance](docs/BRANDING.md). The Production v0.1.0-rc.1 Linux x64 package was installed in the existing isolated Ubuntu Docker lab:87 automated/package checks and13 Chrome UI scenarios passed. See [RC installation guide](docs/INSTALL_v0.1.0-rc.1.fa.md). **Pre-release prepared, unpublished; stable release blocked by independent review and real Ubuntu VM acceptance.**
+Local validation evidence and release blockers: [test report](docs/TEST_REPORT_v0.1.0.md), [resolved/pending issues](docs/ISSUES_v0.1.0.md), [release checklist](docs/RELEASE_CHECKLIST_v0.1.0.md), [CI status](docs/CI_STATUS_v0.1.0.md), and [unpublished candidate notes](docs/RELEASE_NOTES_v0.1.0.md). The original owner-approved raster assets are preserved; header/login now use transparent SVG derivatives with a responsive header. See [branding provenance](docs/BRANDING.md). The Production v0.1.0-rc.1 Linux x64 package was installed in the existing isolated Ubuntu Docker lab:87 automated/package checks and13 Chrome UI scenarios passed. See [RC installation guide](docs/INSTALL_v0.1.0-rc.1.fa.md). **RC1 historical evidence; RC2 is now published. Stable release remains blocked.**
