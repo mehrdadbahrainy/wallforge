@@ -16,7 +16,30 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet tool install --global dotnet-coverage
       - run: dotnet build tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -c Release
+      - name: Provision real PAM and UFW on disposable GitHub runner
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ufw libpam0g-dev gcc openssl
+          sudo install -d -m 0755 /usr/local/libexec
+          gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o /tmp/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          sudo install -o root -g root -m 0755 /tmp/wallforge-pam-auth /usr/local/libexec/wallforge-pam-auth
+          sudo install -o root -g root -m 0644 ops/pam.d/wallforge /etc/pam.d/wallforge
+          sudo groupadd --force wallforge-admin
+          sudo groupadd --force wallforge-viewer
+          sudo useradd -m -s /bin/bash -G wallforge-admin wfcoverage
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          printf 'wfcoverage:%s\n' "$password" | sudo chpasswd
+          echo "WF_TEST_PASSWORD=$password" >> "$GITHUB_ENV"
+          echo "WF_REAL_PAM_TEST=1" >> "$GITHUB_ENV"
+          sudo /usr/sbin/ufw status numbered
       - run: dotnet-coverage collect "dotnet run --no-build -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj" -f cobertura -o coverage.xml
+      - name: Remove disposable test account
+        if: always()
+        run: |
+          if id wfcoverage >/dev/null 2>&1; then sudo userdel -r wfcoverage; fi
+          sudo rm -f /usr/local/libexec/wallforge-pam-auth /etc/pam.d/wallforge
       - run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
