@@ -97,6 +97,23 @@ jobs:
             }
           }
           JS
+          node --input-type=module <<'JS'
+          import {readFileSync,readdirSync} from 'node:fs';
+          import ts from 'typescript';
+          const source=readFileSync('.wallforge-component-tests/component.mjs','utf8');
+          const ast=ts.createSourceFile('component.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+          const cls=ast.statements.find(s=>ts.isClassDeclaration(s)&&s.name?.text==='AppComponent');
+          if(!cls)throw Error('Missing production AppComponent class');
+          const start=cls.getStart(ast), end=cls.end;
+          const scripts=readdirSync('v8-coverage').flatMap(file=>JSON.parse(readFileSync('v8-coverage/'+file,'utf8')).result).filter(s=>s.url.endsWith('/.wallforge-component-tests/component.mjs'));
+          if(scripts.length!==1)throw Error('Expected exactly one instrumented component module');
+          const ranges=scripts[0].functions.flatMap(f=>f.ranges.map(r=>({...r,name:f.functionName}))).filter(r=>r.startOffset>=start&&r.endOffset<=end);
+          if(!ranges.length)throw Error('Missing component class V8 ranges');
+          const missed=ranges.filter(r=>!r.count);
+          console.log('Authored AppComponent V8 execution ranges:',ranges.length-missed.length,'/',ranges.length);
+          for(const r of missed)console.log('UNCOVERED authored range',r.name,JSON.stringify(source.slice(r.startOffset,r.endOffset)));
+          console.log('Compiler-generated decorator helper remains included in the separate full-module coverage report.');
+          JS
           rm -f .wallforge-component-tests/component.mjs
       - run: npm audit --audit-level=high
       - uses: actions/upload-artifact@v4
