@@ -180,4 +180,25 @@ insecure.Request.Scheme = "https";
 insecure.Request.Host = new Microsoft.AspNetCore.Http.HostString("localhost");
 insecure.Request.Headers.Origin = "https://other.example";
 Verify(!await CsrfGuard.ValidAsync(insecure, null!), "foreign origin CSRF rejected before validation");
+// Exercise persistent data protection and the fail-closed PAM process path.
+var keys = Path.Combine(Path.GetTempPath(), "wf-keys-" + Guid.NewGuid().ToString("N"));
+try
+{
+    Environment.SetEnvironmentVariable("WALLFORGE_KEYS_DIR", keys);
+    using var keyHost = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
+    using var keyClient = keyHost.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+    using var keyResponse = await keyClient.GetAsync("/api/auth/csrf");
+    Verify(keyResponse.IsSuccessStatusCode, "CSRF with persistent data protection");
+    Verify(Directory.Exists(keys) && Directory.GetFiles(keys, "*.xml").Length > 0, "data protection keys persisted");
+}
+finally
+{
+    Environment.SetEnvironmentVariable("WALLFORGE_KEYS_DIR", null);
+    if (Directory.Exists(keys)) Directory.Delete(keys, true);
+}
+if (OperatingSystem.IsLinux())
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    Verify(!await new PamAuthenticator().AuthenticateAsync("wf_nonexistent_test_account", "invalid-test-password", deadline.Token), "PAM broker rejects nonexistent account");
+}
 Console.WriteLine($"{count} WallForge smoke tests passed.");
