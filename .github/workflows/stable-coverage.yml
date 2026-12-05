@@ -118,3 +118,45 @@ jobs:
       - run: npm install --no-save --package-lock=false playwright@1.58.2
       - run: npx playwright install --with-deps chromium
       - run: node browser-readiness.mjs
+  combined-api-coverage:
+    runs-on: ubuntu-24.04
+    needs: [api-coverage, api-platform-coverage]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-smoke-coverage
+          path: linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-platform-coverage
+          path: windows
+      - name: Combine production source line hits across platforms
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          lines = {}
+          for path in ('linux/coverage.xml', 'windows/platform-coverage.xml'):
+              packages = ET.parse(path).findall("./packages/package[@name='WallForge.Api']")
+              assert packages, path
+              for package in packages:
+                  for cls in package.findall('./classes/class'):
+                      filename = cls.attrib['filename'].replace(chr(92), '/')
+                      filename = filename.split('/src/WallForge.Api/')[-1]
+                      for line in cls.findall('./lines/line'):
+                          key = (filename, int(line.attrib['number']))
+                          lines[key] = max(lines.get(key, 0), int(line.attrib['hits']))
+          assert lines
+          missing = sorted(k for k,v in lines.items() if not v)
+          result = f'Combined API source lines: {len(lines)-len(missing)}/{len(lines)} ({100*(len(lines)-len(missing))/len(lines):.2f}%)'
+          print(result)
+          with open('combined-api-coverage.txt','w') as f:
+              f.write(result + chr(10))
+              for name, line in missing:
+                  entry = f'UNCOVERED {name}:{line}'
+                  print(entry)
+                  f.write(entry + chr(10))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: combined-api-source-coverage
+          path: combined-api-coverage.txt
