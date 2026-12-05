@@ -311,6 +311,17 @@ Verify(unexpectedPropagated, "unexpected PAM cleanup errors not suppressed");
 bool killed = false;
 PamAuthenticator.CleanupProcess(() => killed = true);
 Verify(killed, "PAM cleanup invokes supplied termination action");
+
+var boundedAudit = new AuditStore(Microsoft.Extensions.Logging.Abstractions.NullLogger<AuditStore>.Instance);
+for (var index = 0; index < 300; index++) boundedAudit.Record("test", index.ToString());
+var recentBounded = boundedAudit.Recent();
+Verify(recentBounded.Length == 250 && recentBounded[0].Actor == "299" && recentBounded[^1].Actor == "50", "audit retention bounds and reverse chronology");
+using (var httpFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>())
+using (var httpClient = httpFactory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("http://localhost"), AllowAutoRedirect = false }))
+{
+    using var insecureCsrf = await httpClient.GetAsync("/api/auth/csrf");
+    Verify(insecureCsrf.StatusCode == System.Net.HttpStatusCode.Forbidden || insecureCsrf.StatusCode == System.Net.HttpStatusCode.TemporaryRedirect || insecureCsrf.StatusCode == System.Net.HttpStatusCode.PermanentRedirect, "HTTP never issues CSRF token");
+}
 Console.WriteLine($"{count} WallForge smoke tests passed.");
 
 sealed class ThrowingAntiforgery : Microsoft.AspNetCore.Antiforgery.IAntiforgery
