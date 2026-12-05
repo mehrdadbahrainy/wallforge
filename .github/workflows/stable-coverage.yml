@@ -54,6 +54,8 @@ jobs:
       - run: |
           set -o pipefail
           node --experimental-test-coverage --test --test-coverage-include='**/component.mjs' component-state.test.mjs | tee frontend-coverage.txt
+          grep -E 'component\.mjs[[:space:]]*\|' frontend-coverage.txt
+      - run: npm audit --audit-level=high
       - uses: actions/upload-artifact@v4
         if: always()
         with:
