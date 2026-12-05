@@ -1,7 +1,7 @@
 name: Stable readiness
 on:
   push:
-    branches: [test/stable-readiness]
+    branches: [test/stable-readiness, 'release/**']
   pull_request:
     branches: [main]
 permissions:
