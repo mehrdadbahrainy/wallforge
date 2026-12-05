@@ -45,6 +45,14 @@ Verify(UfwInspector.Parse("Status: inactive").Available && UfwInspector.Parse("S
 Verify(!UfwInspector.Parse("Status: unexpected").Available, "unknown firewall state fails closed");
 Verify(UfwInspector.Parse("STATUS: ACTIVE\r\n[ 1] 443/tcp (v6) ALLOW IN Anywhere (v6)\r\n").Rules.Length == 1, "IPv6 and CRLF firewall output");
 Verify(UfwInspector.Parse("Status: active\n[ malformed\n").Rules.Length == 0, "incomplete numbered rule ignored");
+// Resolve the repository explicitly: this project does not require a solution file.
+DirectoryInfo? repo = new DirectoryInfo(AppContext.BaseDirectory);
+while (repo is not null && !File.Exists(Path.Combine(repo.FullName, "src", "WallForge.Api", "WallForge.Api.csproj")))
+    repo = repo.Parent;
+if (repo is null) throw new InvalidOperationException("WallForge source root not found.");
+var apiRoot = Path.Combine(repo.FullName, "src", "WallForge.Api");
+Environment.SetEnvironmentVariable("ASPNETCORE_TEST_CONTENTROOT_WALLFORGE_API", apiRoot);
+Environment.SetEnvironmentVariable("DOTNET_TEST_CONTENTROOT_WALLFORGE_API", apiRoot);
 using (var factory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>())
 using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
 {
