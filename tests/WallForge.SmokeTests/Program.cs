@@ -279,6 +279,38 @@ if (OperatingSystem.IsLinux())
 Verify(!LinuxUserNames.IsValid(null), "null username rejected");
 Verify(!LinuxUserNames.IsValid("Alex"), "uppercase username rejected");
 Verify(!LinuxUserNames.IsValid("a$b"), "embedded machine account suffix rejected");
+
+foreach (var failure in new Exception[] { new IOException("private"), new System.ComponentModel.Win32Exception(13), new InvalidOperationException("private") })
+{
+    if (!OperatingSystem.IsLinux()) break;
+    var unavailable = await UfwInspector.GetStatusCoreAsync(_ => Task.FromException<(int,string)>(failure), CancellationToken.None);
+    Verify(!unavailable.Available && unavailable.Error == "The read-only firewall inspector is unavailable.", "UFW process failure sanitized: " + failure.GetType().Name);
+}
+if (OperatingSystem.IsLinux())
+{
+    var denied = await UfwInspector.GetStatusCoreAsync(_ => Task.FromResult((1,"private")), CancellationToken.None);
+    Verify(!denied.Available && denied.Error!.Contains("sudoers"), "UFW nonzero exit fails closed");
+    var timedOut = await UfwInspector.GetStatusCoreAsync(_ => Task.FromException<(int,string)>(new OperationCanceledException()), CancellationToken.None);
+    Verify(!timedOut.Available && timedOut.Error == "Firewall inspection timed out.", "UFW internal timeout fails closed");
+    using var cancellation = new CancellationTokenSource();
+    cancellation.Cancel();
+    bool propagated = false;
+    try { await UfwInspector.GetStatusCoreAsync(_ => Task.FromCanceled<(int,string)>(cancellation.Token), cancellation.Token); }
+    catch (OperationCanceledException) { propagated = true; }
+    Verify(propagated, "UFW external cancellation not mistaken for timeout");
+}
+foreach (var failure in new Exception[] { new InvalidOperationException(), new System.ComponentModel.Win32Exception(13), new AggregateException(new System.ComponentModel.Win32Exception(13), new InvalidOperationException()) })
+{
+    PamAuthenticator.CleanupProcess(() => throw failure);
+    Verify(true, "PAM cleanup safely tolerates " + failure.GetType().Name);
+}
+bool unexpectedPropagated = false;
+try { PamAuthenticator.CleanupProcess(() => throw new AggregateException(new IOException("unexpected"))); }
+catch (AggregateException) { unexpectedPropagated = true; }
+Verify(unexpectedPropagated, "unexpected PAM cleanup errors not suppressed");
+bool killed = false;
+PamAuthenticator.CleanupProcess(() => killed = true);
+Verify(killed, "PAM cleanup invokes supplied termination action");
 Console.WriteLine($"{count} WallForge smoke tests passed.");
 
 sealed class ThrowingAntiforgery : Microsoft.AspNetCore.Antiforgery.IAntiforgery
