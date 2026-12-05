@@ -126,20 +126,7 @@ app.MapPost("/api/auth/login", async (
 }).RequireRateLimiting("login");
 
 var session = app.MapGroup("/api").RequireAuthorization();
-session.AddEndpointFilter(async (invocation, next) =>
-{
-    var context = invocation.HttpContext;
-    var accounts = context.RequestServices.GetRequiredService<LocalAccountStore>();
-    var name = context.User.Identity?.Name;
-    var role = accounts.GetRole(name);
-    if (role is null)
-    {
-        await context.SignOutAsync("WallForgeCookie");
-        return Results.Unauthorized();
-    }
-    context.Items["wallforge-role"] = role;
-    return await next(invocation);
-});
+session.AddEndpointFilter(SessionRoleFilter.InvokeAsync);
 
 session.MapGet("/auth/me", (HttpContext context) =>
 {
