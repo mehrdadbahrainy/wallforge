@@ -346,12 +346,13 @@ using (var ipFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactor
             context.Request.Host = new Microsoft.AspNetCore.Http.HostString("localhost");
             context.Request.Method = "POST";
             context.Request.Path = "/api/auth/login";
-            var bytes = System.Text.Encoding.UTF8.GetBytes("{}");
+            var bytes = System.Text.Encoding.UTF8.GetBytes("{\"userName\":\"alex\",\"password\":\"test-only\"}");
             context.Request.ContentType = "application/json";
             context.Request.ContentLength = bytes.Length;
             context.Request.Body = new MemoryStream(bytes);
+            context.Features.Set<Microsoft.AspNetCore.Http.Features.IHttpRequestBodyDetectionFeature>(new TestRequestBodyDetection());
         });
-        Verify(ctx.Response.StatusCode == (i == 5 ? 429 : 400), "login rate limit partitions explicit client IP");
+        Verify(ctx.Response.StatusCode == (i == 5 ? 429 : 400), $"login rate limit partitions explicit client IP, attempt {i + 1}, status {ctx.Response.StatusCode}");
     }
 }
 
@@ -378,4 +379,9 @@ sealed class ThrowingAntiforgery : Microsoft.AspNetCore.Antiforgery.IAntiforgery
     public Task<bool> IsRequestValidAsync(Microsoft.AspNetCore.Http.HttpContext context) => throw new Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException("test-only internal detail");
     public Task ValidateRequestAsync(Microsoft.AspNetCore.Http.HttpContext context) => throw new Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException("test-only internal detail");
     public void SetCookieTokenAndHeader(Microsoft.AspNetCore.Http.HttpContext context) => throw new NotSupportedException();
+}
+
+sealed class TestRequestBodyDetection : Microsoft.AspNetCore.Http.Features.IHttpRequestBodyDetectionFeature
+{
+    public bool CanHaveBody => true;
 }
