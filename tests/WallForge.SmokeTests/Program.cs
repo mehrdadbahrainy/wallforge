@@ -7,6 +7,14 @@ void Verify(bool condition, string message)
     Console.WriteLine("PASS: " + message);
     count++;
 }
+
+if (args.Contains("--platform-coverage"))
+{
+    var status = await new UfwInspector().GetStatusAsync(CancellationToken.None);
+    Verify(!OperatingSystem.IsLinux() && !status.Available && status.Status == "unsupported", "unsupported operating system returns safe firewall result");
+    Verify(!await new PamAuthenticator().AuthenticateAsync("alex", "test-only", CancellationToken.None), "unsupported operating system rejects PAM");
+    return;
+}
 Verify(!LinuxUserNames.IsValid("root"), "root is denied");
 Verify(!LinuxUserNames.IsValid("bad;command"), "command-like usernames rejected");
 Verify(LinuxUserNames.IsValid("admin-user"), "regular username accepted");
