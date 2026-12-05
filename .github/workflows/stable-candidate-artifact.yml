@@ -1,0 +1,85 @@
+name: Stable candidate artifact validation (no publication)
+on:
+  push:
+    branches: ['release/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build candidate once
+        run: |
+          set -euo pipefail
+          dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -o preview/api
+          (cd frontend && npm ci --no-audit --no-fund && npm run build)
+          mkdir -p preview/api/wwwroot
+          cp -a frontend/dist/wallforge/browser/. preview/api/wwwroot/
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc libpam0g-dev
+          gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          cp ops/pam.d/wallforge preview/pam-wallforge
+          cp ops/sudoers.d/wallforge preview/sudoers-wallforge
+          cp ops/local-preview/install.sh preview/install.sh
+          bash -n preview/install.sh
+          test -x preview/api/WallForge.Api
+          test -f preview/api/wwwroot/index.html
+          printf '%s\n' "$GITHUB_SHA" > preview/SOURCE_COMMIT.txt
+          tar -czf wallforge-candidate-linux-x64.tar.gz -C preview .
+          sha256sum wallforge-candidate-linux-x64.tar.gz > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wallforge-candidate-unpublished
+          path: |
+            wallforge-candidate-linux-x64.tar.gz
+            SHA256SUMS.txt
+          if-no-files-found: error
+  validate:
+    runs-on: ubuntu-24.04
+    needs: package
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: wallforge-candidate-unpublished
+          path: bundle
+      - name: Validate exact downloaded archive on disposable Docker
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          mkdir -p unpacked
+          tar -xzf bundle/wallforge-candidate-linux-x64.tar.gz -C unpacked
+          test "$(cat unpacked/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          dotnet publish tests/WallForge.LinuxIntegration/WallForge.LinuxIntegration.csproj -c Release -r linux-x64 --self-contained true -o harness
+          docker run -d --name wf-ci --cap-add NET_ADMIN -v "$PWD/unpacked:/bundle:ro" -v "$PWD/harness:/tmp/wallforge-validation-integration:ro" -v "$PWD/tests/e2e:/tests:ro" ubuntu:24.04 sleep infinity
+          trap 'docker rm -f wf-ci' EXIT
+          docker exec wf-ci bash -c 'useradd -m -s /bin/bash wfadmin; printf "wfadmin:%s\n" "$(openssl rand -hex 24)" | chpasswd'
+          docker exec wf-ci bash /bundle/install.sh
+          docker exec wf-ci bash /bundle/install.sh
+          docker exec wf-ci apt-get update -qq
+          docker exec wf-ci apt-get install -y -qq python3
+          docker exec -d wf-ci bash /opt/wallforge/start.sh
+          docker exec wf-ci python3 /tests/supplemental-container.py
+          docker exec -e WALLFORGE_DISPOSABLE_LAB=1 wf-ci python3 /tests/pam-policy-container.py
+          docker restart wf-ci
+          docker exec -d wf-ci bash /opt/wallforge/start.sh
+          docker exec wf-ci python3 /tests/local-container.py
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          cp bundle/SHA256SUMS.txt validated-SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exact-candidate-validation-evidence
+          path: validated-SHA256SUMS.txt
+          if-no-files-found: error
