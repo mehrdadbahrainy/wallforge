@@ -29,6 +29,9 @@ jobs:
           cp ops/pam.d/wallforge preview/pam-wallforge
           cp ops/sudoers.d/wallforge preview/sudoers-wallforge
           cp ops/local-preview/install.sh preview/install.sh
+          cp ops/ubuntu/install.sh preview/install-ubuntu.sh
+          cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
+          bash -n preview/install-ubuntu.sh
           bash -n preview/install.sh
           test -x preview/api/WallForge.Api
           test -f preview/api/wwwroot/index.html
@@ -85,3 +88,68 @@ jobs:
           name: exact-candidate-validation-evidence
           path: validated-SHA256SUMS.txt
           if-no-files-found: error
+
+  native-ubuntu:
+    runs-on: ubuntu-24.04
+    needs: package
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wallforge-candidate-unpublished
+          path: bundle
+      - name: Install exact candidate on an isolated native Ubuntu VM
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          sudo snap install multipass
+          sudo snap start multipass.multipassd
+          ready=0
+          for i in $(seq 1 60); do
+            if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list; then ready=1; break; fi
+            sleep 5
+          done
+          test "$ready" = 1
+          sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
+          m() { sudo multipass exec wf-native -- "$@"; }
+          m cloud-init status --wait
+          sudo multipass transfer bundle/wallforge-candidate-linux-x64.tar.gz wf-native:/tmp/wallforge-candidate-linux-x64.tar.gz
+          sudo multipass transfer bundle/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
+          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-candidate-linux-x64.tar.gz -C wf-bundle'
+          test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          m sudo systemctl is-active wallforge-api
+          m sudo systemctl is-enabled wallforge-api
+          m sudo systemctl show wallforge-api -p User -p ExecMainPID
+          m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          m sudo sha256sum /opt/wallforge/tls/localhost.crt | tee cert-before.txt
+          m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          m sudo sha256sum /opt/wallforge/tls/localhost.crt | tee cert-after.txt
+          diff -u cert-before.txt cert-after.txt
+          m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
+          sudo multipass restart wf-native
+          ready=0
+          for i in $(seq 1 30); do
+            if boot=$(timeout 20s sudo multipass exec wf-native -- cat /proc/sys/kernel/random/boot_id) && [ -n "$boot" ] && [ "$boot" != "$(cat boot-before.txt)" ]; then printf '%s\n' "$boot" > boot-after.txt; ready=1; break; fi
+            sleep 10
+          done
+          test "$ready" = 1
+          m sudo systemctl is-active wallforge-api
+          m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          m sudo journalctl -u wallforge-api --no-pager -n 50 > systemd-evidence.txt
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          cp bundle/SHA256SUMS.txt native-validated-SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-ubuntu-evidence
+          path: |
+            cert-before.txt
+            cert-after.txt
+            boot-before.txt
+            boot-after.txt
+            systemd-evidence.txt
+            native-validated-SHA256SUMS.txt
+      - name: Cleanup isolated VM
+        if: always()
+        run: sudo multipass delete --purge wf-native || true
