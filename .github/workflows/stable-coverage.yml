@@ -25,6 +25,10 @@ jobs:
           print('Overall instrumented branch rate:', root.attrib.get('branch-rate'))
           for p in root.findall('./packages/package'):
               print(p.attrib)
+              if p.attrib.get('name') == 'WallForge.Api':
+                  for c in p.findall('./classes/class'):
+                      missing = [l.attrib['number'] for l in c.findall('./lines/line') if l.attrib.get('hits') == '0']
+                      if missing: print('UNCOVERED', c.attrib.get('filename'), c.attrib.get('name'), ','.join(missing))
           PY
       - uses: actions/upload-artifact@v4
         if: always()
