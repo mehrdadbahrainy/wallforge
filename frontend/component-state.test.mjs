@@ -8,7 +8,7 @@ import { of, throwError } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 
 const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
-const cache = resolve('node_modules/.cache/wallforge-component-tests');
+const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
 await writeFile(output, ts.transpileModule(await readFile(source, 'utf8'), {
@@ -93,6 +93,47 @@ try {
   });
   await test('navigation updates selected view', async () => {
     const app=fixture(null); app.go('firewall'); assert.equal(app.currentView(),'firewall');
+  });
+  await test('startup restores admin session and loads all host data', async () => {
+    const app = fixture(null); const calls=[];
+    const firewall={available:true,status:'active',rules:['443/tcp (v6)'],error:null};
+    const inventory={users:[{userName:'fixture'}],groups:[]}; const events=[{when:'now',event:'login',actor:'fixture'}];
+    app.http.get=(path,opts)=>{calls.push([path,opts]);return of(({ '/api/auth/csrf':{token:'fresh'}, '/api/auth/me':{userName:'fixture',role:'admin'}, '/api/host/firewall':firewall, '/api/host/users':inventory, '/api/audit':events })[path]);};
+    await app.ngOnInit(); assert.equal(app.loading(),false); assert.deepEqual(app.firewall(),firewall); assert.deepEqual(app.inventory(),inventory); assert.deepEqual(app.events(),events);
+    assert.equal(calls[0][1].withCredentials,true); assert.equal(calls[1][1].withCredentials,true);
+  });
+  await test('busy login does not send duplicate requests', async () => {
+    const app=fixture(null); app.busy.set(true); let calls=0;
+    app.http.post=()=>{calls++;return of(null);}; await app.login(); assert.equal(calls,0);
+  });
+  await test('missing CSRF blocks login when token endpoint fails', async () => {
+    const app=fixture(null); app.csrf=''; app.session.set(null); let calls=0;
+    app.http.get=()=>throwError(()=>new Error('offline')); app.http.post=()=>{calls++;return of(null);};
+    await app.login(); assert.equal(calls,0); assert.equal(app.busy(),false); assert.match(app.error(),/trusted HTTPS/);
+  });
+  await test('login sends credentials and refreshes identity-bound CSRF', async () => {
+    const app=fixture(null); app.session.set(null); app.loginName.set('fixture'); app.loginPassword.set('secret-test'); app.csrf='old';
+    let sent; app.http.post=(...args)=>{sent=args;return of({userName:'fixture',role:'viewer'});};
+    app.http.get=(path)=>of(path.endsWith('csrf')?{token:'new'}:{});
+    await app.login(); assert.equal(sent[0],'/api/auth/login'); assert.deepEqual(sent[1],{userName:'fixture',password:'secret-test'});
+    assert.equal(sent[2].headers['X-WallForge-CSRF'],'old'); assert.equal(sent[2].withCredentials,true); assert.equal(app.csrf,'new'); assert.equal(app.loginPassword(),'');
+  });
+  await test('non HTTP login error reports rejection', async () => {
+    const app=fixture(null); app.csrf='token'; app.http.post=()=>throwError(()=>new Error('offline'));
+    await app.login(); assert.match(app.error(),/not accepted/); assert.equal(app.busy(),false);
+  });
+  await test('non HTTP logout failure retains session', async () => {
+    const app=fixture(null); app.http.post=()=>throwError(()=>new Error('offline'));
+    await app.logout(); assert.equal(app.session()?.userName,'fixture'); assert.match(app.error(),/could not be confirmed/);
+  });
+  await test('audit authorization revocation clears sensitive state', async () => {
+    const app=fixture(null); app.http.get=(path)=>path.endsWith('audit')?throwError(()=>new HttpErrorResponse({status:401})):of({});
+    await app.refresh(); assert.equal(app.session(),null); assert.equal(app.inventory(),null); assert.equal(app.firewall(),null); assert.deepEqual(app.events(),[]);
+  });
+  await test('logout sends current CSRF and obtains replacement', async () => {
+    const app=fixture(null); app.csrf='old'; let sent; app.http.post=(...args)=>{sent=args;return of(null);};
+    app.http.get=()=>of({token:'new'}); await app.logout();
+    assert.equal(sent[0],'/api/auth/logout'); assert.equal(sent[2].headers['X-WallForge-CSRF'],'old'); assert.equal(sent[2].withCredentials,true); assert.equal(app.csrf,'new');
   });
   console.log(`${passes} passed; ${failures} failed`);
   process.exitCode=failures?1:0;
