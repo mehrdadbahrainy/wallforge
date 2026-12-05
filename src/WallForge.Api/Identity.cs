@@ -81,7 +81,7 @@ public sealed class PamAuthenticator
                 var answer = new byte[1];
                 var count = await process.StandardOutput.BaseStream.ReadAsync(answer, timeout.Token);
                 await process.WaitForExitAsync(timeout.Token);
-                return count == 1 && answer[0] == (byte)'1' && process.ExitCode == 0;
+                return !timeout.IsCancellationRequested && count == 1 && answer[0] == (byte)'1' && process.ExitCode == 0;
             }
             finally
             {
@@ -89,6 +89,13 @@ public sealed class PamAuthenticator
                 {
                     try { process.Kill(entireProcessTree: true); }
                     catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                    catch (AggregateException ex) when (ex.Flatten().InnerExceptions.All(e =>
+                        e is System.ComponentModel.Win32Exception or InvalidOperationException))
+                    {
+                        // sudo may own privileged descendants which the API cannot signal.
+                        // The fixed PAM helper enforces its own ten-second alarm.
+                    }
                 }
             }
         }
