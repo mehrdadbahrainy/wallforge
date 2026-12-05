@@ -252,6 +252,25 @@ if (Environment.GetEnvironmentVariable("WF_REAL_PAM_TEST") == "1")
     cancelled.Cancel();
     Verify(!await pam.AuthenticateAsync("wfcoverage", password, cancelled.Token), "cancelled PAM fails closed");
 }
+
+if (!OperatingSystem.IsLinux())
+{
+    var unsupported = await new UfwInspector().GetStatusAsync(CancellationToken.None);
+    Verify(!unsupported.Available && unsupported.Status == "unsupported", "non Linux firewall inspection fails closed");
+    Verify(!await pam.AuthenticateAsync("alex", "test-only", CancellationToken.None), "non Linux PAM fails closed");
+}
+if (OperatingSystem.IsLinux())
+{
+    using var cancelledFirewall = new CancellationTokenSource();
+    cancelledFirewall.Cancel();
+    bool propagated = false;
+    try { await new UfwInspector().GetStatusAsync(cancelledFirewall.Token); }
+    catch (OperationCanceledException) { propagated = true; }
+    Verify(propagated, "caller cancellation of UFW inspection propagates");
+}
+Verify(!LinuxUserNames.IsValid(null), "null username rejected");
+Verify(!LinuxUserNames.IsValid("Alex"), "uppercase username rejected");
+Verify(!LinuxUserNames.IsValid("a$b"), "embedded machine account suffix rejected");
 Console.WriteLine($"{count} WallForge smoke tests passed.");
 
 sealed class ThrowingAntiforgery : Microsoft.AspNetCore.Antiforgery.IAntiforgery
