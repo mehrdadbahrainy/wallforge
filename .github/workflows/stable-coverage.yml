@@ -34,7 +34,8 @@ jobs:
           echo "WF_TEST_PASSWORD=$password" >> "$GITHUB_ENV"
           echo "WF_REAL_PAM_TEST=1" >> "$GITHUB_ENV"
           sudo /usr/sbin/ufw status numbered
-      - run: dotnet-coverage collect "dotnet run --no-build -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj" -f cobertura -o coverage.xml
+      - run: dotnet-coverage collect "dotnet run --no-build -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj" -f coverage -o linux.coverage
+      - run: dotnet-coverage merge linux.coverage -f cobertura -o coverage.xml
       - name: Remove disposable test account
         if: always()
         run: |
@@ -63,7 +64,9 @@ jobs:
         if: always()
         with:
           name: api-smoke-coverage
-          path: coverage.xml
+          path: |
+            coverage.xml
+            linux.coverage
           if-no-files-found: error
   frontend-coverage:
     runs-on: ubuntu-24.04
@@ -148,11 +151,14 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet tool install --global dotnet-coverage
       - run: dotnet build tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -c Release
-      - run: dotnet-coverage collect 'dotnet run --no-build -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -- --platform-coverage' -f cobertura -o platform-coverage.xml
+      - run: dotnet-coverage collect 'dotnet run --no-build -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -- --platform-coverage' -f coverage -o windows.coverage
+      - run: dotnet-coverage merge windows.coverage -f cobertura -o platform-coverage.xml
       - uses: actions/upload-artifact@v4
         with:
           name: api-platform-coverage
-          path: platform-coverage.xml
+          path: |
+            platform-coverage.xml
+            windows.coverage
           if-no-files-found: error
   frontend-browser:
     runs-on: ubuntu-24.04
@@ -182,6 +188,28 @@ jobs:
         with:
           name: api-platform-coverage
           path: windows
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet tool install --global dotnet-coverage
+      - name: Merge native coverage data across platforms
+        run: dotnet-coverage merge linux/linux.coverage windows/windows.coverage -f cobertura -o merged-api.xml
+      - name: Report merged production branch coverage
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          packages = ET.parse("merged-api.xml").findall("./packages/package[@name='WallForge.Api']")
+          assert len(packages) == 1, "Expected a single merged production assembly; do not claim combined branch coverage otherwise"
+          package = packages[0]
+          rate = float(package.attrib["branch-rate"])
+          print(f"Native merged API branch coverage: {rate:.6%}")
+          for cls in package.findall("./classes/class"):
+              for line in cls.findall("./lines/line"):
+                  if line.attrib.get("branch", "").lower() == "true" and not line.attrib.get("condition-coverage", "").startswith("100%"):
+                      print("PARTIAL MERGED", cls.attrib["filename"], line.attrib)
+          with open("merged-api-branches.txt","w") as f:
+              f.write(f"Native merged API branch coverage: {rate:.6%}\n")
+          PY
       - name: Combine production source line hits across platforms
         run: |
           python3 - <<'PY'
@@ -211,4 +239,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: combined-api-source-coverage
-          path: combined-api-coverage.txt
+          path: |
+            combined-api-coverage.txt
+            merged-api-branches.txt
+            merged-api.xml
