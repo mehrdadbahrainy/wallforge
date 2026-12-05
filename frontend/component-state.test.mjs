@@ -137,4 +137,4 @@ try {
   });
   console.log(`${passes} passed; ${failures} failed`);
   process.exitCode=failures?1:0;
-} finally { await rm(output,{force:true}); }
+} finally { if (process.env.WF_KEEP_COVERAGE_SOURCE !== '1') await rm(output,{force:true}); }
