@@ -214,4 +214,25 @@ try
     Verify((await brokenClient.SendAsync(cookieRequest)).StatusCode == System.Net.HttpStatusCode.Unauthorized, "tampered session rejected");
 }
 finally { Directory.Delete(brokenDir, true); }
+using (var faultBase = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>())
+using (var faultHost = faultBase.WithWebHostBuilder(b => b.ConfigureServices(s =>
+    s.AddSingleton<Microsoft.AspNetCore.Antiforgery.IAntiforgery, ThrowingAntiforgery>())))
+using (var faultClient = faultHost.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false }))
+{
+    using var bad = new System.Net.Http.StringContent("{\"userName\":\"alex\",\"password\":\"test\"}", System.Text.Encoding.UTF8, "application/json");
+    Verify((await faultClient.PostAsync("/api/auth/login", bad)).StatusCode == System.Net.HttpStatusCode.BadRequest, "antiforgery validation exception fails closed");
+    using var failed = await faultClient.GetAsync("/api/auth/csrf");
+    Verify(failed.StatusCode == System.Net.HttpStatusCode.InternalServerError, "unexpected API exception returns 500");
+    Verify((await failed.Content.ReadAsStringAsync()).Contains("An unexpected server error occurred."), "exception response uses generic message");
+    Verify(!(await failed.Content.ReadAsStringAsync()).Contains("test-only internal detail"), "exception response hides internal details");
+}
 Console.WriteLine($"{count} WallForge smoke tests passed.");
+
+sealed class ThrowingAntiforgery : Microsoft.AspNetCore.Antiforgery.IAntiforgery
+{
+    public Microsoft.AspNetCore.Antiforgery.AntiforgeryTokenSet GetAndStoreTokens(Microsoft.AspNetCore.Http.HttpContext context) => throw new InvalidOperationException("test-only internal detail");
+    public Microsoft.AspNetCore.Antiforgery.AntiforgeryTokenSet GetTokens(Microsoft.AspNetCore.Http.HttpContext context) => throw new NotSupportedException();
+    public Task<bool> IsRequestValidAsync(Microsoft.AspNetCore.Http.HttpContext context) => throw new Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException("test-only internal detail");
+    public Task ValidateRequestAsync(Microsoft.AspNetCore.Http.HttpContext context) => throw new Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException("test-only internal detail");
+    public void SetCookieTokenAndHeader(Microsoft.AspNetCore.Http.HttpContext context) => throw new NotSupportedException();
+}
