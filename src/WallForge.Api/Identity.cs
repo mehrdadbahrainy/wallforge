@@ -51,7 +51,10 @@ public sealed class PamAuthenticator
         }
     }
 
-    public async Task<bool> AuthenticateAsync(string username, string password, CancellationToken cancellationToken)
+    public Task<bool> AuthenticateAsync(string username, string password, CancellationToken cancellationToken) =>
+        AuthenticateCoreAsync(username, password, cancellationToken, process => process.Start());
+
+    internal static async Task<bool> AuthenticateCoreAsync(string username, string password, CancellationToken cancellationToken, Func<Process, bool> start)
     {
         if (!OperatingSystem.IsLinux() || !LinuxUserNames.IsValid(username) ||
             string.IsNullOrEmpty(password) || password.Contains('\0')) return false;
@@ -85,7 +88,7 @@ public sealed class PamAuthenticator
             process.StartInfo.ArgumentList.Add("-n");
             process.StartInfo.ArgumentList.Add("/usr/local/libexec/wallforge-pam-auth");
             process.StartInfo.Environment["LC_ALL"] = "C";
-            if (!process.Start()) return false;
+            if (!start(process)) return false;
             try
             {
                 await process.StandardInput.BaseStream.WriteAsync(payload, timeout.Token);
