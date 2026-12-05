@@ -109,7 +109,10 @@ try
     File.WriteAllText(group, "wallforge-admin:x:1988:alex\nwallforge-viewer:x:1989:bob\n");
     using var baseFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
     using var host = baseFactory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
-        services.AddSingleton(new LocalAccountStore(passwd, group))));
+        {
+        services.AddSingleton(new LocalAccountStore(passwd, group));
+        services.AddTransient<Microsoft.AspNetCore.Authentication.IClaimsTransformation, MissingPrimaryIdentityTransformation>();
+    }));
     using var client = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
     {
         BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = false
@@ -147,6 +150,8 @@ try
     Verify(snapshot.RootElement.TryGetProperty("available", out _), "firewall response contract");
     using var revoked = await Send("/api/auth/me", "unknown");
     Verify(revoked.StatusCode == System.Net.HttpStatusCode.Unauthorized, "unknown account ticket revoked");
+    using var missingIdentity = await Send("/api/auth/me", "wf-missing-identity-test");
+    Verify(missingIdentity.StatusCode == System.Net.HttpStatusCode.Unauthorized, "authenticated ticket with missing primary identity fails closed");
     // Exercise authenticated logout with the actual antiforgery cookie and token.
     var sessionCookie = Cookie("alex");
     using var csrfRequest = new HttpRequestMessage(HttpMethod.Get, "/api/auth/csrf");
@@ -384,4 +389,16 @@ sealed class ThrowingAntiforgery : Microsoft.AspNetCore.Antiforgery.IAntiforgery
 sealed class TestRequestBodyDetection : Microsoft.AspNetCore.Http.Features.IHttpRequestBodyDetectionFeature
 {
     public bool CanHaveBody => true;
+}
+
+sealed class MissingPrimaryIdentityTransformation : Microsoft.AspNetCore.Authentication.IClaimsTransformation
+{
+    public Task<System.Security.Claims.ClaimsPrincipal> TransformAsync(System.Security.Claims.ClaimsPrincipal principal)
+        => Task.FromResult<System.Security.Claims.ClaimsPrincipal>(principal.Identity?.Name == "wf-missing-identity-test"
+            ? new MissingPrimaryIdentityPrincipal(principal) : principal);
+}
+
+sealed class MissingPrimaryIdentityPrincipal(System.Security.Claims.ClaimsPrincipal principal) : System.Security.Claims.ClaimsPrincipal(principal.Identities)
+{
+    public override System.Security.Principal.IIdentity? Identity => null;
 }
