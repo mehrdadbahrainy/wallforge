@@ -168,4 +168,16 @@ try
     Verify(removed.StatusCode == System.Net.HttpStatusCode.Unauthorized, "membership removal revokes authenticated ticket");
 }
 finally { Directory.Delete(fixtureDir, true); }
+var pam = new PamAuthenticator();
+foreach (var input in new[] { ("root", "test"), ("bad;name", "test"), ("alex", ""), ("alex", "a\0b"), ("alex", new string('é', 513)) })
+    Verify(!await pam.AuthenticateAsync(input.Item1, input.Item2, CancellationToken.None), "PAM rejects invalid input");
+var missingStore = new LocalAccountStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "passwd"), "/nonexistent/group");
+Verify(missingStore.GetRole("alex") is null, "missing account files fail closed");
+var insecure = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+insecure.Request.Scheme = "http";
+Verify(!await CsrfGuard.ValidAsync(insecure, null!), "plain HTTP CSRF rejected before validation");
+insecure.Request.Scheme = "https";
+insecure.Request.Host = new Microsoft.AspNetCore.Http.HostString("localhost");
+insecure.Request.Headers.Origin = "https://other.example";
+Verify(!await CsrfGuard.ValidAsync(insecure, null!), "foreign origin CSRF rejected before validation");
 Console.WriteLine($"{count} WallForge smoke tests passed.");
