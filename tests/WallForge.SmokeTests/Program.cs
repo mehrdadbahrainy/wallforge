@@ -45,7 +45,7 @@ Verify(UfwInspector.Parse("Status: inactive").Available && UfwInspector.Parse("S
 Verify(!UfwInspector.Parse("Status: unexpected").Available, "unknown firewall state fails closed");
 Verify(UfwInspector.Parse("STATUS: ACTIVE\r\n[ 1] 443/tcp (v6) ALLOW IN Anywhere (v6)\r\n").Rules.Length == 1, "IPv6 and CRLF firewall output");
 Verify(UfwInspector.Parse("Status: active\n[ malformed\n").Rules.Length == 0, "incomplete numbered rule ignored");
-using (var factory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<WallForge.Api.LoginRequest>())
+using (var factory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>())
 using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
 {
     BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false
