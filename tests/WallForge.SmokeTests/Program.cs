@@ -322,6 +322,38 @@ using (var httpClient = httpFactory.CreateClient(new Microsoft.AspNetCore.Mvc.Te
     using var insecureCsrf = await httpClient.GetAsync("/api/auth/csrf");
     Verify(insecureCsrf.StatusCode == System.Net.HttpStatusCode.Forbidden || insecureCsrf.StatusCode == System.Net.HttpStatusCode.TemporaryRedirect || insecureCsrf.StatusCode == System.Net.HttpStatusCode.PermanentRedirect, "HTTP never issues CSRF token");
 }
+
+using (var ipFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>())
+{
+    for (var i = 0; i < 6; i++)
+    {
+        var ctx = await ipFactory.Server.SendAsync(context =>
+        {
+            context.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.0.2.10");
+            context.Request.Scheme = "https";
+            context.Request.Host = new Microsoft.AspNetCore.Http.HostString("localhost");
+            context.Request.Method = "GET";
+            context.Request.Path = "/api/auth/csrf";
+        });
+        Verify(ctx.Response.StatusCode == 200, "CSRF permits explicit client IP");
+    }
+    for (var i = 0; i < 6; i++)
+    {
+        var ctx = await ipFactory.Server.SendAsync(context =>
+        {
+            context.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.0.2.10");
+            context.Request.Scheme = "https";
+            context.Request.Host = new Microsoft.AspNetCore.Http.HostString("localhost");
+            context.Request.Method = "POST";
+            context.Request.Path = "/api/auth/login";
+            var bytes = System.Text.Encoding.UTF8.GetBytes("{}");
+            context.Request.ContentType = "application/json";
+            context.Request.ContentLength = bytes.Length;
+            context.Request.Body = new MemoryStream(bytes);
+        });
+        Verify(ctx.Response.StatusCode == (i == 5 ? 429 : 400), "login rate limit partitions explicit client IP");
+    }
+}
 Console.WriteLine($"{count} WallForge smoke tests passed.");
 
 sealed class ThrowingAntiforgery : Microsoft.AspNetCore.Antiforgery.IAntiforgery
