@@ -122,6 +122,42 @@ jobs:
           m sudo systemctl is-enabled wallforge-api
           m sudo systemctl show wallforge-api -p User -p ExecMainPID
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"] == "0.1.0"'
+          m sudo apt-get install -y --no-install-recommends python3
+          m sudo bash -c 'useradd -m -s /bin/bash wf-native-admin; useradd -m -s /bin/bash wf-native-viewer; usermod -aG wallforge-admin wf-native-admin; usermod -aG wallforge-viewer wf-native-viewer'
+          m sudo python3 - <<'PY'
+          import json, ssl, secrets, subprocess, urllib.request, urllib.error, http.cookiejar
+          # Disposable guest accounts only; passwords are generated inside the guest.
+          base = 'https://127.0.0.1:5443'
+          tls = ssl.create_default_context(cafile='/opt/wallforge/tls/localhost.crt')
+          def client():
+              return urllib.request.build_opener(urllib.request.HTTPSHandler(context=tls), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          def request(c, path, body=None, token=None):
+              headers = {'Content-Type':'application/json'} if body is not None else {}
+              if token: headers['X-WallForge-CSRF'] = token
+              req = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None, headers=headers)
+              try:
+                  with c.open(req, timeout=15) as r: return r.status, r.read()
+              except urllib.error.HTTPError as e: return e.code, e.read()
+          for user, role in [('wf-native-admin','admin'), ('wf-native-viewer','viewer')]:
+              password = secrets.token_hex(24)
+              subprocess.run(['chpasswd'], input=f'{user}:{password}\n', text=True, check=True)
+              c = client()
+              status, body = request(c, '/api/auth/csrf')
+              assert status == 200
+              token = json.loads(body)['token']
+              status, body = request(c, '/api/auth/login', {'userName':user,'password':password}, token)
+              assert status == 200, (role, status)
+              status, body = request(c, '/api/auth/me')
+              assert status == 200 and json.loads(body)['role'] == role
+              status, body = request(c, '/api/host/firewall')
+              assert status == 200 and json.loads(body)['available'], (role, status, body)
+              assert request(c, '/api/host/users')[0] == 200
+              assert request(c, '/api/audit')[0] == (200 if role == 'admin' else 403)
+              subprocess.run(['gpasswd','-d',user,'wallforge-'+role], check=True, stdout=subprocess.DEVNULL)
+              assert request(c, '/api/auth/me')[0] == 401
+              print('PASS native systemd PAM, UFW and live role revocation:', role)
+          PY
           m sudo sha256sum /opt/wallforge/tls/localhost.crt | tee cert-before.txt
           m sudo bash /tmp/wf-bundle/install-ubuntu.sh
           m sudo sha256sum /opt/wallforge/tls/localhost.crt | tee cert-after.txt
