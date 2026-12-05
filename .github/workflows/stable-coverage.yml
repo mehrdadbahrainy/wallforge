@@ -32,3 +32,27 @@ jobs:
           name: api-smoke-coverage
           path: coverage.xml
           if-no-files-found: error
+  frontend-coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: |
+          set -o pipefail
+          node --experimental-test-coverage --test --test-coverage-include='**/component.mjs' component-state.test.mjs | tee frontend-coverage.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontend-component-coverage
+          path: frontend/frontend-coverage.txt
+          if-no-files-found: error
