@@ -35,4 +35,14 @@ var ufw = UfwInspector.Parse("Status: active\n\n[ 1] 22/tcp ALLOW IN Anywhere\n[
 Verify(ufw.Available && ufw.Status == "active", "parse UFW active state");
 Verify(ufw.Rules.Length == 2, "parse UFW numbered rules");
 Verify(UfwInspector.Parse("garbage").Available == false, "bad UFW output fails closed");
+Verify(!LinuxUserNames.IsValid(""), "empty username rejected");
+Verify(!LinuxUserNames.IsValid("alex smith"), "whitespace username rejected");
+Verify(!LinuxUserNames.IsValid("../alex"), "path-like username rejected");
+Verify(LocalAccountStore.ParseUser("short:x:1001") is null, "truncated passwd rejected");
+Verify(LocalAccountStore.ParseGroup("short:x") is null, "truncated group rejected");
+Verify(LocalAccountStore.ParseGroup("bad:x:notnum:alex") is null, "invalid group GID rejected");
+Verify(UfwInspector.Parse("Status: inactive").Available && UfwInspector.Parse("Status: inactive").Rules.Length == 0, "inactive firewall with no rules");
+Verify(!UfwInspector.Parse("Status: unexpected").Available, "unknown firewall state fails closed");
+Verify(UfwInspector.Parse("STATUS: ACTIVE\r\n[ 1] 443/tcp (v6) ALLOW IN Anywhere (v6)\r\n").Rules.Length == 1, "IPv6 and CRLF firewall output");
+Verify(UfwInspector.Parse("Status: active\n[ malformed\n").Rules.Length == 0, "incomplete numbered rule ignored");
 Console.WriteLine($"{count} WallForge smoke tests passed.");
