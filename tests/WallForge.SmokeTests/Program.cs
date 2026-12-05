@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using WallForge.Api;
 var count = 0;
 void Verify(bool condition, string message)
@@ -90,4 +91,57 @@ using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.We
     using var limited = new System.Net.Http.StringContent("{\"userName\":\"root\",\"password\":\"invalid\"}", System.Text.Encoding.UTF8, "application/json");
     Verify((await client.PostAsync("/api/auth/login", limited)).StatusCode == System.Net.HttpStatusCode.TooManyRequests, "login rate limit enforced");
 }
+var fixtureDir = Path.Combine(Path.GetTempPath(), "wf-http-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(fixtureDir);
+try
+{
+    var passwd = Path.Combine(fixtureDir, "passwd");
+    var group = Path.Combine(fixtureDir, "group");
+    File.WriteAllText(passwd, "alex:x:1001:1001::/home/alex:/bin/bash\nbob:x:1002:1002::/home/bob:/bin/bash\n");
+    File.WriteAllText(group, "wallforge-admin:x:1988:alex\nwallforge-viewer:x:1989:bob\n");
+    using var baseFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
+    using var host = baseFactory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        services.AddSingleton(new LocalAccountStore(passwd, group))));
+    using var client = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+    {
+        BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = false
+    });
+    var options = host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
+    string Cookie(string name)
+    {
+        var identity = new System.Security.Claims.ClaimsIdentity(
+            new[] { new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, name) }, "WallForgeCookie");
+        var props = new Microsoft.AspNetCore.Authentication.AuthenticationProperties { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(5) };
+        return "__Host-wallforge-session=" + options.TicketDataFormat.Protect(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(new System.Security.Claims.ClaimsPrincipal(identity), props, "WallForgeCookie"));
+    }
+    async Task<HttpResponseMessage> Send(string path, string name, HttpMethod? method = null)
+    {
+        using var req = new HttpRequestMessage(method ?? HttpMethod.Get, path);
+        req.Headers.TryAddWithoutValidation("Cookie", Cookie(name));
+        return await client.SendAsync(req);
+    }
+    foreach (var name in new[] { "alex", "bob" })
+    {
+        using var me = await Send("/api/auth/me", name);
+        Verify(me.IsSuccessStatusCode, "authenticated identity: " + name);
+        using var body = System.Text.Json.JsonDocument.Parse(await me.Content.ReadAsStringAsync());
+        Verify(body.RootElement.GetProperty("role").GetString() == (name == "alex" ? "admin" : "viewer"), "role derived from local membership: " + name);
+        using var users = await Send("/api/host/users", name);
+        Verify(users.IsSuccessStatusCode, "authenticated inventory: " + name);
+        using var audit = await Send("/api/audit", name);
+        Verify(audit.StatusCode == (name == "alex" ? System.Net.HttpStatusCode.OK : System.Net.HttpStatusCode.Forbidden), "audit role boundary: " + name);
+        using var logout = await Send("/api/auth/logout", name, HttpMethod.Post);
+        Verify(logout.StatusCode == System.Net.HttpStatusCode.BadRequest, "authenticated logout requires CSRF: " + name);
+    }
+    using var firewall = await Send("/api/host/firewall", "alex");
+    Verify(firewall.IsSuccessStatusCode, "authenticated read-only firewall endpoint");
+    using var snapshot = System.Text.Json.JsonDocument.Parse(await firewall.Content.ReadAsStringAsync());
+    Verify(snapshot.RootElement.TryGetProperty("available", out _), "firewall response contract");
+    using var revoked = await Send("/api/auth/me", "unknown");
+    Verify(revoked.StatusCode == System.Net.HttpStatusCode.Unauthorized, "unknown account ticket revoked");
+    File.WriteAllText(group, "wallforge-viewer:x:1989:bob\n");
+    using var removed = await Send("/api/auth/me", "alex");
+    Verify(removed.StatusCode == System.Net.HttpStatusCode.Unauthorized, "membership removal revokes authenticated ticket");
+}
+finally { Directory.Delete(fixtureDir, true); }
 Console.WriteLine($"{count} WallForge smoke tests passed.");
