@@ -53,8 +53,11 @@ jobs:
                       missing = [l.attrib['number'] for l in c.findall('./lines/line') if l.attrib.get('hits') == '0']
                       if missing: print('UNCOVERED', c.attrib.get('filename'), c.attrib.get('name'), ','.join(missing))
                       for line in c.findall('./lines/line'):
-                          if line.attrib.get('branch') == 'true' and not line.attrib.get('condition-coverage','').startswith('100%'):
-                              print('PARTIAL BRANCH', c.attrib.get('filename'), line.attrib)
+                          if line.attrib.get('branch', '').lower() == 'true':
+                              print('BRANCH DETAIL', c.attrib.get('filename'), line.attrib, ET.tostring(line, encoding='unicode'))
+                      for method in c.findall('./methods/method'):
+                          if float(method.attrib.get('branch-rate', '1')) < 1:
+                              print('PARTIAL METHOD', c.attrib.get('filename'), method.attrib, ET.tostring(method, encoding='unicode'))
           PY
       - uses: actions/upload-artifact@v4
         if: always()
@@ -102,17 +105,30 @@ jobs:
           import ts from 'typescript';
           const source=readFileSync('.wallforge-component-tests/component.mjs','utf8');
           const ast=ts.createSourceFile('component.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
-          const cls=ast.statements.find(s=>ts.isClassDeclaration(s)&&s.name?.text==='AppComponent');
+          const classes=[];
+          function visit(n){
+            if(ts.isClassDeclaration(n)||ts.isClassExpression(n)){
+              if(n.name?.text==='AppComponent'||(ts.isVariableDeclaration(n.parent)&&n.parent.name.getText(ast)==='AppComponent'))classes.push(n);
+            }
+            ts.forEachChild(n,visit);
+          }
+          visit(ast);
+          if(classes.length!==1)throw Error('Expected exactly one production AppComponent class; found '+classes.length);
+          const cls=classes[0];
           if(!cls)throw Error('Missing production AppComponent class');
           const start=cls.getStart(ast), end=cls.end;
           const scripts=readdirSync('v8-coverage').flatMap(file=>JSON.parse(readFileSync('v8-coverage/'+file,'utf8')).result).filter(s=>s.url.endsWith('/.wallforge-component-tests/component.mjs'));
           if(scripts.length!==1)throw Error('Expected exactly one instrumented component module');
           const ranges=scripts[0].functions.flatMap(f=>f.ranges.map(r=>({...r,name:f.functionName}))).filter(r=>r.startOffset>=start&&r.endOffset<=end);
           if(!ranges.length)throw Error('Missing component class V8 ranges');
+          for(const method of cls.members.filter(m=>ts.isMethodDeclaration(m)||ts.isConstructorDeclaration(m))){
+            if(!ranges.some(r=>r.startOffset<=method.getStart(ast)&&r.endOffset>=method.end))throw Error('Missing execution range for '+(method.name?.getText(ast)||'constructor'));
+          }
           const missed=ranges.filter(r=>!r.count);
           console.log('Authored AppComponent V8 execution ranges:',ranges.length-missed.length,'/',ranges.length);
           for(const r of missed)console.log('UNCOVERED authored range',r.name,JSON.stringify(source.slice(r.startOffset,r.endOffset)));
           console.log('Compiler-generated decorator helper remains included in the separate full-module coverage report.');
+          if(missed.length)throw Error('Authored component has uncovered execution ranges');
           JS
           rm -f .wallforge-component-tests/component.mjs
       - run: npm audit --audit-level=high
