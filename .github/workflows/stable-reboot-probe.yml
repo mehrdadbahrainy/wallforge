@@ -1,0 +1,62 @@
+name: Stable readiness reboot and frontend
+on:
+  push:
+    branches: [test/stable-readiness]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frontend-coverage:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: node --experimental-test-coverage --test --test-coverage-include='**/component.mjs' component-state.test.mjs
+  ubuntu-reboot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Boot isolated Ubuntu guest
+        run: |
+          set -euxo pipefail
+          sudo snap install multipass
+          sudo multipass launch 24.04 --name wf-reboot --cpus 2 --memory 2G --disk 8G
+          sudo multipass exec wf-reboot -- cloud-init status --wait
+      - name: Configure guest firewall and verify persistence through actual reboot
+        run: |
+          set -euxo pipefail
+          m() { sudo multipass exec wf-reboot -- "$@"; }
+          m sudo apt-get update
+          m sudo apt-get install -y ufw
+          m sudo ufw default deny incoming
+          m sudo ufw allow 22/tcp
+          m sudo ufw allow 5443/tcp
+          m sudo ufw --force enable
+          m sudo systemctl enable ufw
+          m sudo ufw status numbered | tee before.txt
+          m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
+          sudo multipass restart wf-reboot
+          m cat /proc/sys/kernel/random/boot_id | tee boot-after.txt
+          test "$(cat boot-before.txt)" != "$(cat boot-after.txt)"
+          m sudo systemctl is-enabled ufw
+          m sudo ufw status numbered | tee after.txt
+          grep -F 'Status: active' after.txt
+          diff -u before.txt after.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reboot-evidence
+          path: |
+            before.txt
+            after.txt
+            boot-before.txt
+            boot-after.txt
+      - name: Cleanup
+        if: always()
+        run: sudo multipass delete --purge wf-reboot || true
