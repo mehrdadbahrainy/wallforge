@@ -1,0 +1,80 @@
+name: Ubuntu reboot and UFW persistence
+on:
+  push:
+    branches: [test/stable-readiness, 'release/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ubuntu-reboot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Boot isolated Ubuntu guest
+        run: |
+          set -euxo pipefail
+          sudo snap install multipass
+          sudo snap start multipass.multipassd
+          ready=0
+          for i in $(seq 1 60); do
+            if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list; then
+              ready=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$ready" != 1 ]; then
+            sudo snap services multipass
+            sudo snap logs multipass.multipassd -n=100
+            exit 1
+          fi
+          sudo multipass launch 24.04 --name wf-reboot --cpus 2 --memory 2G --disk 8G
+          sudo multipass exec wf-reboot -- cloud-init status --wait
+      - name: Configure guest firewall and verify persistence through actual reboot
+        run: |
+          set -euxo pipefail
+          m() { sudo multipass exec wf-reboot -- "$@"; }
+          m sudo apt-get update
+          m sudo apt-get install -y ufw
+          m sudo grep -x 'IPV6=yes' /etc/default/ufw
+          m sudo ufw default deny incoming
+          m sudo ufw allow 22/tcp
+          m sudo ufw allow 5443/tcp
+          m sudo ufw --force enable
+          m sudo systemctl enable ufw
+          m sudo env LC_ALL=C ufw status numbered | tee before.txt
+          grep -F 'Status: active' before.txt
+          grep -F '(v6)' before.txt
+          m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
+          sudo multipass restart wf-reboot
+          sleep 30
+          ready=0
+          for i in $(seq 1 30); do
+            if boot=$(timeout 20s sudo multipass exec wf-reboot -- cat /proc/sys/kernel/random/boot_id) && [ -n "$boot" ] && [ "$boot" != "$(cat boot-before.txt)" ]; then
+              printf "%s\n" "$boot" > boot-after.txt
+              ready=1
+              break
+            fi
+            sleep 10
+          done
+          if [ "$ready" != 1 ]; then
+            sudo multipass list
+            exit 1
+          fi
+          m sudo systemctl is-active ufw
+          m sudo systemctl is-enabled ufw
+          m sudo env LC_ALL=C ufw status numbered | tee after.txt
+          grep -F 'Status: active' after.txt
+          diff -u before.txt after.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reboot-evidence
+          path: |
+            before.txt
+            after.txt
+            boot-before.txt
+            boot-after.txt
+      - name: Cleanup
+        if: always()
+        run: sudo multipass delete --purge wf-reboot || true

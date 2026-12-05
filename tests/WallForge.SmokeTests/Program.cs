@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using WallForge.Api;
 var count = 0;
 void Verify(bool condition, string message)
@@ -5,6 +6,14 @@ void Verify(bool condition, string message)
     if (!condition) throw new Exception("FAILED: " + message);
     Console.WriteLine("PASS: " + message);
     count++;
+}
+
+if (args.Contains("--platform-coverage"))
+{
+    var status = await new UfwInspector().GetStatusAsync(CancellationToken.None);
+    Verify(!OperatingSystem.IsLinux() && !status.Available && status.Status == "unsupported", "unsupported operating system returns safe firewall result");
+    Verify(!await new PamAuthenticator().AuthenticateAsync("alex", "test-only", CancellationToken.None), "unsupported operating system rejects PAM");
+    return;
 }
 Verify(!LinuxUserNames.IsValid("root"), "root is denied");
 Verify(!LinuxUserNames.IsValid("bad;command"), "command-like usernames rejected");
@@ -35,4 +44,375 @@ var ufw = UfwInspector.Parse("Status: active\n\n[ 1] 22/tcp ALLOW IN Anywhere\n[
 Verify(ufw.Available && ufw.Status == "active", "parse UFW active state");
 Verify(ufw.Rules.Length == 2, "parse UFW numbered rules");
 Verify(UfwInspector.Parse("garbage").Available == false, "bad UFW output fails closed");
+Verify(!LinuxUserNames.IsValid(""), "empty username rejected");
+Verify(!LinuxUserNames.IsValid("alex smith"), "whitespace username rejected");
+Verify(!LinuxUserNames.IsValid("../alex"), "path-like username rejected");
+Verify(LocalAccountStore.ParseUser("short:x:1001") is null, "truncated passwd rejected");
+Verify(LocalAccountStore.ParseGroup("short:x") is null, "truncated group rejected");
+Verify(LocalAccountStore.ParseGroup("bad:x:notnum:alex") is null, "invalid group GID rejected");
+Verify(UfwInspector.Parse("Status: inactive").Available && UfwInspector.Parse("Status: inactive").Rules.Length == 0, "inactive firewall with no rules");
+Verify(!UfwInspector.Parse("Status: unexpected").Available, "unknown firewall state fails closed");
+Verify(UfwInspector.Parse("STATUS: ACTIVE\r\n[ 1] 443/tcp (v6) ALLOW IN Anywhere (v6)\r\n").Rules.Length == 1, "IPv6 and CRLF firewall output");
+Verify(UfwInspector.Parse("Status: active\n[ malformed\n").Rules.Length == 0, "incomplete numbered rule ignored");
+// Resolve the repository explicitly: this project does not require a solution file.
+DirectoryInfo? repo = new DirectoryInfo(AppContext.BaseDirectory);
+while (repo is not null && !File.Exists(Path.Combine(repo.FullName, "src", "WallForge.Api", "WallForge.Api.csproj")))
+    repo = repo.Parent;
+if (repo is null) throw new InvalidOperationException("WallForge source root not found.");
+var apiRoot = Path.Combine(repo.FullName, "src", "WallForge.Api");
+Environment.SetEnvironmentVariable("ASPNETCORE_TEST_CONTENTROOT_WALLFORGE_API", apiRoot);
+Environment.SetEnvironmentVariable("DOTNET_TEST_CONTENTROOT_WALLFORGE_API", apiRoot);
+using (var factory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>())
+using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+{
+    BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false
+}))
+{
+    var health = await client.GetAsync("/api/health");
+    Verify(health.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS health endpoint");
+    Verify(health.Headers.CacheControl?.NoStore == true, "API health no-store");
+    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit" })
+    {
+        var response = await client.GetAsync(route);
+        Verify(response.StatusCode == System.Net.HttpStatusCode.Unauthorized, "anonymous rejected: " + route);
+        Verify(response.Headers.CacheControl?.NoStore == true, "protected response no-store: " + route);
+    }
+    var unknown = await client.GetAsync("/api/not-a-real-endpoint");
+    Verify(unknown.StatusCode == System.Net.HttpStatusCode.NotFound, "unknown API returns 404");
+    using var invalid = new System.Net.Http.StringContent("{\"userName\":\"root\",\"password\":\"invalid\"}", System.Text.Encoding.UTF8, "application/json");
+    var missingCsrf = await client.PostAsync("/api/auth/login", invalid);
+    Verify(missingCsrf.StatusCode == System.Net.HttpStatusCode.BadRequest, "login without CSRF rejected");
+    var csrf = await client.GetAsync("/api/auth/csrf");
+    Verify(csrf.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS CSRF endpoint");
+    using var json = System.Text.Json.JsonDocument.Parse(await csrf.Content.ReadAsStringAsync());
+    var token = json.RootElement.GetProperty("token").GetString();
+    Verify(!string.IsNullOrEmpty(token), "CSRF token issued");
+    client.DefaultRequestHeaders.Add("X-WallForge-CSRF", token!);
+    foreach (var name in new[] { "root", "", "bad;name" })
+    {
+        using var body = new System.Net.Http.StringContent(System.Text.Json.JsonSerializer.Serialize(new { userName = name, password = "invalid" }), System.Text.Encoding.UTF8, "application/json");
+        var response = await client.PostAsync("/api/auth/login", body);
+        Verify(response.StatusCode == System.Net.HttpStatusCode.BadRequest, "invalid login input rejected: " + name);
+    }
+    using var noPassword = new System.Net.Http.StringContent("{\"userName\":\"alex\",\"password\":\"\"}", System.Text.Encoding.UTF8, "application/json");
+    Verify((await client.PostAsync("/api/auth/login", noPassword)).StatusCode == System.Net.HttpStatusCode.BadRequest, "empty password rejected");
+    using var limited = new System.Net.Http.StringContent("{\"userName\":\"root\",\"password\":\"invalid\"}", System.Text.Encoding.UTF8, "application/json");
+    Verify((await client.PostAsync("/api/auth/login", limited)).StatusCode == System.Net.HttpStatusCode.TooManyRequests, "login rate limit enforced");
+}
+var fixtureDir = Path.Combine(Path.GetTempPath(), "wf-http-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(fixtureDir);
+try
+{
+    var passwd = Path.Combine(fixtureDir, "passwd");
+    var group = Path.Combine(fixtureDir, "group");
+    File.WriteAllText(passwd, "alex:x:1001:1001::/home/alex:/bin/bash\nbob:x:1002:1002::/home/bob:/bin/bash\n");
+    File.WriteAllText(group, "wallforge-admin:x:1988:alex\nwallforge-viewer:x:1989:bob\n");
+    using var baseFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
+    using var host = baseFactory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+        services.AddSingleton(new LocalAccountStore(passwd, group));
+        services.AddTransient<Microsoft.AspNetCore.Authentication.IClaimsTransformation, MissingPrimaryIdentityTransformation>();
+    }));
+    using var client = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+    {
+        BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = false
+    });
+    var options = host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
+    string Cookie(string name)
+    {
+        var identity = new System.Security.Claims.ClaimsIdentity(
+            new[] { new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, name) }, "WallForgeCookie");
+        var props = new Microsoft.AspNetCore.Authentication.AuthenticationProperties { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(5) };
+        return "__Host-wallforge-session=" + options.TicketDataFormat.Protect(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(new System.Security.Claims.ClaimsPrincipal(identity), props, "WallForgeCookie"));
+    }
+    async Task<HttpResponseMessage> Send(string path, string name, HttpMethod? method = null)
+    {
+        using var req = new HttpRequestMessage(method ?? HttpMethod.Get, path);
+        req.Headers.TryAddWithoutValidation("Cookie", Cookie(name));
+        return await client.SendAsync(req);
+    }
+    foreach (var name in new[] { "alex", "bob" })
+    {
+        using var me = await Send("/api/auth/me", name);
+        Verify(me.IsSuccessStatusCode, "authenticated identity: " + name);
+        using var body = System.Text.Json.JsonDocument.Parse(await me.Content.ReadAsStringAsync());
+        Verify(body.RootElement.GetProperty("role").GetString() == (name == "alex" ? "admin" : "viewer"), "role derived from local membership: " + name);
+        using var users = await Send("/api/host/users", name);
+        Verify(users.IsSuccessStatusCode, "authenticated inventory: " + name);
+        using var audit = await Send("/api/audit", name);
+        Verify(audit.StatusCode == (name == "alex" ? System.Net.HttpStatusCode.OK : System.Net.HttpStatusCode.Forbidden), "audit role boundary: " + name);
+        using var logout = await Send("/api/auth/logout", name, HttpMethod.Post);
+        Verify(logout.StatusCode == System.Net.HttpStatusCode.BadRequest, "authenticated logout requires CSRF: " + name);
+    }
+    using var firewall = await Send("/api/host/firewall", "alex");
+    Verify(firewall.IsSuccessStatusCode, "authenticated read-only firewall endpoint");
+    using var snapshot = System.Text.Json.JsonDocument.Parse(await firewall.Content.ReadAsStringAsync());
+    Verify(snapshot.RootElement.TryGetProperty("available", out _), "firewall response contract");
+    using var revoked = await Send("/api/auth/me", "unknown");
+    Verify(revoked.StatusCode == System.Net.HttpStatusCode.Unauthorized, "unknown account ticket revoked");
+    using var missingIdentity = await Send("/api/auth/me", "wf-missing-identity-test");
+    Verify(missingIdentity.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden, $"authenticated ticket with missing primary identity denied by HTTP pipeline: {(int)missingIdentity.StatusCode}");
+    using var identityScope = host.Services.CreateScope();
+    var identityContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+    {
+        RequestServices = identityScope.ServiceProvider,
+        User = new System.Security.Claims.ClaimsPrincipal()
+    };
+    var invocation = new Microsoft.AspNetCore.Http.DefaultEndpointFilterInvocationContext(identityContext);
+    bool nextCalled = false;
+    var identityResult = await SessionRoleFilter.InvokeAsync(invocation, _ =>
+    {
+        nextCalled = true;
+        return ValueTask.FromResult<object?>(null);
+    });
+    Verify(!nextCalled && identityResult is Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode: 401 }, "session filter independently rejects missing identity before endpoint execution");
+    // Exercise authenticated logout with the actual antiforgery cookie and token.
+    var sessionCookie = Cookie("alex");
+    using var csrfRequest = new HttpRequestMessage(HttpMethod.Get, "/api/auth/csrf");
+    csrfRequest.Headers.TryAddWithoutValidation("Cookie", sessionCookie);
+    using var csrfResponse = await client.SendAsync(csrfRequest);
+    Verify(csrfResponse.IsSuccessStatusCode, "authenticated CSRF issued");
+    using var csrfJson = System.Text.Json.JsonDocument.Parse(await csrfResponse.Content.ReadAsStringAsync());
+    var csrfToken = csrfJson.RootElement.GetProperty("token").GetString();
+    var csrfCookie = csrfResponse.Headers.GetValues("Set-Cookie").First(x => x.StartsWith("__Host-wallforge-xsrf=", StringComparison.Ordinal)).Split(';')[0];
+    using var logoutRequest = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout");
+    logoutRequest.Headers.TryAddWithoutValidation("Cookie", sessionCookie + "; " + csrfCookie);
+    logoutRequest.Headers.Add("X-WallForge-CSRF", csrfToken!);
+    using var logoutResponse = await client.SendAsync(logoutRequest);
+    Verify(logoutResponse.StatusCode == System.Net.HttpStatusCode.NoContent, "valid authenticated logout");
+    Verify(logoutResponse.Headers.GetValues("Set-Cookie").Any(x => x.StartsWith("__Host-wallforge-session=", StringComparison.Ordinal)), "logout clears session cookie");
+    using var deniedLoginClient = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+    using var anonymousCsrf = await deniedLoginClient.GetAsync("/api/auth/csrf");
+    using var anonymousToken = System.Text.Json.JsonDocument.Parse(await anonymousCsrf.Content.ReadAsStringAsync());
+    deniedLoginClient.DefaultRequestHeaders.Add("X-WallForge-CSRF", anonymousToken.RootElement.GetProperty("token").GetString()!);
+    using var deniedBody = new System.Net.Http.StringContent(System.Text.Json.JsonSerializer.Serialize(new { userName = "unlisted", password = "test-only" }), System.Text.Encoding.UTF8, "application/json");
+    using var deniedResponse = await deniedLoginClient.PostAsync("/api/auth/login", deniedBody);
+    Verify(deniedResponse.StatusCode == System.Net.HttpStatusCode.Unauthorized, "valid CSRF but unlisted account denied");
+    using var longBody = new System.Net.Http.StringContent(System.Text.Json.JsonSerializer.Serialize(new { userName = "alex", password = new string('x', 1025) }), System.Text.Encoding.UTF8, "application/json");
+    Verify((await deniedLoginClient.PostAsync("/api/auth/login", longBody)).StatusCode == System.Net.HttpStatusCode.BadRequest, "oversized password rejected");
+    File.WriteAllText(group, "wallforge-viewer:x:1989:bob\n");
+    using var removed = await Send("/api/auth/me", "alex");
+    Verify(removed.StatusCode == System.Net.HttpStatusCode.Unauthorized, "membership removal revokes authenticated ticket");
+}
+finally { Directory.Delete(fixtureDir, true); }
+var pam = new PamAuthenticator();
+foreach (var input in new[] { ("root", "test"), ("bad;name", "test"), ("alex", ""), ("alex", "a\0b"), ("alex", new string('é', 513)) })
+    Verify(!await pam.AuthenticateAsync(input.Item1, input.Item2, CancellationToken.None), "PAM rejects invalid input");
+var missingStore = new LocalAccountStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "passwd"), "/nonexistent/group");
+Verify(missingStore.GetRole("alex") is null, "missing account files fail closed");
+var insecure = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+insecure.Request.Scheme = "http";
+Verify(!await CsrfGuard.ValidAsync(insecure, null!), "plain HTTP CSRF rejected before validation");
+insecure.Request.Scheme = "https";
+insecure.Request.Host = new Microsoft.AspNetCore.Http.HostString("localhost");
+insecure.Request.Headers.Origin = "https://other.example";
+Verify(!await CsrfGuard.ValidAsync(insecure, null!), "foreign origin CSRF rejected before validation");
+// Exercise persistent data protection and the fail-closed PAM process path.
+var keys = Path.Combine(Path.GetTempPath(), "wf-keys-" + Guid.NewGuid().ToString("N"));
+try
+{
+    Environment.SetEnvironmentVariable("WALLFORGE_KEYS_DIR", keys);
+    using var keyHost = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
+    using var keyClient = keyHost.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+    using var keyResponse = await keyClient.GetAsync("/api/auth/csrf");
+    Verify(keyResponse.IsSuccessStatusCode, "CSRF with persistent data protection");
+    Verify(Directory.Exists(keys) && Directory.GetFiles(keys, "*.xml").Length > 0, "data protection keys persisted");
+}
+finally
+{
+    Environment.SetEnvironmentVariable("WALLFORGE_KEYS_DIR", null);
+    if (Directory.Exists(keys)) Directory.Delete(keys, true);
+}
+if (OperatingSystem.IsLinux())
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    Verify(!await new PamAuthenticator().AuthenticateAsync("wf_nonexistent_test_account", "invalid-test-password", deadline.Token), "PAM broker rejects nonexistent account");
+}
+var brokenDir = Path.Combine(Path.GetTempPath(), "wf-broken-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(brokenDir);
+try
+{
+    using var brokenBase = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
+    using var brokenHost = brokenBase.WithWebHostBuilder(b => b.ConfigureServices(s => s.AddSingleton(new LocalAccountStore(brokenDir, brokenDir))));
+    using var brokenClient = brokenHost.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+    Verify(new LocalAccountStore(brokenDir, brokenDir).GetRole("alex") is null, "unreadable account inventory fails closed");
+    using var cookieRequest = new HttpRequestMessage(HttpMethod.Get, "/api/auth/me");
+    cookieRequest.Headers.TryAddWithoutValidation("Cookie", "__Host-wallforge-session=invalid");
+    Verify((await brokenClient.SendAsync(cookieRequest)).StatusCode == System.Net.HttpStatusCode.Unauthorized, "tampered session rejected");
+}
+finally { Directory.Delete(brokenDir, true); }
+using (var faultBase = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>())
+using (var faultHost = faultBase.WithWebHostBuilder(b => b.ConfigureServices(s =>
+    s.AddSingleton<Microsoft.AspNetCore.Antiforgery.IAntiforgery, ThrowingAntiforgery>())))
+using (var faultClient = faultHost.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false }))
+{
+    using var bad = new System.Net.Http.StringContent("{\"userName\":\"alex\",\"password\":\"test\"}", System.Text.Encoding.UTF8, "application/json");
+    Verify((await faultClient.PostAsync("/api/auth/login", bad)).StatusCode == System.Net.HttpStatusCode.BadRequest, "antiforgery validation exception fails closed");
+    using var failed = await faultClient.GetAsync("/api/auth/csrf");
+    Verify(failed.StatusCode == System.Net.HttpStatusCode.InternalServerError, "unexpected API exception returns 500");
+    Verify((await failed.Content.ReadAsStringAsync()).Contains("An unexpected server error occurred."), "exception response uses generic message");
+    Verify(!(await failed.Content.ReadAsStringAsync()).Contains("test-only internal detail"), "exception response hides internal details");
+}
+
+if (Environment.GetEnvironmentVariable("WF_REAL_PAM_TEST") == "1")
+{
+    var password = Environment.GetEnvironmentVariable("WF_TEST_PASSWORD") ?? throw new InvalidOperationException("Missing lab password");
+    Verify(await pam.AuthenticateAsync("wfcoverage", password, CancellationToken.None), "real PAM accepts lab account");
+    Verify(!await pam.AuthenticateAsync("wfcoverage", password + "-wrong", CancellationToken.None), "real PAM rejects wrong password");
+    using var realFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
+    using var realClient = realFactory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+    using var tokenResponse = await realClient.GetAsync("/api/auth/csrf");
+    using var tokenJson = System.Text.Json.JsonDocument.Parse(await tokenResponse.Content.ReadAsStringAsync());
+    realClient.DefaultRequestHeaders.Add("X-WallForge-CSRF", tokenJson.RootElement.GetProperty("token").GetString()!);
+    using var loginBody = new System.Net.Http.StringContent(System.Text.Json.JsonSerializer.Serialize(new { userName = "wfcoverage", password }), System.Text.Encoding.UTF8, "application/json");
+    using var loginResponse = await realClient.PostAsync("/api/auth/login", loginBody);
+    Verify(loginResponse.StatusCode == System.Net.HttpStatusCode.OK, "real PAM HTTP login succeeds");
+    Verify(loginResponse.Headers.GetValues("Set-Cookie").Any(x => x.StartsWith("__Host-wallforge-session=", StringComparison.Ordinal) && x.Contains("secure", StringComparison.OrdinalIgnoreCase) && x.Contains("httponly", StringComparison.OrdinalIgnoreCase)), "real login issues secure session");
+    using var me = await realClient.GetAsync("/api/auth/me");
+    Verify(me.IsSuccessStatusCode, "real login session accepted");
+    using var meJson = System.Text.Json.JsonDocument.Parse(await me.Content.ReadAsStringAsync());
+    Verify(meJson.RootElement.GetProperty("role").GetString() == "admin", "real account role is admin");
+    var snapshot = await new UfwInspector().GetStatusAsync(CancellationToken.None);
+    Verify(snapshot.Available, "real UFW status read succeeds");
+    Verify(snapshot.Status == "active" || snapshot.Status == "inactive", "real UFW status recognized");
+    using var cancelled = new CancellationTokenSource();
+    cancelled.Cancel();
+    Verify(!await pam.AuthenticateAsync("wfcoverage", password, cancelled.Token), "cancelled PAM fails closed");
+}
+
+if (!OperatingSystem.IsLinux())
+{
+    var unsupported = await new UfwInspector().GetStatusAsync(CancellationToken.None);
+    Verify(!unsupported.Available && unsupported.Status == "unsupported", "non Linux firewall inspection fails closed");
+    Verify(!await pam.AuthenticateAsync("alex", "test-only", CancellationToken.None), "non Linux PAM fails closed");
+}
+if (OperatingSystem.IsLinux())
+{
+    using var cancelledFirewall = new CancellationTokenSource();
+    cancelledFirewall.Cancel();
+    bool propagated = false;
+    try { await new UfwInspector().GetStatusAsync(cancelledFirewall.Token); }
+    catch (OperationCanceledException) { propagated = true; }
+    Verify(propagated, "caller cancellation of UFW inspection propagates");
+}
+Verify(!LinuxUserNames.IsValid(null), "null username rejected");
+Verify(!LinuxUserNames.IsValid("Alex"), "uppercase username rejected");
+Verify(!LinuxUserNames.IsValid("a$b"), "embedded machine account suffix rejected");
+
+foreach (var failure in new Exception[] { new IOException("private"), new System.ComponentModel.Win32Exception(13), new InvalidOperationException("private") })
+{
+    if (!OperatingSystem.IsLinux()) break;
+    var unavailable = await UfwInspector.GetStatusCoreAsync(_ => Task.FromException<(int,string)>(failure), CancellationToken.None);
+    Verify(!unavailable.Available && unavailable.Error == "The read-only firewall inspector is unavailable.", "UFW process failure sanitized: " + failure.GetType().Name);
+}
+if (OperatingSystem.IsLinux())
+{
+    var denied = await UfwInspector.GetStatusCoreAsync(_ => Task.FromResult((1,"private")), CancellationToken.None);
+    Verify(!denied.Available && denied.Error!.Contains("sudoers"), "UFW nonzero exit fails closed");
+    var timedOut = await UfwInspector.GetStatusCoreAsync(_ => Task.FromException<(int,string)>(new OperationCanceledException()), CancellationToken.None);
+    Verify(!timedOut.Available && timedOut.Error == "Firewall inspection timed out.", "UFW internal timeout fails closed");
+    using var cancellation = new CancellationTokenSource();
+    cancellation.Cancel();
+    bool propagated = false;
+    try { await UfwInspector.GetStatusCoreAsync(_ => Task.FromCanceled<(int,string)>(cancellation.Token), cancellation.Token); }
+    catch (OperationCanceledException) { propagated = true; }
+    Verify(propagated, "UFW external cancellation not mistaken for timeout");
+}
+foreach (var failure in new Exception[] { new InvalidOperationException(), new System.ComponentModel.Win32Exception(13), new AggregateException(new System.ComponentModel.Win32Exception(13), new InvalidOperationException()) })
+{
+    PamAuthenticator.CleanupProcess(() => throw failure);
+    Verify(true, "PAM cleanup safely tolerates " + failure.GetType().Name);
+}
+bool unexpectedPropagated = false;
+try { PamAuthenticator.CleanupProcess(() => throw new AggregateException(new IOException("unexpected"))); }
+catch (AggregateException) { unexpectedPropagated = true; }
+Verify(unexpectedPropagated, "unexpected PAM cleanup errors not suppressed");
+bool killed = false;
+PamAuthenticator.CleanupProcess(() => killed = true);
+Verify(killed, "PAM cleanup invokes supplied termination action");
+
+var boundedAudit = new AuditStore(Microsoft.Extensions.Logging.Abstractions.NullLogger<AuditStore>.Instance);
+for (var index = 0; index < 300; index++) boundedAudit.Record("test", index.ToString());
+var recentBounded = boundedAudit.Recent();
+Verify(recentBounded.Length == 250 && recentBounded[0].Actor == "299" && recentBounded[^1].Actor == "50", "audit retention bounds and reverse chronology");
+using (var httpFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>())
+using (var httpClient = httpFactory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("http://localhost"), AllowAutoRedirect = false }))
+{
+    using var insecureCsrf = await httpClient.GetAsync("/api/auth/csrf");
+    Verify(insecureCsrf.StatusCode == System.Net.HttpStatusCode.Forbidden || insecureCsrf.StatusCode == System.Net.HttpStatusCode.TemporaryRedirect || insecureCsrf.StatusCode == System.Net.HttpStatusCode.PermanentRedirect, "HTTP never issues CSRF token");
+}
+
+using (var ipFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>())
+{
+    for (var i = 0; i < 6; i++)
+    {
+        var ctx = await ipFactory.Server.SendAsync(context =>
+        {
+            context.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.0.2.10");
+            context.Request.Scheme = "https";
+            context.Request.Host = new Microsoft.AspNetCore.Http.HostString("localhost");
+            context.Request.Method = "GET";
+            context.Request.Path = "/api/auth/csrf";
+        });
+        Verify(ctx.Response.StatusCode == 200, "CSRF permits explicit client IP");
+    }
+    for (var i = 0; i < 6; i++)
+    {
+        var ctx = await ipFactory.Server.SendAsync(context =>
+        {
+            context.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.0.2.10");
+            context.Request.Scheme = "https";
+            context.Request.Host = new Microsoft.AspNetCore.Http.HostString("localhost");
+            context.Request.Method = "POST";
+            context.Request.Path = "/api/auth/login";
+            var bytes = System.Text.Encoding.UTF8.GetBytes("{\"userName\":\"alex\",\"password\":\"test-only\"}");
+            context.Request.ContentType = "application/json";
+            context.Request.ContentLength = bytes.Length;
+            context.Request.Body = new MemoryStream(bytes);
+            context.Features.Set<Microsoft.AspNetCore.Http.Features.IHttpRequestBodyDetectionFeature>(new TestRequestBodyDetection());
+        });
+        Verify(ctx.Response.StatusCode == (i == 5 ? 429 : 400), $"login rate limit partitions explicit client IP, attempt {i + 1}, status {ctx.Response.StatusCode}");
+    }
+}
+
+if (OperatingSystem.IsLinux())
+{
+    Verify(!await PamAuthenticator.AuthenticateCoreAsync("alex", "test-only", CancellationToken.None, process =>
+    {
+        Verify(process.StartInfo.FileName == "/usr/bin/sudo" && process.StartInfo.ArgumentList.SequenceEqual(new[]{"-n","/usr/local/libexec/wallforge-pam-auth"}) && !process.StartInfo.UseShellExecute, "PAM fixed command unchanged");
+        return false;
+    }), "PAM process start refusal denies authentication");
+    var refused = await UfwInspector.GetStatusCoreAsync(token => UfwInspector.RunCommandCoreAsync(token, process =>
+    {
+        Verify(process.StartInfo.FileName == "/usr/bin/sudo" && process.StartInfo.ArgumentList.SequenceEqual(new[]{"-n","/usr/bin/timeout","--signal=TERM","--kill-after=1s","6s","/usr/sbin/ufw","status","numbered"}) && !process.StartInfo.UseShellExecute, "UFW fixed read-only command unchanged");
+        return false;
+    }), CancellationToken.None);
+    Verify(!refused.Available && refused.Status == "unavailable", "UFW process start refusal returns unavailable");
+}
 Console.WriteLine($"{count} WallForge smoke tests passed.");
+
+sealed class ThrowingAntiforgery : Microsoft.AspNetCore.Antiforgery.IAntiforgery
+{
+    public Microsoft.AspNetCore.Antiforgery.AntiforgeryTokenSet GetAndStoreTokens(Microsoft.AspNetCore.Http.HttpContext context) => throw new InvalidOperationException("test-only internal detail");
+    public Microsoft.AspNetCore.Antiforgery.AntiforgeryTokenSet GetTokens(Microsoft.AspNetCore.Http.HttpContext context) => throw new NotSupportedException();
+    public Task<bool> IsRequestValidAsync(Microsoft.AspNetCore.Http.HttpContext context) => throw new Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException("test-only internal detail");
+    public Task ValidateRequestAsync(Microsoft.AspNetCore.Http.HttpContext context) => throw new Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException("test-only internal detail");
+    public void SetCookieTokenAndHeader(Microsoft.AspNetCore.Http.HttpContext context) => throw new NotSupportedException();
+}
+
+sealed class TestRequestBodyDetection : Microsoft.AspNetCore.Http.Features.IHttpRequestBodyDetectionFeature
+{
+    public bool CanHaveBody => true;
+}
+
+sealed class MissingPrimaryIdentityTransformation : Microsoft.AspNetCore.Authentication.IClaimsTransformation
+{
+    public Task<System.Security.Claims.ClaimsPrincipal> TransformAsync(System.Security.Claims.ClaimsPrincipal principal)
+        => Task.FromResult<System.Security.Claims.ClaimsPrincipal>(principal.Identity?.Name == "wf-missing-identity-test"
+            ? new MissingPrimaryIdentityPrincipal(principal) : principal);
+}
+
+sealed class MissingPrimaryIdentityPrincipal(System.Security.Claims.ClaimsPrincipal principal) : System.Security.Claims.ClaimsPrincipal(principal.Identities)
+{
+    public override System.Security.Principal.IIdentity? Identity => null;
+}

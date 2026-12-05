@@ -38,7 +38,23 @@ public sealed class PamAuthenticator
 {
     private const int MaximumPasswordBytes = 1024;
 
-    public async Task<bool> AuthenticateAsync(string username, string password, CancellationToken cancellationToken)
+    internal static void CleanupProcess(Action kill)
+    {
+        try { kill(); }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        catch (AggregateException ex) when (ex.Flatten().InnerExceptions.All(e =>
+            e is System.ComponentModel.Win32Exception or InvalidOperationException))
+        {
+            // sudo may own privileged descendants which the API cannot signal.
+            // The fixed PAM helper enforces its own ten-second alarm.
+        }
+    }
+
+    public Task<bool> AuthenticateAsync(string username, string password, CancellationToken cancellationToken) =>
+        AuthenticateCoreAsync(username, password, cancellationToken, process => process.Start());
+
+    internal static async Task<bool> AuthenticateCoreAsync(string username, string password, CancellationToken cancellationToken, Func<Process, bool> start)
     {
         if (!OperatingSystem.IsLinux() || !LinuxUserNames.IsValid(username) ||
             string.IsNullOrEmpty(password) || password.Contains('\0')) return false;
@@ -72,7 +88,7 @@ public sealed class PamAuthenticator
             process.StartInfo.ArgumentList.Add("-n");
             process.StartInfo.ArgumentList.Add("/usr/local/libexec/wallforge-pam-auth");
             process.StartInfo.Environment["LC_ALL"] = "C";
-            if (!process.Start()) return false;
+            if (!start(process)) return false;
             try
             {
                 await process.StandardInput.BaseStream.WriteAsync(payload, timeout.Token);
@@ -81,14 +97,13 @@ public sealed class PamAuthenticator
                 var answer = new byte[1];
                 var count = await process.StandardOutput.BaseStream.ReadAsync(answer, timeout.Token);
                 await process.WaitForExitAsync(timeout.Token);
-                return count == 1 && answer[0] == (byte)'1' && process.ExitCode == 0;
+                return !timeout.IsCancellationRequested && count == 1 && answer[0] == (byte)'1' && process.ExitCode == 0;
             }
             finally
             {
                 if (!process.HasExited)
                 {
-                    try { process.Kill(entireProcessTree: true); }
-                    catch (InvalidOperationException) { }
+                    CleanupProcess(() => process.Kill(entireProcessTree: true));
                 }
             }
         }

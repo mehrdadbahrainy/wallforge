@@ -1,0 +1,245 @@
+name: Stable readiness coverage
+on:
+  push:
+    branches: [test/stable-readiness, 'release/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  api-coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet tool install --global dotnet-coverage
+      - run: dotnet build tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -c Release
+      - name: Provision real PAM and UFW on disposable GitHub runner
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ufw libpam0g-dev gcc openssl
+          sudo install -d -m 0755 /usr/local/libexec
+          gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o /tmp/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          sudo install -o root -g root -m 0755 /tmp/wallforge-pam-auth /usr/local/libexec/wallforge-pam-auth
+          sudo install -o root -g root -m 0644 ops/pam.d/wallforge /etc/pam.d/wallforge
+          sudo groupadd --force wallforge-admin
+          sudo groupadd --force wallforge-viewer
+          sudo useradd -m -s /bin/bash -G wallforge-admin wfcoverage
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          printf 'wfcoverage:%s\n' "$password" | sudo chpasswd
+          echo "WF_TEST_PASSWORD=$password" >> "$GITHUB_ENV"
+          echo "WF_REAL_PAM_TEST=1" >> "$GITHUB_ENV"
+          sudo /usr/sbin/ufw status numbered
+      - run: dotnet-coverage collect "dotnet run --no-build -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj" -f coverage -o linux.coverage
+      - run: dotnet-coverage merge linux.coverage -f cobertura -o coverage.xml
+      - name: Remove disposable test account
+        if: always()
+        run: |
+          if id wfcoverage >/dev/null 2>&1; then sudo userdel -r wfcoverage; fi
+          sudo rm -f /usr/local/libexec/wallforge-pam-auth /etc/pam.d/wallforge
+      - run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('coverage.xml').getroot()
+          print('Overall instrumented line rate:', root.attrib.get('line-rate'))
+          print('Overall instrumented branch rate:', root.attrib.get('branch-rate'))
+          for p in root.findall('./packages/package'):
+              print(p.attrib)
+              if p.attrib.get('name') == 'WallForge.Api':
+                  for c in p.findall('./classes/class'):
+                      missing = [l.attrib['number'] for l in c.findall('./lines/line') if l.attrib.get('hits') == '0']
+                      if missing: print('UNCOVERED', c.attrib.get('filename'), c.attrib.get('name'), ','.join(missing))
+                      for line in c.findall('./lines/line'):
+                          if line.attrib.get('branch', '').lower() == 'true':
+                              print('BRANCH DETAIL', c.attrib.get('filename'), line.attrib, ET.tostring(line, encoding='unicode'))
+                      for method in c.findall('./methods/method'):
+                          if float(method.attrib.get('branch-rate', '1')) < 1:
+                              print('PARTIAL METHOD', c.attrib.get('filename'), method.attrib, ET.tostring(method, encoding='unicode'))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api-smoke-coverage
+          path: |
+            coverage.xml
+            linux.coverage
+          if-no-files-found: error
+  frontend-coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: |
+          set -o pipefail
+          WF_KEEP_COVERAGE_SOURCE=1 node --experimental-test-coverage --test --test-coverage-include='**/component.mjs' component-state.test.mjs | tee frontend-coverage.txt
+          grep -E 'component\.mjs[[:space:]]*\|' frontend-coverage.txt
+          rm -f .wallforge-component-tests/component.mjs
+      - name: Capture precise V8 branch locations
+        run: |
+          WF_KEEP_COVERAGE_SOURCE=1 NODE_V8_COVERAGE="$PWD/v8-coverage" node component-state.test.mjs
+          node --input-type=module <<'JS'
+          import {readFileSync,readdirSync} from 'node:fs';
+          const source=readFileSync('.wallforge-component-tests/component.mjs','utf8');
+          for(const file of readdirSync('v8-coverage')){
+            const data=JSON.parse(readFileSync('v8-coverage/'+file,'utf8'));
+            for(const script of data.result.filter(x=>x.url.endsWith('/.wallforge-component-tests/component.mjs'))){
+              for(const fn of script.functions) for(const range of fn.ranges.filter(r=>r.count===0)){
+                console.log('UNCOVERED JS',fn.functionName,source.slice(0,range.startOffset).split('\n').length,JSON.stringify(source.slice(range.startOffset,range.endOffset)));
+              }
+            }
+          }
+          JS
+          node --input-type=module <<'JS'
+          import {readFileSync,readdirSync} from 'node:fs';
+          import ts from 'typescript';
+          const source=readFileSync('.wallforge-component-tests/component.mjs','utf8');
+          const ast=ts.createSourceFile('component.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+          const classes=[];
+          function visit(n){
+            if(ts.isClassDeclaration(n)||ts.isClassExpression(n)){
+              if(n.name?.text==='AppComponent'||(ts.isVariableDeclaration(n.parent)&&n.parent.name.getText(ast)==='AppComponent'))classes.push(n);
+            }
+            ts.forEachChild(n,visit);
+          }
+          visit(ast);
+          if(classes.length!==1)throw Error('Expected exactly one production AppComponent class; found '+classes.length);
+          const cls=classes[0];
+          if(!cls)throw Error('Missing production AppComponent class');
+          const start=cls.getStart(ast), end=cls.end;
+          const scripts=readdirSync('v8-coverage').flatMap(file=>JSON.parse(readFileSync('v8-coverage/'+file,'utf8')).result).filter(s=>s.url.endsWith('/.wallforge-component-tests/component.mjs'));
+          if(scripts.length!==1)throw Error('Expected exactly one instrumented component module');
+          const ranges=scripts[0].functions.flatMap(f=>f.ranges.map(r=>({...r,name:f.functionName}))).filter(r=>r.startOffset>=start&&r.endOffset<=end);
+          if(!ranges.length)throw Error('Missing component class V8 ranges');
+          for(const method of cls.members.filter(m=>ts.isMethodDeclaration(m)||ts.isConstructorDeclaration(m))){
+            if(!ranges.some(r=>r.startOffset<=method.getStart(ast)&&r.endOffset>=method.end))throw Error('Missing execution range for '+(method.name?.getText(ast)||'constructor'));
+          }
+          const missed=ranges.filter(r=>!r.count);
+          console.log('Authored AppComponent V8 execution ranges:',ranges.length-missed.length,'/',ranges.length);
+          for(const r of missed)console.log('UNCOVERED authored range',r.name,JSON.stringify(source.slice(r.startOffset,r.endOffset)));
+          console.log('Compiler-generated decorator helper remains included in the separate full-module coverage report.');
+          if(missed.length)throw Error('Authored component has uncovered execution ranges');
+          JS
+          rm -f .wallforge-component-tests/component.mjs
+      - run: npm audit --audit-level=high
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontend-component-coverage
+          path: frontend/frontend-coverage.txt
+          if-no-files-found: error
+  api-platform-coverage:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet tool install --global dotnet-coverage
+      - run: dotnet build tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -c Release
+      - run: dotnet-coverage collect 'dotnet run --no-build -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -- --platform-coverage' -f coverage -o windows.coverage
+      - run: dotnet-coverage merge windows.coverage -f cobertura -o platform-coverage.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: api-platform-coverage
+          path: |
+            platform-coverage.xml
+            windows.coverage
+          if-no-files-found: error
+  frontend-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run build
+      - run: npm install --no-save --package-lock=false playwright@1.58.2
+      - run: npx playwright install --with-deps chromium
+      - run: node browser-readiness.mjs
+  combined-api-coverage:
+    runs-on: ubuntu-24.04
+    needs: [api-coverage, api-platform-coverage]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-smoke-coverage
+          path: linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-platform-coverage
+          path: windows
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet tool install --global dotnet-coverage
+      - name: Merge native coverage data across platforms
+        run: dotnet-coverage merge linux/linux.coverage windows/windows.coverage -f cobertura -o merged-api.xml
+      - name: Report merged production branch coverage
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          packages = ET.parse("merged-api.xml").findall("./packages/package[@name='WallForge.Api']")
+          assert len(packages) == 1, "Expected a single merged production assembly; do not claim combined branch coverage otherwise"
+          package = packages[0]
+          rate = float(package.attrib["branch-rate"])
+          print(f"Native merged API branch coverage: {rate:.6%}")
+          for cls in package.findall("./classes/class"):
+              for line in cls.findall("./lines/line"):
+                  if line.attrib.get("branch", "").lower() == "true" and not line.attrib.get("condition-coverage", "").startswith("100%"):
+                      print("PARTIAL MERGED", cls.attrib["filename"], line.attrib)
+          with open("merged-api-branches.txt","w") as f:
+              f.write(f"Native merged API branch coverage: {rate:.6%}\n")
+          PY
+      - name: Combine production source line hits across platforms
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          lines = {}
+          for path in ('linux/coverage.xml', 'windows/platform-coverage.xml'):
+              packages = ET.parse(path).findall("./packages/package[@name='WallForge.Api']")
+              assert packages, path
+              for package in packages:
+                  for cls in package.findall('./classes/class'):
+                      filename = cls.attrib['filename'].replace(chr(92), '/')
+                      filename = filename.split('/src/WallForge.Api/')[-1]
+                      for line in cls.findall('./lines/line'):
+                          key = (filename, int(line.attrib['number']))
+                          lines[key] = max(lines.get(key, 0), int(line.attrib['hits']))
+          assert lines
+          missing = sorted(k for k,v in lines.items() if not v)
+          result = f'Combined API source lines: {len(lines)-len(missing)}/{len(lines)} ({100*(len(lines)-len(missing))/len(lines):.2f}%)'
+          print(result)
+          with open('combined-api-coverage.txt','w') as f:
+              f.write(result + chr(10))
+              for name, line in missing:
+                  entry = f'UNCOVERED {name}:{line}'
+                  print(entry)
+                  f.write(entry + chr(10))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: combined-api-source-coverage
+          path: |
+            combined-api-coverage.txt
+            merged-api-branches.txt
+            merged-api.xml

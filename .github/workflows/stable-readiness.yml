@@ -1,0 +1,66 @@
+name: Stable readiness
+on:
+  push:
+    branches: [test/stable-readiness, 'release/**']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  network:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Test real UFW IPv4 and IPv6 in disposable runner namespaces
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y ufw iproute2 python3 curl
+          trap 'sudo ip netns pids wfs | xargs -r sudo kill || true; sudo ip netns del wfc || true; sudo ip netns del wfs || true' EXIT
+          sudo ip netns add wfs
+          sudo ip netns add wfc
+          sudo ip link add wfs0 type veth peer name wfc0
+          sudo ip link set wfs0 netns wfs
+          sudo ip link set wfc0 netns wfc
+          sudo ip -n wfs addr add 192.0.2.1/24 dev wfs0
+          sudo ip -n wfc addr add 192.0.2.2/24 dev wfc0
+          sudo ip -n wfs addr add 2001:db8:1::1/64 dev wfs0 nodad
+          sudo ip -n wfc addr add 2001:db8:1::2/64 dev wfc0 nodad
+          sudo ip -n wfs link set lo up
+          sudo ip -n wfc link set lo up
+          sudo ip -n wfs link set wfs0 up
+          sudo ip -n wfc link set wfc0 up
+          sudo ip netns exec wfs python3 -m http.server 18080 --bind 192.0.2.1 &
+          sudo ip netns exec wfs python3 -m http.server 18080 --bind 2001:db8:1::1 &
+          probe() { sudo ip netns exec wfc curl --noproxy '*' -fsS --max-time 4 "$1" >/dev/null; }
+          v4=http://192.0.2.1:18080/
+          v6='http://[2001:db8:1::1]:18080/'
+          sleep 2
+          probe "$v4"; probe "$v6"
+          sudo ip netns exec wfs ufw --force reset
+          sudo sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw
+          sudo ip netns exec wfs ufw default deny incoming
+          sudo ip netns exec wfs ufw default allow outgoing
+          sudo ip netns exec wfs ufw --force enable
+          if probe "$v4" || probe "$v6"; then exit 1; fi
+          sudo ip netns exec wfs ufw allow 18080/tcp
+          probe "$v4"; probe "$v6"
+          sudo ip netns exec wfs ufw reload
+          probe "$v4"; probe "$v6"
+          sudo ip netns exec wfs ufw delete allow 18080/tcp
+          if probe "$v4" || probe "$v6"; then exit 1; fi
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: dotnet restore src/WallForge.Api/WallForge.Api.csproj -p:NuGetAudit=true -p:NuGetAuditMode=all -p:WarningsAsErrors=NU1903%3BNU1904
+      - working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm audit --audit-level=high

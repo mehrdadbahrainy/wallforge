@@ -8,7 +8,7 @@ import { of, throwError } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 
 const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
-const cache = resolve('node_modules/.cache/wallforge-component-tests');
+const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
 await writeFile(output, ts.transpileModule(await readFile(source, 'utf8'), {
@@ -65,6 +65,93 @@ try {
     app.http.post=()=>{ posted=true; return of({userName:'fixture',role:'admin'}); };
     await app.login(); assert.equal(posted,true); assert.equal(app.session()?.userName,'fixture');
   });
+  await test('viewer refresh never requests audit and clears stale events', async () => {
+    const app=fixture(null); app.session.set({userName:'fixture',role:'viewer'});
+    const calls=[]; app.http.get=(path)=>{calls.push(path); return of({});};
+    await app.refresh(); assert.equal(calls.includes('/api/audit'),false);
+    assert.deepEqual(app.events(),[]); assert.equal(app.busy(),false);
+  });
+  await test('refresh without session makes no request', async () => {
+    const app=fixture(null); app.session.set(null);
+    app.http.get=()=>{throw new Error('unexpected request');};
+    await app.refresh(); assert.equal(app.busy(),false);
+  });
+  await test('refresh failure reports error and clears busy', async () => {
+    const app=fixture(null); app.http.get=()=>throwError(()=>new HttpErrorResponse({status:500}));
+    await app.refresh(); assert.match(app.error(),/could not be loaded/); assert.equal(app.busy(),false);
+  });
+  for (const status of [401,429]) {
+    await test('login failure '+status+' clears password and busy', async () => {
+      const app=fixture(status); app.session.set(null); app.loginPassword.set('test-only');
+      await app.login(); assert.equal(app.loginPassword(),''); assert.equal(app.busy(),false);
+      assert.match(app.error(),status===429?/Too many/:/not accepted/);
+    });
+  }
+  await test('startup without authenticated session completes loading', async () => {
+    const app=fixture(null); app.http.get=(path)=>path.endsWith('csrf')?of({token:'test'}):throwError(()=>new HttpErrorResponse({status:401}));
+    await app.ngOnInit(); assert.equal(app.session(),null); assert.equal(app.loading(),false);
+  });
+  await test('navigation updates selected view', async () => {
+    const app=fixture(null); app.go('firewall'); assert.equal(app.currentView(),'firewall');
+  });
+  await test('startup restores admin session and loads all host data', async () => {
+    const app = fixture(null); const calls=[];
+    const firewall={available:true,status:'active',rules:['443/tcp (v6)'],error:null};
+    const inventory={users:[{userName:'fixture'}],groups:[]}; const events=[{when:'now',event:'login',actor:'fixture'}];
+    app.http.get=(path,opts)=>{calls.push([path,opts]);return of(({ '/api/auth/csrf':{token:'fresh'}, '/api/auth/me':{userName:'fixture',role:'admin'}, '/api/host/firewall':firewall, '/api/host/users':inventory, '/api/audit':events })[path]);};
+    await app.ngOnInit(); assert.equal(app.loading(),false); assert.deepEqual(app.firewall(),firewall); assert.deepEqual(app.inventory(),inventory); assert.deepEqual(app.events(),events);
+    assert.equal(calls[0][1].withCredentials,true); assert.equal(calls[1][1].withCredentials,true);
+  });
+  await test('busy login does not send duplicate requests', async () => {
+    const app=fixture(null); app.busy.set(true); let calls=0;
+    app.http.post=()=>{calls++;return of(null);}; await app.login(); assert.equal(calls,0);
+  });
+  await test('missing CSRF blocks login when token endpoint fails', async () => {
+    const app=fixture(null); app.csrf=''; app.session.set(null); let calls=0;
+    app.http.get=()=>throwError(()=>new Error('offline')); app.http.post=()=>{calls++;return of(null);};
+    await app.login(); assert.equal(calls,0); assert.equal(app.busy(),false); assert.match(app.error(),/trusted HTTPS/);
+  });
+  await test('login sends credentials and refreshes identity-bound CSRF', async () => {
+    const app=fixture(null); app.session.set(null); app.loginName.set('fixture'); app.loginPassword.set('secret-test'); app.csrf='old';
+    let sent; app.http.post=(...args)=>{sent=args;return of({userName:'fixture',role:'viewer'});};
+    app.http.get=(path)=>of(path.endsWith('csrf')?{token:'new'}:{});
+    await app.login(); assert.equal(sent[0],'/api/auth/login'); assert.deepEqual(sent[1],{userName:'fixture',password:'secret-test'});
+    assert.equal(sent[2].headers['X-WallForge-CSRF'],'old'); assert.equal(sent[2].withCredentials,true); assert.equal(app.csrf,'new'); assert.equal(app.loginPassword(),'');
+  });
+  await test('non HTTP login error reports rejection', async () => {
+    const app=fixture(null); app.csrf='token'; app.http.post=()=>throwError(()=>new Error('offline'));
+    await app.login(); assert.match(app.error(),/not accepted/); assert.equal(app.busy(),false);
+  });
+  await test('non HTTP logout failure retains session', async () => {
+    const app=fixture(null); app.http.post=()=>throwError(()=>new Error('offline'));
+    await app.logout(); assert.equal(app.session()?.userName,'fixture'); assert.match(app.error(),/could not be confirmed/);
+  });
+  await test('audit authorization revocation clears sensitive state', async () => {
+    const app=fixture(null); app.http.get=(path)=>path.endsWith('audit')?throwError(()=>new HttpErrorResponse({status:401})):of({});
+    await app.refresh(); assert.equal(app.session(),null); assert.equal(app.inventory(),null); assert.equal(app.firewall(),null); assert.deepEqual(app.events(),[]);
+  });
+  await test('logout sends current CSRF and obtains replacement', async () => {
+    const app=fixture(null); app.csrf='old'; let sent; app.http.post=(...args)=>{sent=args;return of(null);};
+    app.http.get=()=>of({token:'new'}); await app.logout();
+    assert.equal(sent[0],'/api/auth/logout'); assert.equal(sent[2].headers['X-WallForge-CSRF'],'old'); assert.equal(sent[2].withCredentials,true); assert.equal(app.csrf,'new');
+  });
+  await test('refresh handles non HTTP transport failure', async () => {
+    const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
+    await app.refresh(); assert.match(app.error(),/could not be loaded/); assert.equal(app.busy(),false);
+  });
+  await test('session revoked during pending inventory refresh never requests audit', async () => {
+    const app=fixture(null); const calls=[];
+    app.http.get=(path)=>{calls.push(path); if(path.endsWith('users')) app.session.set(null); return of({});};
+    await app.refresh(); assert.equal(calls.includes('/api/audit'),false); assert.deepEqual(app.events(),[]);
+  });
+  await test('startup with unavailable CSRF and session endpoints reports connection failure', async () => {
+    const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
+    await app.ngOnInit(); assert.equal(app.loading(),false); assert.equal(app.session(),null); assert.match(app.error(),/trusted HTTPS/);
+  });
+  await test('logout token refresh failure does not restore cleared session', async () => {
+    const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
+    await app.logout(); assert.equal(app.session(),null); assert.equal(app.inventory(),null); assert.match(app.error(),/trusted HTTPS/);
+  });
   console.log(`${passes} passed; ${failures} failed`);
   process.exitCode=failures?1:0;
-} finally { await rm(output,{force:true}); }
+} finally { if (process.env.WF_KEEP_COVERAGE_SOURCE !== '1') await rm(output,{force:true}); }
