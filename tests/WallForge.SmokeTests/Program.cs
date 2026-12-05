@@ -45,4 +45,41 @@ Verify(UfwInspector.Parse("Status: inactive").Available && UfwInspector.Parse("S
 Verify(!UfwInspector.Parse("Status: unexpected").Available, "unknown firewall state fails closed");
 Verify(UfwInspector.Parse("STATUS: ACTIVE\r\n[ 1] 443/tcp (v6) ALLOW IN Anywhere (v6)\r\n").Rules.Length == 1, "IPv6 and CRLF firewall output");
 Verify(UfwInspector.Parse("Status: active\n[ malformed\n").Rules.Length == 0, "incomplete numbered rule ignored");
+using (var factory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<WallForge.Api.LoginRequest>())
+using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+{
+    BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false
+}))
+{
+    var health = await client.GetAsync("/api/health");
+    Verify(health.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS health endpoint");
+    Verify(health.Headers.CacheControl?.NoStore == true, "API health no-store");
+    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit" })
+    {
+        var response = await client.GetAsync(route);
+        Verify(response.StatusCode == System.Net.HttpStatusCode.Unauthorized, "anonymous rejected: " + route);
+        Verify(response.Headers.CacheControl?.NoStore == true, "protected response no-store: " + route);
+    }
+    var unknown = await client.GetAsync("/api/not-a-real-endpoint");
+    Verify(unknown.StatusCode == System.Net.HttpStatusCode.NotFound, "unknown API returns 404");
+    using var invalid = new System.Net.Http.StringContent("{\"userName\":\"root\",\"password\":\"invalid\"}", System.Text.Encoding.UTF8, "application/json");
+    var missingCsrf = await client.PostAsync("/api/auth/login", invalid);
+    Verify(missingCsrf.StatusCode == System.Net.HttpStatusCode.BadRequest, "login without CSRF rejected");
+    var csrf = await client.GetAsync("/api/auth/csrf");
+    Verify(csrf.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS CSRF endpoint");
+    using var json = System.Text.Json.JsonDocument.Parse(await csrf.Content.ReadAsStringAsync());
+    var token = json.RootElement.GetProperty("token").GetString();
+    Verify(!string.IsNullOrEmpty(token), "CSRF token issued");
+    client.DefaultRequestHeaders.Add("X-WallForge-CSRF", token!);
+    foreach (var name in new[] { "root", "", "bad;name" })
+    {
+        using var body = new System.Net.Http.StringContent(System.Text.Json.JsonSerializer.Serialize(new { userName = name, password = "invalid" }), System.Text.Encoding.UTF8, "application/json");
+        var response = await client.PostAsync("/api/auth/login", body);
+        Verify(response.StatusCode == System.Net.HttpStatusCode.BadRequest, "invalid login input rejected: " + name);
+    }
+    using var noPassword = new System.Net.Http.StringContent("{\"userName\":\"alex\",\"password\":\"\"}", System.Text.Encoding.UTF8, "application/json");
+    Verify((await client.PostAsync("/api/auth/login", noPassword)).StatusCode == System.Net.HttpStatusCode.BadRequest, "empty password rejected");
+    using var limited = new System.Net.Http.StringContent("{\"userName\":\"root\",\"password\":\"invalid\"}", System.Text.Encoding.UTF8, "application/json");
+    Verify((await client.PostAsync("/api/auth/login", limited)).StatusCode == System.Net.HttpStatusCode.TooManyRequests, "login rate limit enforced");
+}
 Console.WriteLine($"{count} WallForge smoke tests passed.");
