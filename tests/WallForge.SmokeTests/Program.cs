@@ -151,7 +151,21 @@ try
     using var revoked = await Send("/api/auth/me", "unknown");
     Verify(revoked.StatusCode == System.Net.HttpStatusCode.Unauthorized, "unknown account ticket revoked");
     using var missingIdentity = await Send("/api/auth/me", "wf-missing-identity-test");
-    Verify(missingIdentity.StatusCode == System.Net.HttpStatusCode.Unauthorized, "authenticated ticket with missing primary identity fails closed");
+    Verify(missingIdentity.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden, $"authenticated ticket with missing primary identity denied by HTTP pipeline: {(int)missingIdentity.StatusCode}");
+    using var identityScope = host.Services.CreateScope();
+    var identityContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+    {
+        RequestServices = identityScope.ServiceProvider,
+        User = new System.Security.Claims.ClaimsPrincipal()
+    };
+    var invocation = new Microsoft.AspNetCore.Http.DefaultEndpointFilterInvocationContext(identityContext);
+    bool nextCalled = false;
+    var identityResult = await SessionRoleFilter.InvokeAsync(invocation, _ =>
+    {
+        nextCalled = true;
+        return ValueTask.FromResult<object?>(null);
+    });
+    Verify(!nextCalled && identityResult is Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode: 401 }, "session filter independently rejects missing identity before endpoint execution");
     // Exercise authenticated logout with the actual antiforgery cookie and token.
     var sessionCookie = Cookie("alex");
     using var csrfRequest = new HttpRequestMessage(HttpMethod.Get, "/api/auth/csrf");
