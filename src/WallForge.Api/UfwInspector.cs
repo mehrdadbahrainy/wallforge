@@ -30,7 +30,10 @@ public sealed class UfwInspector
         { return new(false, "unavailable", [], "The read-only firewall inspector is unavailable."); }
     }
 
-    private static async Task<(int ExitCode, string Output)> RunFixedCommandAsync(CancellationToken cancel)
+    private static Task<(int ExitCode, string Output)> RunFixedCommandAsync(CancellationToken cancel) =>
+        RunCommandCoreAsync(cancel, process => process.Start());
+
+    internal static async Task<(int ExitCode, string Output)> RunCommandCoreAsync(CancellationToken cancel, Func<Process, bool> start)
     {
             using var process = new Process
             {
@@ -51,7 +54,7 @@ public sealed class UfwInspector
             process.StartInfo.ArgumentList.Add("status");
             process.StartInfo.ArgumentList.Add("numbered");
             process.StartInfo.Environment["LC_ALL"] = "C";
-            if (!process.Start()) throw new InvalidOperationException("Unable to start UFW.");
+            if (!start(process)) throw new InvalidOperationException("Unable to start UFW.");
             var stdout = process.StandardOutput.ReadToEndAsync(cancel);
             var stderr = process.StandardError.ReadToEndAsync(cancel);
             await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(cancel));
