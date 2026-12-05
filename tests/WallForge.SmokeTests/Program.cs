@@ -354,6 +354,21 @@ using (var ipFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactor
         Verify(ctx.Response.StatusCode == (i == 5 ? 429 : 400), "login rate limit partitions explicit client IP");
     }
 }
+
+if (OperatingSystem.IsLinux())
+{
+    Verify(!await PamAuthenticator.AuthenticateCoreAsync("alex", "test-only", CancellationToken.None, process =>
+    {
+        Verify(process.StartInfo.FileName == "/usr/bin/sudo" && process.StartInfo.ArgumentList.SequenceEqual(new[]{"-n","/usr/local/libexec/wallforge-pam-auth"}) && !process.StartInfo.UseShellExecute, "PAM fixed command unchanged");
+        return false;
+    }), "PAM process start refusal denies authentication");
+    var refused = await UfwInspector.GetStatusCoreAsync(token => UfwInspector.RunCommandCoreAsync(token, process =>
+    {
+        Verify(process.StartInfo.FileName == "/usr/bin/sudo" && process.StartInfo.ArgumentList.SequenceEqual(new[]{"-n","/usr/bin/timeout","--signal=TERM","--kill-after=1s","6s","/usr/sbin/ufw","status","numbered"}) && !process.StartInfo.UseShellExecute, "UFW fixed read-only command unchanged");
+        return false;
+    }), CancellationToken.None);
+    Verify(!refused.Available && refused.Status == "unavailable", "UFW process start refusal returns unavailable");
+}
 Console.WriteLine($"{count} WallForge smoke tests passed.");
 
 sealed class ThrowingAntiforgery : Microsoft.AspNetCore.Antiforgery.IAntiforgery
