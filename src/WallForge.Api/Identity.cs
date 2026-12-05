@@ -38,6 +38,19 @@ public sealed class PamAuthenticator
 {
     private const int MaximumPasswordBytes = 1024;
 
+    internal static void CleanupProcess(Action kill)
+    {
+        try { kill(); }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        catch (AggregateException ex) when (ex.Flatten().InnerExceptions.All(e =>
+            e is System.ComponentModel.Win32Exception or InvalidOperationException))
+        {
+            // sudo may own privileged descendants which the API cannot signal.
+            // The fixed PAM helper enforces its own ten-second alarm.
+        }
+    }
+
     public async Task<bool> AuthenticateAsync(string username, string password, CancellationToken cancellationToken)
     {
         if (!OperatingSystem.IsLinux() || !LinuxUserNames.IsValid(username) ||
@@ -87,15 +100,7 @@ public sealed class PamAuthenticator
             {
                 if (!process.HasExited)
                 {
-                    try { process.Kill(entireProcessTree: true); }
-                    catch (InvalidOperationException) { }
-                    catch (System.ComponentModel.Win32Exception) { }
-                    catch (AggregateException ex) when (ex.Flatten().InnerExceptions.All(e =>
-                        e is System.ComponentModel.Win32Exception or InvalidOperationException))
-                    {
-                        // sudo may own privileged descendants which the API cannot signal.
-                        // The fixed PAM helper enforces its own ten-second alarm.
-                    }
+                    CleanupProcess(() => process.Kill(entireProcessTree: true));
                 }
             }
         }
