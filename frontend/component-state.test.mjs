@@ -135,6 +135,23 @@ try {
     app.http.get=()=>of({token:'new'}); await app.logout();
     assert.equal(sent[0],'/api/auth/logout'); assert.equal(sent[2].headers['X-WallForge-CSRF'],'old'); assert.equal(sent[2].withCredentials,true); assert.equal(app.csrf,'new');
   });
+  await test('refresh handles non HTTP transport failure', async () => {
+    const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
+    await app.refresh(); assert.match(app.error(),/could not be loaded/); assert.equal(app.busy(),false);
+  });
+  await test('session revoked during pending inventory refresh never requests audit', async () => {
+    const app=fixture(null); const calls=[];
+    app.http.get=(path)=>{calls.push(path); if(path.endsWith('users')) app.session.set(null); return of({});};
+    await app.refresh(); assert.equal(calls.includes('/api/audit'),false); assert.deepEqual(app.events(),[]);
+  });
+  await test('startup with unavailable CSRF and session endpoints reports connection failure', async () => {
+    const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
+    await app.ngOnInit(); assert.equal(app.loading(),false); assert.equal(app.session(),null); assert.match(app.error(),/trusted HTTPS/);
+  });
+  await test('logout token refresh failure does not restore cleared session', async () => {
+    const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
+    await app.logout(); assert.equal(app.session(),null); assert.equal(app.inventory(),null); assert.match(app.error(),/trusted HTTPS/);
+  });
   console.log(`${passes} passed; ${failures} failed`);
   process.exitCode=failures?1:0;
 } finally { if (process.env.WF_KEEP_COVERAGE_SOURCE !== '1') await rm(output,{force:true}); }
