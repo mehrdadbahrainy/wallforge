@@ -201,4 +201,17 @@ if (OperatingSystem.IsLinux())
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
     Verify(!await new PamAuthenticator().AuthenticateAsync("wf_nonexistent_test_account", "invalid-test-password", deadline.Token), "PAM broker rejects nonexistent account");
 }
+var brokenDir = Path.Combine(Path.GetTempPath(), "wf-broken-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(brokenDir);
+try
+{
+    using var brokenBase = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
+    using var brokenHost = brokenBase.WithWebHostBuilder(b => b.ConfigureServices(s => s.AddSingleton(new LocalAccountStore(brokenDir, brokenDir))));
+    using var brokenClient = brokenHost.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+    Verify(new LocalAccountStore(brokenDir, brokenDir).GetRole("alex") is null, "unreadable account inventory fails closed");
+    using var cookieRequest = new HttpRequestMessage(HttpMethod.Get, "/api/auth/me");
+    cookieRequest.Headers.TryAddWithoutValidation("Cookie", "__Host-wallforge-session=invalid");
+    Verify((await brokenClient.SendAsync(cookieRequest)).StatusCode == System.Net.HttpStatusCode.Unauthorized, "tampered session rejected");
+}
+finally { Directory.Delete(brokenDir, true); }
 Console.WriteLine($"{count} WallForge smoke tests passed.");
