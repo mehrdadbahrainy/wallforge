@@ -47,8 +47,21 @@ jobs:
           grep -F '(v6)' before.txt
           m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
           sudo multipass restart wf-reboot
-          m cat /proc/sys/kernel/random/boot_id | tee boot-after.txt
-          test "$(cat boot-before.txt)" != "$(cat boot-after.txt)"
+          sleep 30
+          ready=0
+          for i in $(seq 1 30); do
+            if boot=$(timeout 20s sudo multipass exec wf-reboot -- cat /proc/sys/kernel/random/boot_id) && [ -n "$boot" ] && [ "$boot" != "$(cat boot-before.txt)" ]; then
+              printf "%s\n" "$boot" > boot-after.txt
+              ready=1
+              break
+            fi
+            sleep 10
+          done
+          if [ "$ready" != 1 ]; then
+            sudo multipass list
+            exit 1
+          fi
+          m sudo systemctl is-active ufw
           m sudo systemctl is-enabled ufw
           m sudo env LC_ALL=C ufw status numbered | tee after.txt
           grep -F 'Status: active' after.txt
