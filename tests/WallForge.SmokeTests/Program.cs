@@ -226,6 +226,32 @@ using (var faultClient = faultHost.CreateClient(new Microsoft.AspNetCore.Mvc.Tes
     Verify((await failed.Content.ReadAsStringAsync()).Contains("An unexpected server error occurred."), "exception response uses generic message");
     Verify(!(await failed.Content.ReadAsStringAsync()).Contains("test-only internal detail"), "exception response hides internal details");
 }
+
+if (Environment.GetEnvironmentVariable("WF_REAL_PAM_TEST") == "1")
+{
+    var password = Environment.GetEnvironmentVariable("WF_TEST_PASSWORD") ?? throw new InvalidOperationException("Missing lab password");
+    Verify(await pam.AuthenticateAsync("wfcoverage", password, CancellationToken.None), "real PAM accepts lab account");
+    Verify(!await pam.AuthenticateAsync("wfcoverage", password + "-wrong", CancellationToken.None), "real PAM rejects wrong password");
+    using var realFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
+    using var realClient = realFactory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+    using var tokenResponse = await realClient.GetAsync("/api/auth/csrf");
+    using var tokenJson = System.Text.Json.JsonDocument.Parse(await tokenResponse.Content.ReadAsStringAsync());
+    realClient.DefaultRequestHeaders.Add("X-WallForge-CSRF", tokenJson.RootElement.GetProperty("token").GetString()!);
+    using var loginBody = new System.Net.Http.StringContent(System.Text.Json.JsonSerializer.Serialize(new { userName = "wfcoverage", password }), System.Text.Encoding.UTF8, "application/json");
+    using var loginResponse = await realClient.PostAsync("/api/auth/login", loginBody);
+    Verify(loginResponse.StatusCode == System.Net.HttpStatusCode.OK, "real PAM HTTP login succeeds");
+    Verify(loginResponse.Headers.GetValues("Set-Cookie").Any(x => x.StartsWith("__Host-wallforge-session=", StringComparison.Ordinal) && x.Contains("secure", StringComparison.OrdinalIgnoreCase) && x.Contains("httponly", StringComparison.OrdinalIgnoreCase)), "real login issues secure session");
+    using var me = await realClient.GetAsync("/api/auth/me");
+    Verify(me.IsSuccessStatusCode, "real login session accepted");
+    using var meJson = System.Text.Json.JsonDocument.Parse(await me.Content.ReadAsStringAsync());
+    Verify(meJson.RootElement.GetProperty("role").GetString() == "admin", "real account role is admin");
+    var snapshot = await new UfwInspector().GetStatusAsync(CancellationToken.None);
+    Verify(snapshot.Available, "real UFW status read succeeds");
+    Verify(snapshot.Status == "active" || snapshot.Status == "inactive", "real UFW status recognized");
+    using var cancelled = new CancellationTokenSource();
+    cancelled.Cancel();
+    Verify(!await pam.AuthenticateAsync("wfcoverage", password, cancelled.Token), "cancelled PAM fails closed");
+}
 Console.WriteLine($"{count} WallForge smoke tests passed.");
 
 sealed class ThrowingAntiforgery : Microsoft.AspNetCore.Antiforgery.IAntiforgery
