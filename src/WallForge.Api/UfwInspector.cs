@@ -7,7 +7,11 @@ public sealed record FirewallSnapshot(bool Available, string Status, string[] Ru
 /// <summary>Execute only one fixed, read-only sudo command. No user-controlled args or shell.</summary>
 public sealed class UfwInspector
 {
-    public async Task<FirewallSnapshot> GetStatusAsync(CancellationToken cancel)
+    public Task<FirewallSnapshot> GetStatusAsync(CancellationToken cancel) =>
+        GetStatusCoreAsync(RunFixedCommandAsync, cancel);
+
+    internal static async Task<FirewallSnapshot> GetStatusCoreAsync(
+        Func<CancellationToken, Task<(int ExitCode, string Output)>> run, CancellationToken cancel)
     {
         if (!OperatingSystem.IsLinux())
             return new(false, "unsupported", [], "Linux is required.");
@@ -15,6 +19,19 @@ public sealed class UfwInspector
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         try
         {
+            var result = await run(timeout.Token);
+            if (result.ExitCode != 0)
+                return new(false, "unavailable", [], "UFW status cannot be read. Check the documented sudoers permission.");
+            return Parse(result.Output);
+        }
+        catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+        { return new(false, "unavailable", [], "Firewall inspection timed out."); }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        { return new(false, "unavailable", [], "The read-only firewall inspector is unavailable."); }
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunFixedCommandAsync(CancellationToken cancel)
+    {
             using var process = new Process
             {
                 StartInfo = new ProcessStartInfo("/usr/bin/sudo")
@@ -34,18 +51,11 @@ public sealed class UfwInspector
             process.StartInfo.ArgumentList.Add("status");
             process.StartInfo.ArgumentList.Add("numbered");
             process.StartInfo.Environment["LC_ALL"] = "C";
-            if (!process.Start()) return new(false, "unavailable", [], "Unable to start UFW.");
-            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
-            await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(timeout.Token));
-            if (process.ExitCode != 0)
-                return new(false, "unavailable", [], "UFW status cannot be read. Check the documented sudoers permission.");
-            return Parse(stdout.Result);
-        }
-        catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
-        { return new(false, "unavailable", [], "Firewall inspection timed out."); }
-        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
-        { return new(false, "unavailable", [], "The read-only firewall inspector is unavailable."); }
+            if (!process.Start()) throw new InvalidOperationException("Unable to start UFW.");
+            var stdout = process.StandardOutput.ReadToEndAsync(cancel);
+            var stderr = process.StandardError.ReadToEndAsync(cancel);
+            await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(cancel));
+            return (process.ExitCode, stdout.Result);
     }
 
     public static FirewallSnapshot Parse(string raw)
