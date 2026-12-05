@@ -65,6 +65,35 @@ try {
     app.http.post=()=>{ posted=true; return of({userName:'fixture',role:'admin'}); };
     await app.login(); assert.equal(posted,true); assert.equal(app.session()?.userName,'fixture');
   });
+  await test('viewer refresh never requests audit and clears stale events', async () => {
+    const app=fixture(null); app.session.set({userName:'fixture',role:'viewer'});
+    const calls=[]; app.http.get=(path)=>{calls.push(path); return of({});};
+    await app.refresh(); assert.equal(calls.includes('/api/audit'),false);
+    assert.deepEqual(app.events(),[]); assert.equal(app.busy(),false);
+  });
+  await test('refresh without session makes no request', async () => {
+    const app=fixture(null); app.session.set(null);
+    app.http.get=()=>{throw new Error('unexpected request');};
+    await app.refresh(); assert.equal(app.busy(),false);
+  });
+  await test('refresh failure reports error and clears busy', async () => {
+    const app=fixture(null); app.http.get=()=>throwError(()=>new HttpErrorResponse({status:500}));
+    await app.refresh(); assert.match(app.error(),/could not be loaded/); assert.equal(app.busy(),false);
+  });
+  for (const status of [401,429]) {
+    await test('login failure '+status+' clears password and busy', async () => {
+      const app=fixture(status); app.session.set(null); app.loginPassword.set('test-only');
+      await app.login(); assert.equal(app.loginPassword(),''); assert.equal(app.busy(),false);
+      assert.match(app.error(),status===429?/Too many/:/not accepted/);
+    });
+  }
+  await test('startup without authenticated session completes loading', async () => {
+    const app=fixture(null); app.http.get=(path)=>path.endsWith('csrf')?of({token:'test'}):throwError(()=>new HttpErrorResponse({status:401}));
+    await app.ngOnInit(); assert.equal(app.session(),null); assert.equal(app.loading(),false);
+  });
+  await test('navigation updates selected view', async () => {
+    const app=fixture(null); app.go('firewall'); assert.equal(app.currentView(),'firewall');
+  });
   console.log(`${passes} passed; ${failures} failed`);
   process.exitCode=failures?1:0;
 } finally { await rm(output,{force:true}); }
