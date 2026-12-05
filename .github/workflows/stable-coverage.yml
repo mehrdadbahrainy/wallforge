@@ -76,8 +76,9 @@ jobs:
       - run: npm test
       - run: |
           set -o pipefail
-          node --experimental-test-coverage --test --test-coverage-include='**/component.mjs' component-state.test.mjs | tee frontend-coverage.txt
+          WF_KEEP_COVERAGE_SOURCE=1 node --experimental-test-coverage --test --test-coverage-include='**/component.mjs' component-state.test.mjs | tee frontend-coverage.txt
           grep -E 'component\.mjs[[:space:]]*\|' frontend-coverage.txt
+          rm -f .wallforge-component-tests/component.mjs
       - run: npm audit --audit-level=high
       - uses: actions/upload-artifact@v4
         if: always()
