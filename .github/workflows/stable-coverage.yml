@@ -135,9 +135,14 @@ jobs:
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           lines = {}
+          platform_rates = []
           for path in ('linux/coverage.xml', 'windows/platform-coverage.xml'):
               packages = ET.parse(path).findall("./packages/package[@name='WallForge.Api']")
-              assert packages, path
+              assert len(packages) == 1, path
+              package = packages[0]
+              rate = f"{path}: API line-rate={package.attrib['line-rate']}, branch-rate={package.attrib['branch-rate']}"
+              platform_rates.append(rate)
+              print(rate)
               for package in packages:
                   for cls in package.findall('./classes/class'):
                       filename = cls.attrib['filename'].replace(chr(92), '/')
@@ -151,6 +156,9 @@ jobs:
           print(result)
           with open('combined-api-coverage.txt','w') as f:
               f.write(result + chr(10))
+              for rate in platform_rates:
+                  f.write(rate + chr(10))
+              f.write('Combined branch coverage: not calculated; per-platform rates are not a union.' + chr(10))
               for name, line in missing:
                   entry = f'UNCOVERED {name}:{line}'
                   print(entry)
