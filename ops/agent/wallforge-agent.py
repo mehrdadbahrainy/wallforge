@@ -23,6 +23,7 @@ import time
 
 MAX_MESSAGE = 16384
 MAX_RULES = 256
+MAX_DISABLED_FILE = 256 * 1024
 MAX_FILE = 2 * 1024 * 1024
 MAX_AUDIT_BYTES = 4 * 1024 * 1024
 PREVIEW_SECONDS = 120
@@ -365,12 +366,12 @@ class Backend:
         commands=[]
         if operation in ('update','delete'):
             commands.append(['--force','delete',str(index)])
-        if operation in ('create','update'):
+        if operation in ('create','update','insert'):
             port=str(rule['portStart']) if rule['portStart']==rule['portEnd'] else f"{rule['portStart']}:{rule['portEnd']}"
             # UFW accepts --force only for operations with an interactive prompt,
             # notably numbered deletion. Applying it to allow/insert is invalid syntax.
             cmd=[]
-            if operation=='update' and not append_on_replace:cmd.extend(['insert',str(index)])
+            if operation=='insert' or (operation=='update' and not append_on_replace):cmd.extend(['insert',str(index)])
             cmd.extend([rule['action'],'in','proto',rule['protocol'],'from',rule['source'],'to',rule['destination'],'port',port])
             commands.append(cmd)
         return commands
@@ -675,6 +676,7 @@ class SafeApply:
     def __init__(self, backend, state=STATE, clock=time.monotonic, wall=time.time, boot=boot_id):
         self.backend, self.state, self.clock, self.wall, self.boot = backend, state, clock, wall, boot
         self.journal = state/'pending.json'
+        self.disabled_path = state/'disabled-rules.json'
         self.plans = {}
         self.package_plans = {}
 
@@ -716,6 +718,108 @@ class SafeApply:
         finally:
             os.close(fd)
 
+    def disabled_preimage(self):
+        try:
+            fd=os.open(self.disabled_path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        except FileNotFoundError:return None
+        except OSError as exc:raise Rejected('Disabled-rule state unavailable; inspect local console.') from exc
+        with os.fdopen(fd,'rb') as stream:
+            info=os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid()
+                    and stat.S_IMODE(info.st_mode)==0o600 and info.st_size<=MAX_DISABLED_FILE,
+                    'Untrusted disabled-rule state; inspect local console.')
+            data=stream.read(MAX_DISABLED_FILE+1)
+        require(len(data)<=MAX_DISABLED_FILE,'Disabled-rule state exceeds limit.')
+        return base64.b64encode(data).decode('ascii')
+
+    def restore_disabled(self,preimage):
+        if preimage is None:
+            self.disabled_path.unlink(missing_ok=True)
+            fd=os.open(self.state,os.O_RDONLY|os.O_DIRECTORY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+        else:
+            data=base64.b64decode(preimage,validate=True)
+            require(len(data)<=MAX_DISABLED_FILE,'Invalid disabled-rule preimage.')
+            write_atomic(self.disabled_path,data)
+        require(self.disabled_preimage()==preimage,'Disabled-rule preimage differs.')
+
+    @staticmethod
+    def state_fingerprint(snapshot,lines,raw):
+        active=fingerprint(snapshot,lines)
+        return fingerprint(active,[raw]) if raw is not None else active
+
+    def logical_rows(self,snapshot,lines,entries,raw):
+        records=[]
+        if raw is not None:
+            data=strict_json(base64.b64decode(raw,validate=True))
+            keys(data,('version','activeFingerprint','disabled'))
+            require(type(data['version']) is int and data['version']==1 and
+                    data['activeFingerprint']==fingerprint(snapshot,lines),
+                    'Disabled-rule state conflicts with current UFW configuration. Use local console; no automatic reinsertion.')
+            require(isinstance(data['disabled'],list) and 1<=len(data['disabled'])<=MAX_RULES,
+                    'Invalid disabled-rule state.')
+            seen=set()
+            for item in data['disabled']:
+                keys(item,('id','position','rule'))
+                require(isinstance(item['id'],str) and re.fullmatch('[0-9a-f]{48}',item['id']) and item['id'] not in seen,
+                        'Invalid disabled-rule identity.')
+                seen.add(item['id'])
+                require(type(item['position']) is int and 1<=item['position']<=MAX_RULES and
+                        normalized_rule(item['rule'],set())==item['rule'],'Invalid disabled-rule record.')
+                records.append(item)
+        require(len(lines)+len(records)<=MAX_RULES,'Maximum supported desired rules reached.')
+        require(all(e[0] in (4,6) for e in entries),'Cannot map numbered rules to UFW configuration. Use local console.')
+        logical=[dict(family=e[0],rule=e[1],index=i,entry=e,enabled=True) for i,e in enumerate(entries,1)]
+        last=0
+        for item in sorted(records,key=lambda r:r['position']):
+            pos=item['position']
+            require(last<pos<=len(logical)+1,'Invalid disabled-rule ordering.')
+            last=pos
+            logical.insert(pos-1,dict(family=item['rule']['family'],rule=item['rule'],index=None,id=item['id'],enabled=False))
+        require([r['family'] for r in logical]==sorted(r['family'] for r in logical),
+                'Disabled-rule family order conflicts with current UFW configuration.')
+        return logical
+
+    @staticmethod
+    def disabled_records(logical):
+        return [dict(id=r['id'],position=i,rule=r['rule']) for i,r in enumerate(logical,1) if not r['enabled']]
+
+    def save_disabled(self,snapshot,lines,records):
+        if not records:
+            self.restore_disabled(None);return
+        payload=json.dumps(dict(version=1,activeFingerprint=fingerprint(snapshot,lines),disabled=records),
+                           sort_keys=True,separators=(',',':')).encode()
+        require(len(payload)<=MAX_DISABLED_FILE,'Disabled-rule state exceeds limit.')
+        write_atomic(self.disabled_path,payload)
+        require(self.disabled_preimage()==base64.b64encode(payload).decode('ascii'),'Disabled-rule state write differs.')
+
+    def inventory_for(self,snapshot,lines,entries,protected,raw):
+        data=structured_rows(snapshot,lines,protected,entries)
+        data['snapshot']=self.state_fingerprint(snapshot,lines,raw)
+        # Named profiles can collapse tuple count. Preserve explicit read-only
+        # inventory, but not toggle controls, when no existing state depends on mapping.
+        if raw is None and any(e[0] not in (4,6) for e in entries):
+            return data
+        logical=self.logical_rows(snapshot,lines,entries,raw)
+        rows=[]
+        for pos,item in enumerate(logical,1):
+            if item['enabled']:
+                row=data['rules'][item['index']-1]
+                row['identity']=hashlib.sha256((data['snapshot']+row['identity']).encode()).hexdigest()
+            else:
+                r=item['rule'];p=any(r['portStart']<=port<=r['portEnd'] for port in protected)
+                port=str(r['portStart']) if r['portStart']==r['portEnd'] else f"{r['portStart']}:{r['portEnd']}"
+                row=dict(position=None,identity=hashlib.sha256((data['snapshot']+item['id']).encode()).hexdigest(),
+                    family='ipv4' if r['family']==4 else 'ipv6',action=r['action'],protocol=r['protocol'],
+                    source=r['source'],destination=r['destination'],sourcePort='any',destinationPort=port,
+                    enabled=False,manageable=True,protected=p,rule=r,
+                    reason='Management/SSH ports are protected.' if p else None,raw=None)
+            row['logicalPosition']=pos
+            rows.append(row)
+        data.update(rules=rows,toggleSupported=True)
+        return data
+
     def recover(self, force=False):
         pending = self.pending()
         if pending and (force or pending['boot'] != self.boot() or pending['deadline'] <= self.clock()):
@@ -725,6 +829,7 @@ class SafeApply:
                 else:
                     self.backend.restore(pending['snapshot'])
                     require(self.backend.status() == pending['before'], 'Rollback rule inventory differs from original.')
+                    if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
             except Exception:
                 self.record('rollback-failed',pending['actor'],pending['changeId'],required=False)
                 raise
@@ -737,64 +842,87 @@ class SafeApply:
         snapshot=self.backend.snapshot()
         lines=self.backend.status()
         protected=self.backend.protected_ports()
+        raw=self.disabled_preimage()
         entries=self.backend.entries(snapshot,lines)
-        require(self.backend.snapshot()==snapshot and self.backend.status()==lines,
+        result=self.inventory_for(snapshot,lines,entries,protected,raw)
+        require(self.backend.snapshot()==snapshot and self.backend.status()==lines and self.disabled_preimage()==raw,
                 'Firewall changed during inventory. Refresh rules.')
-        return structured_rows(snapshot,lines,protected,entries)
+        return result
 
     def preview(self, actor, request):
         require(isinstance(request,dict),'Invalid request fields.')
-        expected=('operation','index','rule','snapshot','identity') if request.get('operation') in ('update','delete') else ('operation','index','rule')
+        row_ops=('update','delete','rule-disable','rule-enable','rule-discard')
+        expected=('operation','index','rule','snapshot','identity') if request.get('operation') in row_ops else ('operation','index','rule')
         keys(request,expected)
-        operation, index, input_rule = request['operation'],request['index'],request['rule']
-        require(operation in ('create','update','delete','enable','disable'), 'Unsupported operation.')
+        operation,index,input_rule=request['operation'],request['index'],request['rule']
+        require(operation in ('create','enable','disable',*row_ops),'Unsupported operation.')
         if operation in ('enable','disable'):
             require(index is None and input_rule is None,'State change accepts no rule or index.')
             return self.preview_toggle(actor,operation)
-        require(not self.pending(), 'A firewall changeset is already pending.')
-        lines = self.backend.status()
-        snapshot = self.backend.snapshot()
-        protected = self.backend.protected_ports()
-        entries=self.backend.entries(snapshot,lines)
-        require(all(e[0] in (4,6) for e in entries),'Cannot map numbered rules to UFW configuration. Use local console.')
-        parsed=[entry[1] for entry in entries]
-        if operation == 'create':
-            require(index is None, 'Create must not specify a rule index.')
-            require(len(lines) < MAX_RULES, 'Maximum supported rules reached.')
+        require(not self.pending(),'A firewall changeset is already pending.')
+        lines=self.backend.status();snapshot=self.backend.snapshot();protected=self.backend.protected_ports()
+        raw=self.disabled_preimage();entries=self.backend.entries(snapshot,lines)
+        logical=self.logical_rows(snapshot,lines,entries,raw)
+        inventory=self.inventory_for(snapshot,lines,entries,protected,raw)
+        selected=None;pos=None;rule=None;backend_op=operation;backend_index=index
+        if operation=='create':
+            require(index is None and len(logical)<MAX_RULES,'Invalid create index or maximum supported rules reached.')
+            rule=normalized_rule(input_rule,protected)
+            pos=next((i for i,r in enumerate(logical) if r['family']>rule['family']),len(logical))
+            logical.insert(pos,dict(family=rule['family'],rule=rule,index=None,enabled=True))
         else:
-            require(type(index) is int and 1 <= index <= len(lines), 'Invalid rule index.')
-            inventory=structured_rows(snapshot,lines,protected,entries)
-            require(request['snapshot']==inventory['snapshot'] and request['identity']==inventory['rules'][index-1]['identity'],
-                    'Firewall rule changed since inventory. Refresh rules and preview again.')
-            selected = parsed[index-1]
-            require(selected is not None, 'Rule is not a supported simple inbound TCP/UDP rule.')
-            normalized_rule(selected, protected)
-        if operation == 'delete':
-            require(input_rule is None, 'Delete must not include a new rule.')
-            rule = None
-        else:
-            rule = normalized_rule(input_rule, protected)
-            if operation == 'update':
-                require(rule['family'] == parsed[index-1]['family'], 'Changing address family requires separate delete and create.')
-                require(rule != parsed[index-1], 'Replacement rule is unchanged.')
-            for i, existing in enumerate(parsed,1):
-                if i == index or existing is None:
-                    continue
-                require(not overlaps(rule,existing), 'Overlapping supported rule detected. Resolve conflict manually.')
-        self.backend.validate_syntax(operation,rule,index,lines)
-        require(self.backend.snapshot()==snapshot and self.backend.status()==lines,'Firewall changed during preflight. Preview again.')
-        now = self.clock()
-        self.plans = {k:v for k,v in self.plans.items() if v['expires'] > now}
-        require(len(self.plans) < 64, 'Too many active previews. Wait and retry.')
-        change_id = secrets.token_hex(24)
-        self.plans[change_id] = dict(actor=actor, operation=operation,index=index,rule=rule,
-                                     expires=now+PREVIEW_SECONDS, fingerprint=fingerprint(snapshot,lines))
-        return {'changeId':change_id,'operation':operation,'before':lines[index-1] if index else None,
-                'after':rule,'expiresIn':PREVIEW_SECONDS,'rollbackSeconds':ROLLBACK_SECONDS,
-                'protectedPorts':sorted(protected),'warning':'Only simple inbound rules are editable. Verify external reachability before confirmation; out-of-band access required.'}
+            require(request['snapshot']==inventory['snapshot'],'Firewall rule changed since inventory. Refresh rules and preview again.')
+            matches=[(i,r) for i,r in enumerate(inventory['rules']) if r['identity']==request['identity']]
+            require(len(matches)==1,'Firewall rule identity is stale. Refresh rules.')
+            pos,row=matches[0];selected=logical[pos]
+            require(row['manageable'] and not row['protected'],'Rule is unsupported or protected.')
+            require(index==row['position'] and ((type(index) is int) if row['enabled'] else index is None),'Invalid rule index.')
+            normalized_rule(selected['rule'],protected)
+            if operation=='update':
+                require(selected['enabled'],'Enable rule before editing it.')
+                rule=normalized_rule(input_rule,protected)
+                require(rule['family']==selected['family'] and rule!=selected['rule'],'Changing address family requires separate delete and create; replacement must differ.')
+                logical[pos]=dict(selected,rule=rule)
+            elif operation=='delete':
+                require(selected['enabled'] and input_rule is None,'Delete requires an active rule and no replacement.')
+                logical.pop(pos)
+            elif operation=='rule-disable':
+                require(selected['enabled'] and input_rule is None,'Disable requires an active rule and no replacement.')
+                logical[pos]=dict(family=selected['family'],rule=selected['rule'],index=None,id=secrets.token_hex(24),enabled=False)
+                backend_op='delete'
+            elif operation=='rule-enable':
+                require(not selected['enabled'] and input_rule is None,'Enable requires a disabled rule and no replacement.')
+                rule=selected['rule']
+                backend_index=sum(1 for r in logical[:pos] if r['enabled'])+1
+                backend_op='insert' if any(r['enabled'] and r['family']==selected['family'] for r in logical[pos+1:]) else 'create'
+                if backend_op=='create':backend_index=None
+                logical[pos]=dict(selected,enabled=True)
+            else:
+                require(not selected['enabled'] and input_rule is None,'Discard requires a disabled rule and no replacement.')
+                logical.pop(pos);backend_op=None;backend_index=None
+        if rule is not None:
+            for i,existing in enumerate(logical):
+                if i!=pos and existing['enabled'] and existing['rule'] is not None:
+                    require(not overlaps(rule,existing['rule']),'Overlapping supported rule detected. Resolve conflict manually.')
+        if backend_op is not None:self.backend.validate_syntax(backend_op,rule,backend_index,lines)
+        require(self.backend.snapshot()==snapshot and self.backend.status()==lines and self.disabled_preimage()==raw,
+                'Firewall changed during preflight. Preview again.')
+        now=self.clock();self.plans={k:v for k,v in self.plans.items() if v['expires']>now}
+        require(len(self.plans)<64,'Too many active previews. Wait and retry.')
+        change_id=secrets.token_hex(24)
+        self.plans[change_id]=dict(actor=actor,operation=operation,index=backend_index,rule=rule,backendOp=backend_op,
+             originalRule=selected['rule'] if selected else None,logicalPosition=(pos+1) if pos is not None else None,expected=[r['rule'] for r in logical if r['enabled']],
+             expectedFamilies=[r['family'] for r in logical if r['enabled']],disabled=self.disabled_records(logical),
+             expires=now+PREVIEW_SECONDS,fingerprint=self.state_fingerprint(snapshot,lines,raw))
+        before=lines[index-1] if index else ('Disabled rule (not enforced by UFW)' if selected else None)
+        return dict(changeId=change_id,operation=operation,before=before,after=rule,
+                    selectedRule=selected['rule'] if selected else None,logicalPosition=(pos+1) if pos is not None else None,
+                    expiresIn=PREVIEW_SECONDS,rollbackSeconds=ROLLBACK_SECONDS,protectedPorts=sorted(protected),
+                    warning='Verify external reachability before confirmation; out-of-band access required. Disabled rules are not active until explicitly enabled.')
 
     def preview_toggle(self,actor,operation):
         require(not self.pending(), 'A firewall changeset is already pending.')
+        require(self.disabled_preimage() is None,'Restore or discard disabled rules before changing firewall-wide state.')
         before=self.backend.state();target='active' if operation=='enable' else 'inactive'
         require(before!=target,'Firewall already has requested state.')
         snapshot=self.backend.toggle_snapshot()
@@ -805,6 +933,7 @@ class SafeApply:
         return dict(changeId=change_id,operation=operation,before=before,after=None,expiresIn=PREVIEW_SECONDS,rollbackSeconds=ROLLBACK_SECONDS,protectedPorts=sorted(self.backend.protected_ports()),warning='Firewall-wide state change may expose services or interrupt SSH. Out-of-band access required. Verify reachability before confirmation; automatic rollback otherwise.')
 
     def apply_toggle(self,actor,change_id,plan):
+        require(self.disabled_preimage() is None,'Disabled-rule state changed; preview again.')
         before=[self.backend.state()];snapshot=self.backend.toggle_snapshot()
         require(fingerprint(snapshot,before)==plan['fingerprint'],'Firewall changed since preview. Preview again.')
         pending=dict(kind='toggle',changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None,protectedPorts=sorted(self.backend.protected_ports()))
@@ -829,45 +958,38 @@ class SafeApply:
         require(plan['actor']==actor and plan['expires'] > self.clock(), 'Preview expired or invalid.')
         if plan.get('kind')=='toggle':
             return self.apply_toggle(actor,change_id,plan)
-        before = self.backend.status()
-        snapshot = self.backend.snapshot()
-        require(fingerprint(snapshot,before)==plan['fingerprint'], 'Firewall changed since preview. Preview again.')
-        # Re-evaluate current protected ports immediately before mutation.
-        protected = self.backend.protected_ports()
-        index, rule, operation = plan['index'],plan['rule'],plan['operation']
+        before=self.backend.status();snapshot=self.backend.snapshot();raw=self.disabled_preimage()
+        require(self.state_fingerprint(snapshot,before,raw)==plan['fingerprint'],'Firewall changed since preview. Preview again.')
+        protected=self.backend.protected_ports()
         entries=self.backend.entries(snapshot,before)
-        require(all(e[0] in (4,6) for e in entries),'Cannot map numbered rules to UFW configuration.')
-        if index:
-            normalized_rule(entries[index-1][1], protected)
-        if rule:
-            normalized_rule(rule, protected)
-        pending = dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
-                       deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None,protectedPorts=sorted(protected))
-        self.save(pending)  # Durable pre-image BEFORE first host mutation.
+        self.logical_rows(snapshot,before,entries,raw)
+        index,rule,operation=plan['index'],plan['rule'],plan['operation']
+        if plan['originalRule'] is not None:normalized_rule(plan['originalRule'],protected)
+        if rule is not None:normalized_rule(rule,protected)
+        require(self.backend.snapshot()==snapshot and self.backend.status()==before and self.disabled_preimage()==raw,
+                'Firewall changed immediately before apply. Preview again.')
+        pending=dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
+             deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,disabledBefore=raw,before=before,after=None,protectedPorts=sorted(protected))
+        self.save(pending)
         try:
-            self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,before=before)
-            self.backend.apply(operation, rule, index,before)
-            after = self.backend.status()
-            expected = [entry[1] for entry in entries]
-            if operation=='delete':
-                expected.pop(index-1)
-            elif operation=='update':
-                expected[index-1]=rule
-            else:
-                # IPv4 rules are displayed before IPv6 regardless of creation order.
-                insert_at = next((i for i,entry in enumerate(entries) if entry[0]==6),len(before)) if rule['family']==4 else len(before)
-                expected.insert(insert_at, rule)
-            after_entries=self.backend.entries(self.backend.snapshot(),after)
-            require(all(e[0] in (4,6) for e in after_entries),'Cannot map resulting numbered rules to UFW configuration.')
-            actual = [entry[1] for entry in after_entries]
-            require(actual==expected, 'Unexpected resulting rule order or contents; rolling back.')
-            # Unparsed existing rules may not change either (ignore numbering only).
-            strip = lambda line: re.sub(r'^\[\s*\d+\]\s*','',line)
-            require([(strip(line),entry[2]) for line,entry in zip(before,entries) if entry[1] is None]==[(strip(line),entry[2]) for line,entry in zip(after,after_entries) if entry[1] is None], 'Unmanaged rules changed; rolling back.')
-            pending['after'] = after
-            pending['afterFingerprint'] = fingerprint(self.backend.snapshot(),after)
+            self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,originalRule=plan['originalRule'],logicalPosition=plan['logicalPosition'],before=before)
+            if plan['backendOp'] is not None:self.backend.apply(plan['backendOp'],rule,index,before)
+            after=self.backend.status();after_snapshot=self.backend.snapshot()
+            after_entries=self.backend.entries(after_snapshot,after)
+            require([e[0] for e in after_entries]==plan['expectedFamilies'] and [e[1] for e in after_entries]==plan['expected'],
+                    'Unexpected resulting rule order or contents; rolling back.')
+            strip=lambda line:re.sub(r'^\[\s*\d+\]\s*','',line)
+            require([(strip(line),entry[2]) for line,entry in zip(before,entries) if entry[1] is None]==
+                    [(strip(line),entry[2]) for line,entry in zip(after,after_entries) if entry[1] is None],
+                    'Unmanaged rules changed; rolling back.')
+            if raw is not None or plan['disabled']:self.save_disabled(after_snapshot,after,plan['disabled'])
+            after_raw=self.disabled_preimage()
+            self.logical_rows(after_snapshot,after,after_entries,after_raw)
+            require(self.backend.snapshot()==after_snapshot and self.backend.status()==after and self.disabled_preimage()==after_raw,
+                    'Firewall changed during state commit; rolling back.')
+            pending['after']=after;pending['afterFingerprint']=self.state_fingerprint(after_snapshot,after,after_raw)
             self.save(pending)
-            require(self.clock()<pending['deadline'], 'Apply exceeded confirmation window.')
+            require(self.clock()<pending['deadline'],'Apply exceeded confirmation window.')
             self.record('applied-pending',actor,change_id,after=after)
             return self.public_pending(pending)
         except Exception:
@@ -886,7 +1008,11 @@ class SafeApply:
         pending = self.pending()
         require(pending and pending['changeId']==change_id and pending['actor']==actor, 'No matching pending change for this administrator.')
         require(pending.get('afterFingerprint') and pending['deadline'] > self.clock() and pending['boot']==self.boot(), 'Confirmation window expired.')
-        actual = fingerprint(self.backend.toggle_snapshot(),[self.backend.state()]) if pending.get('kind')=='toggle' else fingerprint(self.backend.snapshot(),self.backend.status())
+        try:
+            actual = fingerprint(self.backend.toggle_snapshot(),[self.backend.state()]) if pending.get('kind')=='toggle' else self.state_fingerprint(self.backend.snapshot(),self.backend.status(),self.disabled_preimage())
+        except (Rejected,OSError,ValueError):
+            self.recover(force=True)
+            raise Rejected('Firewall or desired state could not be verified; rolled back.')
         if actual != pending['afterFingerprint']:
             self.recover(force=True)
             raise Rejected('Firewall drifted during confirmation; rolled back.')
@@ -1247,6 +1373,7 @@ def main():
                     agent.backend.restore_toggle_files(pending['snapshot'])
                 else:
                     agent.backend.restore_files(pending['snapshot'])
+                    if 'disabledBefore' in pending:agent.restore_disabled(pending['disabledBefore'])
                 agent.record('boot-preimage-restored',pending['actor'],pending['changeId'],required=False)
             # Keep journal until live UFW status is checked by agent/recovery after boot.
             return

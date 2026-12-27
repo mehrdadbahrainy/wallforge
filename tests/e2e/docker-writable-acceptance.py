@@ -91,7 +91,7 @@ before=snapshot();base.write_text('\n'.join(before)+'\n');bootfile.write_text(bo
 for port in (22,5443,5444):admin.preview(rule(port),status=409)
 admin.preview(None,'delete',1,status=409)
 table=admin.call('/api/host/firewall/rules')
-assert len(table['rules'])==len(admin.rules()) and not table['toggleSupported']
+assert len(table['rules'])==len(admin.rules()) and table['toggleSupported']
 assert any(r['protected'] and r['rule'] and r['rule']['portStart']==5443 for r in table['rules'])
 viewer.call('/api/host/firewall/rules',status=403)
 def kernel_rule(port,family,expected):
@@ -109,6 +109,18 @@ for family in (4,6):
     changes('delete',idx=idx);kernel_rule(18081,family,False)
     assert snapshot()==before
     evidence(f'actual IPv{family} UFW create/update/delete, live kernel rules and exact rule-file baseline')
+for family in (4,6):
+    changes('create',rule(family=family))
+    admin.row_change('rule-disable',18080,family);kernel_rule(18080,family,False)
+saved=native.DISABLED.read_bytes()
+cid=admin.row_change('rule-enable',18080,6,confirm=False);kernel_rule(18080,6,True)
+admin.change('rollback',cid);kernel_rule(18080,6,False);assert native.DISABLED.read_bytes()==saved
+for family in (6,4):
+    admin.row_change('rule-enable',18080,family);kernel_rule(18080,family,True)
+    row=next(r for r in admin.call('/api/host/firewall/rules')['rules'] if r['rule'] and r['rule']['portStart']==18080 and r['rule']['family']==family)
+    changes('delete',idx=row['position']);kernel_rule(18080,family,False)
+assert snapshot()==before and not native.DISABLED.exists()
+evidence('actual independent IPv4/IPv6 Docker rule lifecycle, persistent disabled state and exact dual rollback')
 cid=changes('disable',confirm=False);assert status()=='Status: inactive'
 admin.change('rollback',cid);assert status()=='Status: active' and snapshot()==before
 changes('disable');assert status()=='Status: inactive'

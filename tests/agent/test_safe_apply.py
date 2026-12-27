@@ -30,7 +30,9 @@ class Backend:
     def protected_ports(self):return {22,2222,5443}
     def validate_syntax(self,op,r,index,before):return None
     def apply(self,op,r,index,before):
-        if op=='create':self.list.append(r)
+        if op=='create':
+            at=next((i for i,x in enumerate(self.list) if x['family']>r['family']),len(self.list));self.list.insert(at,r)
+        elif op=='insert':self.list.insert(index-1,r)
         elif op=='update':self.list[index-1]=r
         else:self.list.pop(index-1)
         if self.failure:raise a.Rejected('simulated failure after mutation')
@@ -114,7 +116,7 @@ class SafeApplyTests(unittest.TestCase):
     def preview(self,r=None,op='create',index=None,actor='alice'):
         change={'operation':op,'index':index,'rule':r}
         if op in ('update','delete'):
-            inv=self.agent.rule_inventory();change.update(snapshot=inv['snapshot'],identity=inv['rules'][index-1]['identity'])
+            inv=self.agent.rule_inventory();change.update(snapshot=inv['snapshot'],identity=next(row['identity'] for row in inv['rules'] if row['position']==index))
         return self.agent.dispatch(actor,{'op':'preview','actor':actor,'change':change})
     def change(self,op,cid,actor='alice'):
         return self.agent.dispatch(actor,{'op':op,'actor':actor,'changeId':cid})
@@ -125,7 +127,7 @@ class SafeApplyTests(unittest.TestCase):
         initial=self.agent.rule_inventory()
         row=initial['rules'][1]
         self.assertEqual(row['rule'],rule());self.assertTrue(row['manageable']);self.assertFalse(row['protected'])
-        self.assertTrue(initial['rules'][0]['protected']);self.assertFalse(initial['toggleSupported'])
+        self.assertTrue(initial['rules'][0]['protected']);self.assertTrue(initial['toggleSupported'])
         change=dict(operation='delete',index=2,rule=None,snapshot=initial['snapshot'],identity=row['identity'])
         for bad in (dict(operation='delete',index=2,rule=None),dict(change,identity='0'*64),dict(change,index=1)):
             with self.assertRaises(a.Rejected):self.agent.preview('alice',bad)
@@ -137,6 +139,88 @@ class SafeApplyTests(unittest.TestCase):
         self.backend.list.append(rule(18082))
         with self.assertRaises(a.Rejected):self.agent.apply('alice',plan['changeId'])
         self.assertEqual(len(self.backend.list),4)
+
+    def rule_toggle_preview(self,op,port,family=4):
+        inv=self.agent.rule_inventory()
+        row=next(r for r in inv['rules'] if r['rule'] and r['rule']['portStart']==port and r['rule']['family']==family and r['enabled']==(op=='rule-disable'))
+        return self.agent.preview('alice',dict(operation=op,index=row['position'],rule=None,snapshot=inv['snapshot'],identity=row['identity']))
+    def toggle(self,op,port,family=4,confirm=True):
+        p=self.rule_toggle_preview(op,port,family);cid=p['changeId'];self.change('apply',cid)
+        if confirm:self.change('confirm',cid)
+        return cid
+    def test_individual_disable_enable_order_and_other_mutations(self):
+        self.backend.list += [rule(18080),rule(18081),rule(18082),rule(18080,6),rule(18081,6)]
+        original=copy.deepcopy(self.backend.list)
+        self.toggle('rule-disable',18081);self.toggle('rule-disable',18080,6)
+        self.assertEqual(self.backend.list,[original[i] for i in [0,1,3,5]])
+        data=self.agent.rule_inventory()
+        self.assertEqual([r['logicalPosition'] for r in data['rules']],list(range(1,7)))
+        self.assertEqual([r['enabled'] for r in data['rules']],[True,True,False,True,False,True])
+        self.assertEqual(self.agent.disabled_path.stat().st_mode&0o777,0o600)
+        # Create appends within family, including its disabled desired rules.
+        cid,_=self.apply(rule(18090));self.change('confirm',cid)
+        self.toggle('rule-enable',18080,6);self.toggle('rule-enable',18081)
+        self.assertEqual(self.backend.list,original[:4]+[rule(18090)]+original[4:])
+        self.assertFalse(self.agent.disabled_path.exists())
+    def test_disable_rollback_enable_timeout_restart_and_discard(self):
+        self.backend.list += [rule()]
+        before=self.backend.snapshot()
+        cid=self.toggle('rule-disable',18080,confirm=False)
+        self.assertEqual(self.backend.list,[rule(22)]);self.assertTrue(self.agent.disabled_path.exists())
+        self.change('rollback',cid);self.assertEqual(self.backend.snapshot(),before);self.assertFalse(self.agent.disabled_path.exists())
+        self.toggle('rule-disable',18080);raw=self.agent.disabled_preimage()
+        restarted=a.SafeApply(self.backend,pathlib.Path(self.temp.name),lambda:self.now,lambda:1000+self.now,lambda:self.boot)
+        self.assertFalse(restarted.recover());self.assertEqual(restarted.disabled_preimage(),raw)
+        self.assertFalse(restarted.rule_inventory()['rules'][-1]['enabled'])
+        cid=self.toggle('rule-enable',18080,confirm=False)
+        self.assertFalse(self.agent.disabled_path.exists())
+        self.now+=91;self.assertTrue(restarted.recover());self.assertEqual(restarted.disabled_preimage(),raw)
+        self.assertEqual(self.backend.list,[rule(22)])
+        cid=self.toggle('rule-enable',18080,confirm=False);self.boot='boot-b'
+        self.assertTrue(restarted.recover());self.assertEqual(restarted.disabled_preimage(),raw)
+        self.toggle('rule-discard',18080);self.assertFalse(self.agent.disabled_path.exists())
+        self.assertEqual(self.backend.list,[rule(22)])
+    def test_disable_reject_protected_overlap_stale_and_state_drift(self):
+        self.backend.list += [rule()]
+        with self.assertRaises(a.Rejected):self.rule_toggle_preview('rule-disable',22)
+        p=self.rule_toggle_preview('rule-disable',18080)
+        self.backend.list.append(rule(18081))
+        with self.assertRaises(a.Rejected):self.change('apply',p['changeId'])
+        self.toggle('rule-disable',18080)
+        with self.assertRaises(a.Rejected):self.preview(None,'disable')
+        cid,_=self.apply(rule());self.change('confirm',cid)
+        with self.assertRaises(a.Rejected):self.rule_toggle_preview('rule-enable',18080)
+        self.backend.list.append(rule(18082));raw=self.agent.disabled_preimage()
+        with self.assertRaises(a.Rejected):self.agent.rule_inventory()
+        with self.assertRaises(a.Rejected):self.preview(rule(18090))
+        self.assertEqual(self.agent.disabled_preimage(),raw)
+    def test_crash_between_ufw_and_state_write_dual_recovery(self):
+        self.backend.list += [rule()]
+        before=self.backend.snapshot()
+        p=self.rule_toggle_preview('rule-disable',18080)
+        with mock.patch.object(self.agent,'save_disabled',side_effect=OSError('simulated state write failure')):
+            with self.assertRaises(OSError):self.change('apply',p['changeId'])
+        self.assertEqual(self.backend.snapshot(),before);self.assertFalse(self.agent.disabled_path.exists());self.assertFalse(self.agent.journal.exists())
+        self.toggle('rule-disable',18080);raw=self.agent.disabled_preimage()
+        p=self.rule_toggle_preview('rule-enable',18080)
+        with mock.patch.object(self.agent,'save_disabled',side_effect=OSError('simulated state removal failure')):
+            with self.assertRaises(OSError):self.change('apply',p['changeId'])
+        self.assertEqual(self.agent.disabled_preimage(),raw);self.assertEqual(self.backend.list,[rule(22)])
+    def test_confirmation_detects_desired_state_drift_and_restore(self):
+        self.backend.list += [rule()];before=self.backend.snapshot()
+        cid=self.toggle('rule-disable',18080,confirm=False)
+        a.write_atomic(self.agent.disabled_path,b'{}')
+        with self.assertRaises(a.Rejected):self.change('confirm',cid)
+        self.assertEqual(self.backend.snapshot(),before);self.assertFalse(self.agent.disabled_path.exists())
+    def test_disabled_file_untrusted_mode_symlink_fifo(self):
+        path=self.agent.disabled_path
+        path.write_text('{}');path.chmod(0o644)
+        with self.assertRaises(a.Rejected):self.agent.disabled_preimage()
+        path.unlink();path.symlink_to('/dev/null')
+        with self.assertRaises(a.Rejected):self.agent.disabled_preimage()
+        path.unlink();os.mkfifo(path,0o600)
+        with self.assertRaises(a.Rejected):self.agent.disabled_preimage()
+        path.unlink()
 
     def test_create_confirm_and_delete(self):
         cid,p=self.apply();self.assertTrue(p['pending']);self.assertEqual(len(self.backend.list),2)

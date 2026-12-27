@@ -20,6 +20,7 @@ import urllib.request
 BASE='https://127.0.0.1:5443'
 CERT='/opt/wallforge/tls/localhost.crt'
 JOURNAL=pathlib.Path('/var/lib/wallforge-agent/pending.json')
+DISABLED=pathlib.Path('/var/lib/wallforge-agent/disabled-rules.json')
 RULEFILES=[pathlib.Path('/etc/ufw/user.rules'),pathlib.Path('/etc/ufw/user6.rules')]
 PREFIX='/api/host/firewall/changes/'
 
@@ -74,8 +75,16 @@ class Client:
         change=dict(operation=op,index=index,rule=rule)
         if op in ('update','delete'):
             current=self.call('/api/host/firewall/rules')
-            change.update(snapshot=current['snapshot'],identity=current['rules'][index-1]['identity'])
+            change.update(snapshot=current['snapshot'],identity=next(row['identity'] for row in current['rules'] if row['position']==index))
         return self.call(PREFIX+'preview',change,status)
+    def row_preview(self,op,port,family=4,status=200):
+        inv=self.call('/api/host/firewall/rules')
+        row=next(r for r in inv['rules'] if r['rule'] and r['rule']['portStart']==port and r['rule']['family']==family and r['enabled']==(op=='rule-disable'))
+        return self.call(PREFIX+'preview',dict(operation=op,index=row['position'],rule=None,snapshot=inv['snapshot'],identity=row['identity']),status)
+    def row_change(self,op,port,family=4,confirm=True):
+        cid=self.row_preview(op,port,family)['changeId'];assert self.change('apply',cid)['pending']
+        if confirm:self.change('confirm',cid)
+        return cid
     def change(self,op,cid,status=200):
         return self.call(PREFIX+op,dict(changeId=cid),status)
     def pending(self):return self.call(PREFIX+'pending')
@@ -155,7 +164,7 @@ def setup_and_validate():
         viewer.call('/api/host/firewall/rules',status=403)
         inventory=admin.call('/api/host/firewall/rules')
         assert len(inventory['rules'])==len(admin.rules()) and inventory['rules'][0]['protected']
-        assert inventory['toggleSupported'] is False
+        assert inventory['toggleSupported'] is True
         admin.call(PREFIX+'preview',dict(operation='delete',index=1,rule=None),status=409)
         admin.call(PREFIX+'preview',dict(operation='delete',index=1,rule=None,snapshot=inventory['snapshot'],identity='0'*64),status=409)
         admin.preview(None,'delete',1,status=409);assert snapshot()==before
@@ -202,6 +211,40 @@ def setup_and_validate():
         idx6=next(i for i,line in enumerate(admin.rules(),1) if '18081/tcp' in line and '2001:db8:31::' in line)
         plan=admin.preview(None,'delete',idx6);admin.change('apply',plan['changeId']);assert not probe(6,18081);admin.change('confirm',plan['changeId'])
         assert snapshot()==before;evidence('real IPv6 replace and delete confirmed')
+        # Exact two-part state and actual reachability for independent IPv4/IPv6 rules.
+        for f in (4,6):
+            for port in (18080,18081):
+                cid=begin(admin,rule(port,f));admin.change('confirm',cid);assert probe(f,port,expected=True)
+        enabled_snapshot=snapshot()
+        original_order=admin.rules()
+        for f in (4,6):
+            admin.row_change('rule-disable',18080,f)
+            assert not probe(f,18080) and probe(f,18081,expected=True)
+        disabled_snapshot=snapshot();disabled_bytes=DISABLED.read_bytes()
+        assert DISABLED.stat().st_uid==0 and DISABLED.stat().st_mode&0o777==0o600
+        table=admin.call('/api/host/firewall/rules')
+        assert len([r for r in table['rules'] if not r['enabled']])==2
+        assert all(r['position'] is None for r in table['rules'] if not r['enabled'])
+        admin.preview(None,'disable',status=409)  # not the global switch
+        # A stale external edit blocks desired-state operations; never silently reinsert.
+        system('ufw','allow','in','proto','udp','from','198.18.0.2','to','0.0.0.0/0','port','18094')
+        admin.call('/api/host/firewall/rules',status=409);admin.preview(rule(18090),status=409)
+        idx=next(i for i,line in enumerate(admin.rules(),1) if '18094' in line)
+        system('ufw','--force','delete',str(idx))
+        assert snapshot()==disabled_snapshot and DISABLED.read_bytes()==disabled_bytes
+        # Explicit pending enable rollback restores both exact files and disabled state.
+        cid=admin.row_change('rule-enable',18080,4,confirm=False);assert probe(4,18080,expected=True)
+        admin.change('rollback',cid);assert snapshot()==disabled_snapshot and DISABLED.read_bytes()==disabled_bytes and not probe(4,18080)
+        # Re-enable inserts before remaining family rule, not at arbitrary tail.
+        for f in (6,4):
+            admin.row_change('rule-enable',18080,f);assert probe(f,18080,expected=True)
+        assert not DISABLED.exists() and snapshot()==enabled_snapshot and admin.rules()==original_order
+        for port in (18081,18080):
+            for f in (6,4):
+                row=next(r for r in admin.call('/api/host/firewall/rules')['rules'] if r['rule'] and r['rule']['portStart']==port and r['rule']['family']==f)
+                cid=admin.preview(None,'delete',row['position'])['changeId'];admin.change('apply',cid);admin.change('confirm',cid)
+        assert snapshot()==before
+        evidence('real IPv4/IPv6 individual disable, multiple desired positions, fail-closed external drift, exact dual rollback and re-enable original order')
         cid=begin(admin,rule());assert probe();system('systemctl','restart','wallforge-agent.service')
         wait_for(lambda:not JOURNAL.exists(),30);assert snapshot()==before and not probe();evidence('agent restart restores unconfirmed snapshot')
         cid=begin(admin,rule());assert probe();system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
@@ -218,8 +261,13 @@ def setup_and_validate():
         assert snapshot()==before; evidence('live group revocation denies confirmation, then restart recovers')
         # Persist an unconfirmed change for separate CI reboot validation (new credentials; fresh session).
         fresh=Client();fresh.login('wf-reboot-admin','admin')
-        cid=begin(fresh,rule());assert probe();pathlib.Path('/var/tmp/wf-safe-reboot-baseline.json').write_text(json.dumps(before))
-        assert JOURNAL.exists();evidence('durable pending change ready for reboot test')
+        cid=begin(fresh,rule());fresh.change('confirm',cid)
+        fresh.row_change('rule-disable',18080);assert not probe() and snapshot()==before
+        saved=hashlib.sha256(DISABLED.read_bytes()).hexdigest()
+        pathlib.Path('/var/tmp/wf-safe-disabled-reboot.sha256').write_text(saved)
+        fresh.row_change('rule-enable',18080,confirm=False);assert probe() and not DISABLED.exists()
+        pathlib.Path('/var/tmp/wf-safe-reboot-baseline.json').write_text(json.dumps(before))
+        assert JOURNAL.exists();evidence('durable pending re-enable with disabled state preimage ready for reboot test')
     finally:
         for proc in processes:proc.terminate();proc.wait(timeout=10)
         system('ip','netns','del','wf-peer',check=False)
@@ -238,6 +286,12 @@ def post_reboot():
     assert any(item['event']=='boot-preimage-restored' for item in records) and any(item['event']=='confirmed' for item in records)
     evidence('persistent root-owned firewall audit survived native reboot')
     evidence('native reboot restores durable pending snapshot and SSH remains reachable')
+    assert hashlib.sha256(DISABLED.read_bytes()).hexdigest()==pathlib.Path('/var/tmp/wf-safe-disabled-reboot.sha256').read_text()
+    c=Client();c.login('wf-disabled-reboot-check','admin')
+    row=next(r for r in c.call('/api/host/firewall/rules')['rules'] if r['rule'] and r['rule']['portStart']==18080)
+    assert not row['enabled'] and row['position'] is None
+    c.row_change('rule-discard',18080);assert not DISABLED.exists() and snapshot()==before
+    evidence('native reboot restores byte-exact disabled state without reinserting confirmed disabled rule; explicit discard unchanged active UFW')
 
 
 def memory_kib(pid):
