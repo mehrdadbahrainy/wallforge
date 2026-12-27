@@ -11,10 +11,15 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-await writeFile(resolve(cache,'safe-apply.component.mjs'),ts.transpileModule(await readFile('src/app/safe-apply.component.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText);
-await writeFile(output, ts.transpileModule(await readFile(source, 'utf8'), {
+const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component'];
+for(const name of componentFiles){
+  await writeFile(resolve(cache,name+'.mjs'),ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText);
+}
+let appModule=ts.transpileModule(await readFile(source, 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, experimentalDecorators: true }
-}).outputText.replace("'./safe-apply.component'","'./safe-apply.component.mjs'"));
+}).outputText;
+for(const name of componentFiles)appModule=appModule.replace("'./"+name+"'","'./"+name+".mjs'");
+await writeFile(output,appModule);
 let passes = 0, failures = 0;
 try {
   const { AppComponent } = await import(pathToFileURL(output).href);
@@ -163,4 +168,4 @@ try {
   });
   console.log(`${passes} passed; ${failures} failed`);
   process.exitCode=failures?1:0;
-} finally { if (process.env.WF_KEEP_COVERAGE_SOURCE !== '1') {await rm(output,{force:true}); await rm(resolve(cache,'safe-apply.component.mjs'),{force:true});} }
+} finally { if (process.env.WF_KEEP_COVERAGE_SOURCE !== '1') {await rm(output,{force:true}); for(const name of componentFiles)await rm(resolve(cache,name+'.mjs'),{force:true});} }

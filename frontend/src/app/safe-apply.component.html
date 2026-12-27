@@ -1,18 +1,25 @@
 <section class="panel safe-apply">
-  <h2>Firewall Safe Apply</h2>
+  <div class="section-toolbar">
+    <h2>Firewall Safe Apply</h2>
+    <button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()">Check pending change</button>
+  </div>
   <p class="muted">Administrative changes require preview, explicit application, and confirmation after verifying reachability. Keep out-of-band access available. Unconfirmed changes automatically roll back.</p>
-  <button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()">Check pending change</button>
   @if(error()) { <p class="alert" role="alert">{{error()}}</p> }
   @if(pending()?.pending){
-    <div class="notice"><strong>Confirmation pending · {{remaining()}} seconds remaining</strong>
+    <div class="notice warning">
+      <strong>Confirmation pending · {{remaining()}} seconds remaining</strong>
       <p>Changeset {{pending()?.changeId}} by {{pending()?.actor}}. Verify connection before confirming.</p>
       <h3>Before</h3>@for(line of pending()?.before??[];track $index){<div class="rule">{{line}}</div>}
       <h3>After</h3>@for(line of pending()?.after??[];track $index){<div class="rule">{{line}}</div>}
       @if(pending()?.actor===actor()){
-        <label><input type="checkbox" [ngModel]="verified()" (ngModelChange)="verified.set($event)"> I verified external connectivity and want to keep this firewall change.</label>
-        <button type="button" class="button primary" (click)="confirm()" [disabled]="busy()||!verified()||remaining()===0">Confirm change</button>
+        <label class="checkline"><input type="checkbox" [ngModel]="verified()" (ngModelChange)="verified.set($event)"> I verified external connectivity and want to keep this firewall change.</label>
       }
-      <button type="button" class="button outline" (click)="rollback()" [disabled]="busy()">Roll back now</button>
+      <div class="action-row">
+        @if(pending()?.actor===actor()){
+          <button type="button" class="button primary" (click)="confirm()" [disabled]="busy()||!verified()||remaining()===0">Confirm change</button>
+        }
+        <button type="button" class="button outline" (click)="rollback()" [disabled]="busy()">Roll back now</button>
+      </div>
     </div>
   } @else if(available()) {
     <form (ngSubmit)="requestPreview()">
@@ -31,17 +38,18 @@
           <label>Last port<input name="portEnd" type="number" min="1" max="65535" [(ngModel)]="rule.portEnd" (ngModelChange)="invalidate()" required></label>
         }
       </div>
-      <button type="submit" class="button outline" [disabled]="busy()">Preview change</button>
+      <div class="action-row"><button type="submit" class="button outline" [disabled]="busy()">Preview change</button></div>
     </form>
     @if(preview();as plan){
-      <div class="notice"><h3>Review {{plan.operation}}</h3>
+      <div class="notice warning">
+        <h3>Review {{plan.operation}}</h3>
         @if(plan.before){<p>Before: {{plan.before}}</p>}
         @if(plan.after;as r){<p>After: {{r.action}} {{r.protocol}} IPv{{r.family}} from {{r.source}} to {{r.destination}} port {{r.portStart}}-{{r.portEnd}}</p>}
         <p>Protected ports: {{plan.protectedPorts.join(', ')}}. {{plan.warning}}</p>
         <p>Preview expires after {{plan.expiresIn}} seconds. Rollback window: {{plan.rollbackSeconds}} seconds.</p>
-        <label><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)"> I understand the risks and have out-of-band access.</label>
-        <button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()">Apply with rollback</button>
+        <label class="checkline"><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)"> I understand the risks and have out-of-band access.</label>
+        <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()">Apply with rollback</button></div>
       </div>
     }
-  } @else if(!error()) {<p>Safe Apply is not available in this environment. Native Ubuntu installation and UFW are required.</p>}
+  } @else if(!error()) {<p class="state-message">Safe Apply is not available in this environment. Native Ubuntu installation and UFW are required.</p>}
 </section>

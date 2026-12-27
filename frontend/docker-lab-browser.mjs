@@ -23,6 +23,7 @@ try {
   const row=page.getByRole('row').filter({has:page.getByRole('cell',{name:unit.unit,exact:true})});await row.waitFor();
   await row.getByRole('cell',{name:unit.boot,exact:true}).waitFor();
   await row.getByRole('cell',{name:`${unit.active} / ${unit.sub}`,exact:true}).waitFor();
+  await page.locator('details.package-details > summary').click();
   await page.getByRole('cell',{name:'ufw',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Logs',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Install',exact:true}).count(),0);

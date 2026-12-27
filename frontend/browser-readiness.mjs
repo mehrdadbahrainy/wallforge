@@ -49,8 +49,8 @@ try {
     const main=page.locator('main.content');
     const desktopGeometry=()=>page.evaluate(()=>{
       const main=document.querySelector('main.content'),nav=document.querySelector('.sidebar'),header=document.querySelector('.topbar');
-      const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom};};
-      return {main:rect(main),nav:rect(nav),header:rect(header),scroll:main.scrollTop,contentHeight:main.scrollHeight,viewportHeight:main.clientHeight,docScroll:window.scrollY,docHeight:document.documentElement.scrollHeight,docWidth:document.documentElement.scrollWidth,width:innerWidth,height:innerHeight,mainPaddingTop:parseFloat(getComputedStyle(main).paddingTop),tableHeadY:main.querySelector('table th').getBoundingClientRect().y};
+      const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom,right:r.right};};
+      return {main:rect(main),nav:rect(nav),header:rect(header),scroll:main.scrollTop,contentHeight:main.scrollHeight,viewportHeight:main.clientHeight,docScroll:window.scrollY,docHeight:document.documentElement.scrollHeight,docWidth:document.documentElement.scrollWidth,width:innerWidth,height:innerHeight,mainPaddingTop:parseFloat(getComputedStyle(main).paddingTop),innerWidth:main.querySelector('.content-inner')?.clientWidth??main.clientWidth,mainClientWidth:main.clientWidth,tableHeadY:main.querySelector('table th').getBoundingClientRect().y};
     });
     const close=(a,b)=>Math.abs(a-b)<=1;
     const initial=await desktopGeometry();
@@ -65,6 +65,15 @@ try {
     assert.deepEqual(scrolled.header,initial.header,'Header moved during main scrolling');
     assert.deepEqual(scrolled.nav,initial.nav,'Side navigation moved during main scrolling');
     assert.ok(close(scrolled.tableHeadY,initial.main.y+initial.mainPaddingTop),'Wide inventory table header lost column context: '+JSON.stringify({initial,scrolled}));
+    // At the owner's wide viewport, keep the vertical scrollbar on the OUTER edge
+    // of the content viewport; the readable inner wrapper must not own that scroll.
+    await page.setViewportSize({width:1920,height:889});
+    const wide=await desktopGeometry();
+    assert.ok(close(wide.main.right,wide.width),'Main scroll pane must span to the viewport outer-right');
+    assert.ok(wide.innerWidth<wide.mainClientWidth,'Readable content wrapper should be narrower than the wide scroll pane');
+    assert.equal(await main.locator('.content-inner').evaluate(e=>e.scrollHeight>e.clientHeight && getComputedStyle(e).overflowY!=='visible'),false,'Inner content wrapper must not create vertical scrolling');
+    assert.equal(wide.docScroll,0);
+    await page.setViewportSize({width:1280,height:800});
     // Main is in the normal tab sequence, and keyboard scrolling reaches long content.
     await page.getByRole('button',{name:role==='admin'?'Activity':'Local users',exact:true}).focus();
     await page.keyboard.press('Tab');

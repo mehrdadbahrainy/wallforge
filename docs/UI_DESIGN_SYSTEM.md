@@ -1,0 +1,50 @@
+# WallForge UI design system — unreleased v0.3.0 candidate overlay
+
+This guide describes the source in this candidate, not the published v0.3.0 package. No release or production qualification is implied. [Brand artwork](BRANDING.md) remains approved and byte-preserved. The design is a compact, calm, dark host administration console, with orange reserved for intentional focus and primary actions. Avoid decorative chrome and repeated status prose; do not remove an operational warning, acknowledgment or role boundary merely to save space.
+
+## Reusable framework
+
+* `frontend/src/design-tokens.css`: the application-wide CSS custom-property contract; add or amend semantic tokens here rather than defining arbitrary colors on each screen.
+* `frontend/src/styles.css`: shell, navigation, page headings, section toolbar, metrics, panels, notices, alerts, state messages, buttons, forms, tables, login, responsive and focus rules.
+* `frontend/src/inventory-patterns.css`: shared optional filter, inventory toolbar, package metadata and journal patterns, loaded with the noncritical service view. Other inventory views can reuse these styles without copying rules.
+* `frontend/public/ui/icons.svg`: small local stroke icon sprite; 20px navigation icons (18px mobile). Icons support text labels rather than replacing them. Do not edit the approved brand artifact to add icons.
+* Standalone presentation for service management, local inventory, history and recent activity. Explicit deferred loading/error states. Safe Apply and active pending-change recovery controls remain eager; no authentication, backend privilege or mutation contract changes.
+
+## Tokens
+
+| Role | Value | Use |
+|---|---|---|
+| Brand navy / orange / light | #041C32 / #FF5800 / #EDF3FA | Approved identity, CTA, logo/primary text |
+| Background / shell / panel | #081522 / #0C1C2C / #112335 | Canvas, header/nav, cards |
+| Raised / hover / field | #172D41 / #1B344A / #0A1928 | Secondary surface, hover, dark controls |
+| Primary / muted / subtle text | #EDF3FA / #B0C2D4 / #93A9BD | Readable hierarchy |
+| Border / control | #354F67 / #648099 | Surface outline / interactive boundary |
+| Accent / focus | #FF9A68 / #FFAD7C | Context and focus |
+| Success text / background | #A4E7BC / #16392F | Active/succeeded, with label |
+| Warning text / background | #FFD399 / #38291C | Restricted, pending or caution, with text |
+| Danger text / background | #FFC0C5 / #42232C | Error/failure, with description |
+
+Primary action uses #131B23 text on #FF5800; hover #FF7B32. Keep success/warning/failure explicit with text, not color alone. Input text/field contrast 15.90:1 and control boundary/field 4.30:1 in Chromium fixture; primary action 5.50:1. This is measured for selected controls, not a complete WCAG audit.
+
+Typography: Inter when locally available, system-ui, Apple/Segoe UI fallback, no network font dependency; base 15px/1.5 desktop and 14px mobile. Headings line-height 1.25; page title 1.65–2rem, weight 750; panel title 1.2rem/720; section title 1.05rem/700; body and control labels .88–.92rem, weights 550–680; captions .8–.85rem; micro labels .72–.78rem, 650–730. Monospace ui-monospace/Consolas for identifiers, rules and log values, .84rem/1.5.
+
+Spacing scale 4/8/12/16/20/24/32px; shared gap 12px and panel-padding 20px (16 mobile). Surface radii 7/11/15px; chips/pills round. Avoid gratuitous white space above operational content.
+
+## Component rules
+
+* Page header: concise context, one H1, short description and at most one top action; section toolbar for local controls. Metrics use four columns desktop, two at <=1100px, one <=360px.
+* Buttons: shared .button primary/outline/ghost, min-height 42px, padding 9px 15px, radius 7px; compact table actions min-height 32px and padding 6px 10px. Use explicit labels for dangerous operations and visible disabled state. Do not hide required acknowledgments or substitute icons for recovery controls.
+* Forms: 44px minimum height, 10px 12px padding, dark field, visible boundary and labels; checkboxes 18px plus clickable label. All focus-visible controls use 2px focus ring with 3px offset, except shell/nav inset to avoid clipping. Disabled states visibly muted; preserve native semantics and keyboard. Browser-native select uses dark color scheme.
+* Filter: visible label, search icon, dark 44px input with search term, explicit result count and Clear; avoid placeholder-only labels. Desktop toolbar sticky with 86px height, no nested vertical scroll. Read-only mode described once before the grid; package details expandable in lab (counts visible), native package controls remain visible. Distinguish loading, unavailable, genuinely empty and no matches.
+* Tables: shared table wrapper, 8px 11px cell padding, 0.88rem text, headers .78rem/730; subtle alternating rows, visible hover, status text and stable column labels. Desktop wide sticky table headers use row wrapping and sticky top 0; Services headers use 86px offset under sticky filter. At <=1100px long tables independently scroll horizontally, never require horizontal document scrolling. Avoid independent inner vertical scrolling. Journal messages wrap with monospace text and timestamps.
+* Notice vs alert: informative context, explicit warning, error message and success states each have semantic colors; pending firewall confirm/rollback status stays evident after navigation, with eager controls. Never imply success for unverified service operation, inventory unavailable or read-only capabilities.
+
+## Shell geometry and responsive acceptance
+
+Desktop width >=701px: authenticated shell height 100dvh and body/document stays at scrollY=0. Top bar flex at least 76px; side nav 220px grid column. The sole content viewport is .content full available width, ending at browser right edge; .content-inner max-width 1480px constrains reading width but has no vertical overflow. Use dark color scheme/scrollbar colors/gutter on the outer main viewport. Sidebar can scroll independently only if its own navigation does not fit. Header/nav are stable when content scrolls. At 1920x889 actual Chromium fixture: main right=1920, toolbar top/main top=77.203px; toolbar bottom and service heading top=163.203px; header/document scrollY=0. At <=700px use natural document scrolling, horizontally scrollable labeled nav, responsive cards, and no document horizontal overflow (tested at 390 and 320px). Do not move scrollbar onto a centered max-width wrapper or nest main vertical scrollers.
+
+## Regression and governance
+
+Every screen change must reuse these primitives or explicitly document a new semantic reusable token/pattern. Update this guide and brand/design decisions before merging, verify both roles and read-only vs native labels, visible focus, contrast and keyboard behavior, mobile 390/320 and 1920x889 geometry. `frontend/visual-system-browser.mjs` takes 22 screenshots with synthetic fixtures and asserts geometry, states and selected contrast; `frontend/browser-readiness.mjs` verifies both roles and scroll/focus; `frontend/safe-apply-browser.mjs` checks production build lifecycle/rollback. CI uploads visual evidence. Screenshots are fixtures, not proof of actual host operations.
+
+Candidate local build initial 267.86 kB raw /70.59 kB estimated wire compared to integrated base 259.88/68.69; +7.86 kB over the unchanged 260 kB soft warning. Noncritical presentation is split; safety-critical controls stay eager. Do not relax bundle thresholds or weaken recovery to remove a warning. A full redesigned package local acceptance and strict native/Linux qualification are separate; known issues #7 (independent audit), #11 (production qualification), #17 (intermittent native memory threshold) remain open.

@@ -2,7 +2,11 @@ import { AfterViewChecked, Component, ElementRef, OnInit, ViewChild, signal } fr
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-import { SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent } from './safe-apply.component';
+import { SafeApplyComponent } from './safe-apply.component';
+import { SafeApplyHistoryComponent } from './safe-apply-history.component';
+import { ServiceManagementComponent } from './service-management.component';
+import { LocalInventoryComponent } from './local-inventory.component';
+import { RecentActivityComponent } from './recent-activity.component';
 
 interface Session { userName: string; role: 'admin' | 'viewer'; mode?: 'native' | 'docker-lab' | 'restricted'; }
 interface Firewall { available: boolean; status: string; rules: string[]; error: string | null; }
@@ -15,7 +19,7 @@ type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services';
 @Component({
   selector: 'wf-root',
   standalone: true,
-  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent],
+  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent],
   templateUrl: './app.component.html'
 })
 export class AppComponent implements OnInit, AfterViewChecked {
