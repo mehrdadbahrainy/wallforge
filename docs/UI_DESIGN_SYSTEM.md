@@ -97,3 +97,7 @@ For the explicitly named UFW/OpenSSH absent-only operation, preserve distinct wa
 ### Staged protocol selector extension
 
 The upcoming qualified P0 rule editor preserves the shared action-dialog contract. See [P0 protocol selector interaction and acceptance](P0_PROTOCOL_UI.md). Expanded protocol options do not belong to 0.3.5 until a separately integrated candidate qualifies.
+
+### Staged bounded port selectors
+
+The future P1 source/destination selector extension retains the same action-dialog and review pattern. See [P1 port selector interaction and acceptance](P1_PORT_UI.md); availability depends on validated backend capability, and the accepted 0.3.6 UI is unchanged.

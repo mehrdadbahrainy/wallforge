@@ -80,6 +80,38 @@ try {
    }
    console.log('PASS actual installed native browser P0 Any single destination and portless GRE exact preview, apply and rollback');
  }else console.log('P0 backend not present in this standalone 0.3.5-derived UI validation; P0 native browser qualification deferred');
+ // P1 native acceptance is mandatory only for the paired #71 backend candidate.
+ if(process.env.WF_EXPECT_P1==='1')assert.equal(discovered.ruleCapabilities?.portSelectors?.available,true,'Expected exact P1 bounded port selectors');
+ if(discovered.ruleCapabilities?.portSelectors?.available===true){
+   assert.equal(discovered.ruleCapabilities.observedUfwVersion,'0.36.2-6');
+   const dialog=page.getByRole('dialog',{name:'Add rule',exact:true});
+   await page.getByRole('button',{name:'Add rule',exact:true}).click();
+   await dialog.getByLabel('Protocol',{exact:true}).selectOption('tcp');
+   await dialog.getByLabel('Source IP/CIDR').fill('192.0.2.0/24');
+   await dialog.getByLabel('Destination IP/CIDR').fill('198.51.100.0/24');
+   await dialog.getByRole('button',{name:'Use source and destination port lists',exact:true}).click();
+   await dialog.getByLabel('Source ports (optional)',{exact:true}).fill('28010,28000:28002');
+   await dialog.getByLabel('Destination ports',{exact:true}).fill('18510,18500:18502');
+   const review=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/preview')&&r.status()===200);
+   await dialog.getByRole('button',{name:'Preview change',exact:true}).click();
+   const applyP1=page.getByRole('button',{name:'Apply with rollback',exact:true});await applyP1.waitFor();assert.equal(await applyP1.isEnabled(),false);
+   const previewResponse=await review;await previewResponse.finished();const plan=await previewResponse.json();
+   assert.deepEqual(plan.after.sourcePorts,[[28000,28002],[28010,28010]]);
+   assert.deepEqual(plan.after.destinationPorts,[[18500,18502],[18510,18510]]);
+   assert.deepEqual([plan.after.portStart,plan.after.portEnd],[null,null]);
+   const applying=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200);
+   await page.getByLabel(/understand the risks/).check();await applyP1.click();
+   await page.getByText(/Confirmation pending/).waitFor();
+   const applyResponse=await applying;await applyResponse.finished();const applied=await applyResponse.json();assert.equal(applied.pending,true);
+   assert.deepEqual(applied.resultRule,plan.after);assert.notDeepEqual(applied.before,applied.after);
+   await page.getByText(/Source ports 28000:28002,28010.*Destination ports 18500:18502,18510/).waitFor();
+   assert.equal(await page.getByRole('button',{name:'Confirm change',exact:true}).isEnabled(),false);
+   await page.getByRole('button',{name:'Roll back now',exact:true}).click();
+   await page.getByRole('button',{name:'Add rule',exact:true}).waitFor();
+   await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
+   const restored=await readRules();assert.equal(restored.snapshot,discovered.snapshot,'Exact original state restored');
+   console.log('PASS actual installed native browser P1 source/destination typed list and range, exact preview and apply, exact rollback');
+ }else console.log('P1 backend not present in this standalone 0.3.6-derived UI validation; P1 native browser qualification deferred');
  await page.getByRole('button',{name:'Activity',exact:true}).click();
  await page.getByRole('heading',{name:'Persistent firewall audit'}).waitFor();
  await page.getByRole('row').filter({hasText:'wf-browser-admin'}).filter({hasText:'rolled-back'}).waitFor();
