@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnInit, ViewChild, signal } from '@angular/core';
+import { AfterViewChecked, Component, ElementRef, OnInit, ViewChild, signal } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
@@ -18,7 +18,7 @@ type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services';
   imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent],
   templateUrl: './app.component.html'
 })
-export class AppComponent implements OnInit {
+export class AppComponent implements OnInit, AfterViewChecked {
   readonly session = signal<Session | null>(null);
   readonly currentView = signal<View>('overview');
   readonly firewall = signal<Firewall | null>(null);
@@ -31,6 +31,7 @@ export class AppComponent implements OnInit {
   readonly loginPassword = signal('');
   protected csrf = '';
   @ViewChild('mainContent') private mainContent?: ElementRef<HTMLElement>;
+  private resetMainScroll = false;
 
   constructor(private readonly http: HttpClient) {}
 
@@ -118,7 +119,13 @@ export class AppComponent implements OnInit {
     this.events.set([]); this.currentView.set('overview'); this.csrf = '';
   }
   go(view: View): void {
+    this.resetMainScroll = true;
     this.currentView.set(view);
-    this.mainContent?.nativeElement.scrollTo({ top: 0, left: 0 });
+  }
+  ngAfterViewChecked(): void {
+    // Reset after Angular has replaced the selected view, not against stale content.
+    if (!this.resetMainScroll) return;
+    this.resetMainScroll = false;
+    this.mainContent?.nativeElement.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   }
 }

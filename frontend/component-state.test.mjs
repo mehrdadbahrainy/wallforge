@@ -93,12 +93,15 @@ try {
     await app.ngOnInit(); assert.equal(app.session(),null); assert.equal(app.loading(),false);
   });
   await test('navigation updates selected view', async () => {
-    const app=fixture(null); app.go('firewall'); assert.equal(app.currentView(),'firewall');
+    const app=fixture(null); app.go('firewall'); app.ngAfterViewChecked(); assert.equal(app.currentView(),'firewall');
   });
   await test('navigation resets the authenticated content scroll position', async () => {
-    const app=fixture(null); let position;
-    app.mainContent={nativeElement:{scrollTo:value=>{position=value;}}};
-    app.go('users'); assert.equal(app.currentView(),'users'); assert.deepEqual(position,{top:0,left:0});
+    const app=fixture(null); const positions=[];
+    app.mainContent={nativeElement:{scrollTo:value=>positions.push(value)}};
+    app.ngAfterViewChecked(); assert.deepEqual(positions,[]);
+    app.go('users'); assert.equal(app.currentView(),'users'); assert.deepEqual(positions,[]);
+    app.ngAfterViewChecked(); app.ngAfterViewChecked();
+    assert.deepEqual(positions,[{top:0,left:0,behavior:'instant'}]);
   });
   await test('startup restores admin session and loads all host data', async () => {
     const app = fixture(null); const calls=[];
