@@ -2,6 +2,9 @@
 
 ## [Unreleased — local 0.3.2 integrated candidate]
 
+### Fixed
+- Candidate-only SSH socket activation regression [#40](https://github.com/mehrdadbahrainy/wallforge/issues/40): if OpenSSH is installed but its daemon has not started, securely establish its fixed root-owned runtime directory under `/run` before validating the real `sshd -T` configuration. Preserve effective listener and management-port protection, fail closed for malformed configuration, untrusted ownership/mode or symlinks. No service start, privileges or firewall bypass; real socket-only stop/restart acceptance required.
+
 ### Added
 - Installed package updates with current/candidate, eligibility, blocked reasons, bounded search/page, single/selected/all-eligible preview; catalogue package installation preview ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31), [#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)).
 - Shared exact package change/dependency/origin/size plan, explicit confirmation, expiry/conflict and actor-bound server job status; no unconditional package mutation, safe-cancel or rollback guarantee. Integrated bounded signed-source API/worker with actor-bound expiring plans, exact dependency revalidation under locks, package result verification, and explicit failure/interruption state; real exact installer/qualification gates remain separate. Version metadata synchronized to 0.3.2, no public release. See [help](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md) and [epic #34](https://github.com/mehrdadbahrainy/wallforge/issues/34).

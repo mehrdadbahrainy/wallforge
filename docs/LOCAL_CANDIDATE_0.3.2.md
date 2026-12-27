@@ -13,6 +13,10 @@ Use the exact unpublished CI artifact from the candidate PR only, verify ZIP dig
 
 For disposable local Docker use the exact bundled launcher and a free loopback port per [writable lab guide](DOCKER_LAB_WRITABLE.md), keeping host peers/mounts/network namespace isolated. Fresh host-attested lab only. For native, use a fresh disposable Ubuntu 24.04 x86_64 VM and the exact `install-ubuntu.sh`; never test on the operational Platrix host. Verify pinned local TLS health version/channel and actual admin/viewer roles.
 
+## Regression #40 and acceptance evidence
+
+The first exact integrated artifact e9b8d44 passed actual native package-worker/full native and fresh Windows baseline firewall/service operations, and the fixed OpenSSH install completed its verified signed graph (8 new packages, exact observed versions). However socket-only startup after OpenSSH installation/restart left `/run/sshd` absent; real UFW rule preview failed closed. [#40](https://github.com/mehrdadbahrainy/wallforge/issues/40) requires a source correction and fresh exact artifact, not a bypass. The corrected candidate securely provisions the fixed runtime directory without following links; the actual configured and listening SSH ports remain protected. The previous artifact is diagnostic, not ready for handoff. Browser fixture and persistent journal completion corrections are test-only; the SSH runtime fix is a product-source change.
+
 ## Exact qualification required
 - Reproducible source/version/archive checks, build/type/unit/coverage and actual Chromium both roles/mobile/keyboard, consent/expiry/conflict/blocked/failed/observed-status and polling lifecycle. Keep all existing strict memory/performance assertions.
 - Real signed source install and dependency graph, selected and all eligible updates; protected/held unchanged; stale, external APT lock and unsafe graph refusal, worker interruption and partial maintainer-script error (never claim rollback). Exact installed API, role/CSRF, audit/job and actual package/service state.

@@ -168,6 +168,40 @@ def run_fixed(binary, args, timeout=12):
     return proc.stdout.decode('utf-8', errors='strict')
 
 
+def ensure_sshd_runtime(run=pathlib.Path('/run')):
+    """Provision only OpenSSH's fixed runtime directory without following links.
+
+    Socket activation does not create ssh.service's RuntimeDirectory before sshd starts;
+    ssh.service stop can also remove it. /run is already writable by the hardened agent.
+    """
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        parent_fd = os.open(run, flags)
+        try:
+            parent = os.fstat(parent_fd)
+            require(parent.st_uid == 0 and parent.st_gid == 0 and not parent.st_mode & 0o022,
+                    'Untrusted SSH runtime parent directory.')
+            created = False
+            try:
+                os.mkdir('sshd', 0o755, dir_fd=parent_fd)
+                created = True
+            except FileExistsError:
+                pass
+            child_fd = os.open('sshd', flags, dir_fd=parent_fd)
+            try:
+                child = os.fstat(child_fd)
+                require(child.st_uid == 0 and child.st_gid == 0 and not child.st_mode & 0o022,
+                        'Untrusted SSH runtime directory.')
+                if created:
+                    os.fchmod(child_fd, 0o755)  # agent UMask=0077; only newly created inode
+            finally:
+                os.close(child_fd)
+        finally:
+            os.close(parent_fd)
+    except OSError as exc:
+        raise Rejected('Could not securely establish SSH runtime directory.') from exc
+
+
 class Backend:
     def __init__(self, path=UFW):
         self.path = path
@@ -228,6 +262,7 @@ class Backend:
         ports = {22, 5443}
         sshd = pathlib.Path('/usr/sbin/sshd')
         if sshd.exists():
+            ensure_sshd_runtime()
             output = run_fixed(str(sshd), ['-T'])
             configured = [int(match[1]) for line in output.splitlines() if (match := re.fullmatch(r'port ([0-9]+)', line))]
             require(configured, 'Could not establish SSH listening ports.')

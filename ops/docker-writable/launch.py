@@ -136,6 +136,10 @@ def main():
                 docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/docker-writable-acceptance.py', 'post-restart')
                 docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/package-transactions-native.py')
                 reach(url, cert)
+                docker('restart', name)
+                reach(url, cert)
+                docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/package-transactions-native.py', 'post-ssh-restart')
+                reach(url, cert)
             verify(inspect('inspect', name), inspect('network','inspect',name), name, args.port, image)
             print(f'PASS local TLS health and isolation contract: {url}; container={name}; user=wfadmin')
             if args.acceptance:

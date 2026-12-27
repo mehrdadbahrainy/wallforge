@@ -1,4 +1,6 @@
 import importlib.util
+import os
+import stat
 import pathlib
 import tempfile
 import unittest
@@ -35,6 +37,44 @@ class Backend:
     def restore(self,snapshot):
         if self.restore_failure:raise a.Rejected('simulated restore failure')
         self.list=copy.deepcopy(snapshot['rules'])
+
+
+class SshRuntimeTests(unittest.TestCase):
+    def test_fixed_runtime_missing_existing_and_insecure_paths(self):
+        with tempfile.TemporaryDirectory() as work:
+            run=pathlib.Path(work)/'run';run.mkdir(mode=0o755)
+            outside=pathlib.Path(work)/'outside';outside.mkdir(mode=0o700)
+            child=run/'sshd';real_fstat=os.fstat
+            def owned(fd):
+                actual=real_fstat(fd)
+                return SimpleNamespace(st_uid=0,st_gid=0,st_mode=actual.st_mode)
+            with mock.patch.object(a.os,'fstat',side_effect=owned):
+                old=os.umask(0o077)
+                try:a.ensure_sshd_runtime(run)
+                finally:os.umask(old)
+                self.assertEqual(stat.S_IMODE(child.stat().st_mode),0o755)
+                child.chmod(0o700);a.ensure_sshd_runtime(run)
+                self.assertEqual(stat.S_IMODE(child.stat().st_mode),0o700)
+                child.rmdir();child.symlink_to(outside,target_is_directory=True)
+                with self.assertRaises(a.Rejected):a.ensure_sshd_runtime(run)
+                self.assertEqual(stat.S_IMODE(outside.stat().st_mode),0o700)
+                child.unlink();child.mkdir();child.chmod(0o777)
+                with self.assertRaises(a.Rejected):a.ensure_sshd_runtime(run)
+                child.rmdir();run.chmod(0o777)
+                with self.assertRaises(a.Rejected):a.ensure_sshd_runtime(run)
+                self.assertFalse(child.exists())
+                run.chmod(0o755);alias=pathlib.Path(work)/'alias';alias.symlink_to(run,target_is_directory=True)
+                with self.assertRaises(a.Rejected):a.ensure_sshd_runtime(alias)
+            with mock.patch.object(a.os,'fstat',return_value=SimpleNamespace(st_uid=1000,st_gid=0,st_mode=stat.S_IFDIR|0o755)):
+                with self.assertRaises(a.Rejected):a.ensure_sshd_runtime(run)
+            self.assertFalse(child.exists())
+
+    def test_configured_and_actual_socket_ports_preserved_fail_closed(self):
+        with mock.patch.object(a.pathlib.Path,'exists',return_value=True),mock.patch.object(a,'ensure_sshd_runtime') as provision, mock.patch.object(a,'run_fixed',side_effect=['port 2222\n','LISTEN 0 4096 0.0.0.0:2223 0.0.0.0:* users:(("systemd",pid=1,fd=1))\n']) as run:
+            self.assertEqual(a.DockerLabBackend().protected_ports(),{22,2222,2223,5443,5444})
+            provision.assert_called_once_with();self.assertEqual(run.call_args_list[0],mock.call('/usr/sbin/sshd',['-T']))
+        with mock.patch.object(a.pathlib.Path,'exists',return_value=True),mock.patch.object(a,'ensure_sshd_runtime'),mock.patch.object(a,'run_fixed',side_effect=a.Rejected('invalid ssh configuration')):
+            with self.assertRaises(a.Rejected):a.DockerLabBackend().protected_ports()
 
 
 class SafeApplyTests(unittest.TestCase):
