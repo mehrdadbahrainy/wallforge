@@ -2,19 +2,17 @@
 
 **Safe. Simple. Open.**
 
-WallForge is an early-stage, open-source web application for **safe Ubuntu firewall and local Linux access management**.
+WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> v0.2.0 source adds Safe Apply. See [v0.2.0 English guide](docs/INSTALL_v0.2.0.en.md), [راهنمای فارسی](docs/INSTALL_v0.2.0.fa.md), and [verification/security boundaries](docs/V0.2.0_VALIDATION.md). The latest **published** version remains the one listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); v0.2.0 requires the exact-main CI and native package gates.
+> Current source: v0.3.0 Ubuntu service administration and UFW Safe Apply. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
 
-## v0.1.0 stable read-only foundation
+## Install on Ubuntu 24.04 LTS x86_64
 
-[Download native Ubuntu installer](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) · [English guide](docs/INSTALL.en.md) · [راهنمای فارسی](docs/INSTALL.fa.md) · [Verified CI](https://github.com/mehrdadbahrainy/wallforge/actions/runs/47576547655)
-
-Stable read-only foundation, Ubuntu 24.04 LTS x86_64 with systemd. Verify SHA256 before installation. No .NET SDK or Node.js required.
+[Latest stable download](https://github.com/mehrdadbahrainy/wallforge/releases/latest) · [English guide](docs/INSTALL_v0.3.0.en.md) · [راهنمای فارسی](docs/INSTALL_v0.3.0.fa.md)
 
 > [!WARNING]
-> The release is not independently security audited; use a recoverable Ubuntu host and trusted access only. The API listens on loopback HTTPS; never expose it directly on the Internet. Firewall and user modification are not available in v0.1.0.
+> Not independently security audited. Use a recoverable Ubuntu host and trusted access only. The API listens on loopback HTTPS; never expose it directly on the Internet.
 
 ## Architecture
 
@@ -27,21 +25,15 @@ Stable read-only foundation, Ubuntu 24.04 LTS x86_64 with systemd. Verify SHA256
 
 Local Linux accounts authenticate to WallForge through PAM; there is **no second password database**. PAM login does not by itself confer WallForge access. Root login is disabled by default, access is denied unless explicitly authorized, and privileges must be checked again for sensitive requests.
 
-## Released and planned versions
+## Implemented capabilities by version
 
-| Version | Goal | Highlights |
-| --- | --- | --- |
-| 0.1.0 (released) | Secure read-only foundation | PAM login, OS-group roles, UFW visibility, local users/groups inventory, Angular UI, audit/CI |
-| 0.2.0 | Safe firewall editing | UFW rules, preflight checks, timed rollback, confirmation, IPv4/IPv6 |
-| 0.3.0 | User and group administration | Create/lock/unlock users, group membership, protected-account safeguards |
-| 0.4.0 | SSH and sudo access | Authorized SSH keys, controlled sudo access, safety validation |
-| 0.5.0 | Security visibility | Docker published-port visibility, effective network exposure warnings, audit filtering |
-| 0.6.0 | Deployment and operations | Ubuntu packaging, systemd integration, backup/restore, upgrade tests |
-| 1.0.0 | Stable single-host release | Security review, recovery drills, hardening, complete tested docs |
-| 1.1.0 | Firewall backend expansion | nftables backend after parity/security review |
-| 1.2.0 | Multi-host operations | Authenticated agent connectivity, per-host policies and health |
+| Version | Implemented scope |
+| --- | --- |
+| 0.1.0 | Read-only UFW, local users/groups, PAM auth, roles, audit |
+| 0.2.0 | Safe UFW rule CRUD, preview, timed rollback, confirmation, IPv4/IPv6 |
+| 0.3.0 | systemd service inventory, selected APT catalogue/install, selected service controls, bounded journal, UFW enable/disable with rollback |
 
-The release list is authoritative for publication; v0.2.0 Safe Apply requires exact-main acceptance before stable publication. Actual release provenance and completed gate links are attached to the GitHub release. Later versions are **targets, not shipped features**. The complete acceptance criteria and order of work are in [ROADMAP.md](docs/ROADMAP.md).
+Service administration is admin-only. SSH and control-plane disruption is refused; nginx supports start/stop/restart and boot enable/disable, SSH start/enable only, and UFW engine state is controlled through Safe Apply. Other service units are inventory-only. Packages are restricted to ufw, openssh-server and nginx; no arbitrary commands, package removals or arbitrary sources. For historical planning see [roadmap](docs/ROADMAP.md); future milestones are not shipped capabilities.
 
 ## Security priorities
 
@@ -69,7 +61,8 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 - احراز هویت: کاربران لینوکس از طریق PAM، بدون پایگاه داده رمز عبور مستقل
 - مجوزها: گروه‌های `wallforge-admin` و `wallforge-viewer`
 - اولین هدف: مشاهده وضعیت UFW و کاربران/گروه‌های محلی
-- نسخه 0.2.0: تغییر امن قوانین فایروال با بازگشت خودکار در صورت تایید نشدن؛ وضعیت انتشار را در [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest) ببینید
+- نسخه 0.2.0: تغییر امن قوانین فایروال با بازگشت خودکار در صورت تایید نشدن
+- نسخه 0.3.0: مدیریت ایمن سرویس‌ها و بسته‌های منتخب، مشاهده لاگ و فعال/غیرفعال کردن UFW با بازگشت خودکار؛ وضعیت انتشار در [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest)
 - قابلیت‌های مدیریت کاربران، کلیدهای SSH و دسترسی sudo در نسخه‌های بعدی
 
 برای مشاهده امکانات دقیق هر نسخه، فایل [نقشه راه](docs/ROADMAP.md) را ببینید.

@@ -1,3 +1,5 @@
+> Current guide: [v0.3.0](INSTALL_v0.3.0.en.md). Older instructions below are historical.
+
 # WallForge v0.1.0 — native Ubuntu installation
 
 This version-specific read-only guide applies to released [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0), published 2026-12-05 UTC (6 December Tehran). Release source `8bb2bcb967862976676439cd8edf02fa158d9dcd`. The native Ubuntu 24.04 x86_64 installer is read-only and uses a systemd service bound to localhost. It is not independently security audited; do not expose it directly on the Internet. For [v0.2.0 Safe Apply installation](INSTALL_v0.2.0.en.md), first confirm its publication in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest). This v0.1.0 guide remains available for the immutable previous package.

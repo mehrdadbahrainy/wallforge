@@ -55,6 +55,17 @@ public static class SafeApplyEndpoints
 {
     public static void Register(RouteGroupBuilder session)
     {
+        var services = session.MapGroup("/host/services");
+        services.MapGet("/inventory", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
+            Admin(context) ? agent.RequestAsync(new {op="services-inventory",actor=context.User.Identity!.Name!},ct) : Task.FromResult<IResult>(Results.Forbid()));
+        services.MapGet("/logs", (HttpContext context, SafeApplyClient agent, string unit, CancellationToken ct) =>
+            Admin(context) ? agent.RequestAsync(new {op="services-logs",actor=context.User.Identity!.Name!,unit},ct) : Task.FromResult<IResult>(Results.Forbid()));
+        services.MapPost("/action", async (HttpContext context, IAntiforgery antiforgery, SafeApplyClient agent, ServiceAction action, CancellationToken ct) =>
+        {
+            if (!Admin(context)) return Results.Forbid();
+            if (!await CsrfGuard.ValidAsync(context,antiforgery)) return Results.BadRequest(new {error="Invalid request token."});
+            return await agent.RequestAsync(new {op="services-action",actor=context.User.Identity!.Name!,unit=action.Unit,action=action.Action,acknowledged=action.Acknowledged},ct);
+        });
         var firewall = session.MapGroup("/host/firewall/changes");
         firewall.MapGet("/pending", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
             Admin(context) ? agent.RequestAsync(new {op="status",actor=context.User.Identity!.Name!},ct) : Task.FromResult<IResult>(Results.Forbid()));
@@ -81,5 +92,6 @@ public static class SafeApplyEndpoints
         }
     }
     private static bool Admin(HttpContext context) => context.Items.TryGetValue("wallforge-role",out var role) && role is "admin";
+    public sealed record ServiceAction(string? Unit,string? Action,bool Acknowledged);
     public sealed record ChangeToken(string? ChangeId);
 }

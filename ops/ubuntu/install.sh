@@ -12,9 +12,20 @@ test -f wallforge-api.service
 test -f wallforge-pam-auth
 test -f wallforge-agent.py
 test -f wallforge-agent.service
+test -f wallforge-install-package
+test -f wallforge-install@.service
+test -f wallforge-boot-policy
+test -f wallforge-boot-policy@.service
 test -f wallforge-recovery.service
 test -f wallforge-recovery.timer
 test -f wallforge-boot-recovery.service
+if [[ -d /var/lib/wallforge-agent ]]; then
+  exec 9>/var/lib/wallforge-agent/package.lock
+  if ! flock -xn 9; then
+    echo "A package operation is running; retry after completion." >&2
+    exit 1
+  fi
+fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y --no-install-recommends ca-certificates sudo ufw libpam0g libpam-modules libpam-runtime openssl libicu74 libssl3t64 zlib1g libgssapi-krb5-2 python3 iproute2
@@ -60,11 +71,14 @@ chmod 0640 /opt/wallforge/tls/localhost.key
 chmod 0644 /opt/wallforge/tls/localhost.crt
 install -d -o root -g root -m 0700 /var/lib/wallforge-agent
 install -o root -g root -m 0755 wallforge-agent.py /usr/local/libexec/wallforge-agent.py
-for unit in wallforge-agent.service wallforge-recovery.service wallforge-recovery.timer wallforge-boot-recovery.service; do
+install -o root -g root -m 0755 wallforge-install-package /usr/local/libexec/wallforge-install-package
+install -o root -g root -m 0755 wallforge-boot-policy /usr/local/libexec/wallforge-boot-policy
+for unit in wallforge-boot-policy@.service wallforge-install@.service wallforge-agent.service wallforge-recovery.service wallforge-recovery.timer wallforge-boot-recovery.service; do
   install -o root -g root -m 0644 "$unit" "/etc/systemd/system/$unit"
 done
 install -o root -g root -m 0644 wallforge-api.service /etc/systemd/system/wallforge-api.service
 systemctl daemon-reload
+if [[ -e /proc/$$/fd/9 ]]; then flock -u 9; exec 9>&-; fi
 systemctl enable wallforge-boot-recovery.service
 systemctl enable --now wallforge-agent.service wallforge-recovery.timer
 for i in $(seq 1 30); do [[ -S /run/wallforge-agent/control.sock ]] && break; sleep 1; done

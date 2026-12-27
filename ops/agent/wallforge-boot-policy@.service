@@ -1,0 +1,21 @@
+[Unit]
+Description=WallForge selected systemd boot policy (%i)
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/local/libexec/wallforge-boot-policy %i
+TimeoutStartSec=30s
+LimitCORE=0
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full
+# systemctl synchronizes native units with legacy SysV links. Only these boot-policy paths are writable.
+ReadWritePaths=/etc/systemd/system -/etc/rc0.d -/etc/rc1.d -/etc/rc2.d -/etc/rc3.d -/etc/rc4.d -/etc/rc5.d -/etc/rc6.d -/etc/rcS.d
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=true

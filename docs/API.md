@@ -42,3 +42,13 @@ POST /api/auth/login
 ```
 
 Use same-origin HTTPS access (or a trusted local TLS reverse proxy). Avoid recording passwords in proxy logs or command history.
+
+## v0.3.0 native services (admin only)
+
+| Method | Path | Contract |
+| --- | --- | --- |
+| GET | `/api/host/services/inventory` | `units[]` with unit/load/active/sub/boot/actions; `catalog[]` with package/unit/installed/candidate/job |
+| GET | `/api/host/services/logs?unit=nginx.service` | bounded `entries[]` (timestamp/message); allowed units ufw.service, ssh.service, nginx.service |
+| POST | `/api/host/services/action` | `{unit,action,acknowledged:true}`; admin plus CSRF; response means accepted/dispatched, not independently verified final state |
+
+Operations: nginx.service start/stop/restart/enable/disable; ssh.service start/enable; `install` uses package name rather than unit (`nginx`, `openssh-server`, `ufw` only). `enable`/`disable` of UFW engine use existing Safe Apply preview with null index/rule, apply and confirm/rollback. Boot enable/disable runs a separate fixed native helper with scoped systemd/SysV link directories. Package operations run fixed native systemd units and block other mutations during installation. Unknown/unsafe operations refused; no arbitrary APT options or service names. Journal has bounded size and heuristic redaction, not a guarantee of no sensitive content. Read-only viewers cannot access the service administration endpoints.

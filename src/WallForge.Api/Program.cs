@@ -95,7 +95,7 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet("/api/health", () => Results.Ok(new { status = "ok", version = "0.2.0" }));
+app.MapGet("/api/health", () => Results.Ok(new { status = "ok", version = "0.3.0" }));
 
 app.MapGet("/api/auth/csrf", (HttpContext context, IAntiforgery antiforgery) =>
 {

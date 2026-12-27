@@ -9,7 +9,7 @@
       <h3>Before</h3>@for(line of pending()?.before??[];track $index){<div class="rule">{{line}}</div>}
       <h3>After</h3>@for(line of pending()?.after??[];track $index){<div class="rule">{{line}}</div>}
       @if(pending()?.actor===actor()){
-        <label><input type="checkbox" [ngModel]="verified()" (ngModelChange)="verified.set($event)"> I verified external connectivity and want to keep these rules.</label>
+        <label><input type="checkbox" [ngModel]="verified()" (ngModelChange)="verified.set($event)"> I verified external connectivity and want to keep this firewall change.</label>
         <button type="button" class="button primary" (click)="confirm()" [disabled]="busy()||!verified()||remaining()===0">Confirm change</button>
       }
       <button type="button" class="button outline" (click)="rollback()" [disabled]="busy()">Roll back now</button>
@@ -17,11 +17,11 @@
   } @else if(available()) {
     <form (ngSubmit)="requestPreview()">
       <div class="safe-apply-fields">
-        <label>Operation<select aria-label="Operation" name="operation" [(ngModel)]="operation" (ngModelChange)="changeOperation()"><option value="create">Create rule</option><option value="update">Replace rule</option><option value="delete">Delete rule</option></select></label>
-        @if(operation!=='create'){
+        <label>Operation<select aria-label="Operation" name="operation" [(ngModel)]="operation" (ngModelChange)="changeOperation()">@if(firewallState()==='active'){<option value="create">Create rule</option><option value="update">Replace rule</option><option value="delete">Delete rule</option><option value="disable">Disable UFW</option>}@else{<option value="enable">Enable UFW</option>}</select></label>
+        @if(operation==='update'||operation==='delete'){
           <label>Existing numbered rule<select aria-label="Existing numbered rule" name="index" [(ngModel)]="index" (ngModelChange)="invalidate()" required><option [ngValue]="null">Select rule</option>@for(line of rules();track $index){<option [ngValue]="$index+1">{{line}}</option>}</select></label>
         }
-        @if(operation!=='delete'){
+        @if(operation==='create'||operation==='update'){
           <label>IP version<select name="family" [(ngModel)]="rule.family" (ngModelChange)="changeFamily()"><option [ngValue]="4">IPv4</option><option [ngValue]="6">IPv6</option></select></label>
           <label>Action<select name="action" [(ngModel)]="rule.action" (ngModelChange)="invalidate()"><option value="allow">Allow</option><option value="deny">Deny</option><option value="reject">Reject</option></select></label>
           <label>Protocol<select name="protocol" [(ngModel)]="rule.protocol" (ngModelChange)="invalidate()"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
@@ -43,5 +43,5 @@
         <button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()">Apply with rollback</button>
       </div>
     }
-  } @else {<p>Safe Apply is not available in this environment. Native Ubuntu installation and active UFW are required.</p>}
+  } @else {<p>Safe Apply is not available in this environment. Native Ubuntu installation and UFW are required.</p>}
 </section>

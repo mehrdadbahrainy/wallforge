@@ -32,6 +32,13 @@ try {
  await page.getByRole('button',{name:'Activity',exact:true}).click();
  await page.getByRole('heading',{name:'Persistent firewall audit'}).waitFor();
  await page.getByRole('row').filter({hasText:'wf-browser-admin'}).filter({hasText:'rolled-back'}).waitFor();
+ await page.getByRole('button',{name:'Services',exact:true}).click();
+ await page.getByRole('heading',{name:'Ubuntu services'}).waitFor();
+ await page.getByRole('row').filter({hasText:'wallforge-api.service'}).waitFor();
+ await page.getByRole('row').filter({hasText:'openssh-server'}).waitFor();
+ await page.getByRole('row').filter({hasText:'openssh-server'}).getByRole('button',{name:'Logs'}).click();
+ await page.getByRole('heading',{name:'Recent journal: ssh.service'}).waitFor();
+ console.log('PASS actual installed service inventory, package catalogue and journal UI');
  await page.getByRole('button',{name:'Sign out'}).click();await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  console.log('PASS actual installed native production browser login, preview, apply, pending recovery and explicit rollback');
  await page.close();
