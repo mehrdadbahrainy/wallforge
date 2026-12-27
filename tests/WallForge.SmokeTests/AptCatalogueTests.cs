@@ -51,7 +51,7 @@ internal static class AptCatalogueTests
         verify(await cat.ReadAsync(".*",null,null,20,native,CancellationToken.None) is IStatusCodeHttpResult{StatusCode:400},"regex injection rejected");
         verify(await cat.ReadAsync("",null,null,26,native,CancellationToken.None) is IStatusCodeHttpResult{StatusCode:400},"page size bound");
         verify(await cat.ReadAsync("",null,null,0,native,CancellationToken.None) is IStatusCodeHttpResult{StatusCode:400},"zero page size rejected");
-        verify(await cat.ReadAsync("",null,null,20,restricted,CancellationToken.None) is IStatusCodeHttpResult{StatusCode:503},"restricted deployment cannot catalogue");
+        verify(await new AptCatalogueInspector().ReadAsync("",null,null,20,restricted,CancellationToken.None) is IStatusCodeHttpResult{StatusCode:503},"restricted deployment cannot catalogue");
         using var first=AsJson(await cat.ReadAsync("",null,null,2,native,CancellationToken.None));
         var page=first.RootElement;var items=page.GetProperty("items");
         verify(items.GetArrayLength()==2&&items[0].GetProperty("name").GetString()=="alpha"&&items[1].GetProperty("name").GetString()=="nginx"&&page.GetProperty("nextCursor").GetString()=="nginx","stable sorted bounded first page");
