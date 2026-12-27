@@ -241,7 +241,8 @@ jobs:
           m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > browser-firewall-after.txt
           diff -u browser-firewall-before.txt browser-firewall-after.txt
           m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py performance | tee safe-apply-performance.txt
-          sudo multipass transfer wf-native:/tmp/wf-perf-native.json wf-perf-native.json
+          m sudo cat /tmp/wf-perf-native.json > wf-perf-native.json
+          python3 -c 'import json; d=json.load(open("wf-perf-native.json")); assert d["measuredRequests"]==1050 and len(d["memory"])==7'
           m sudo journalctl -u wallforge-api --no-pager -n 50 > systemd-evidence.txt
           m sudo journalctl -u wallforge-agent -u wallforge-recovery --no-pager > safe-apply-journal.txt
           (cd bundle && sha256sum -c SHA256SUMS.txt)
