@@ -5,7 +5,7 @@
       <span class="header-context">Host console</span>
     </div>
     <div class="header-controls">
-      <span class="environment"><span class="status-dot" aria-hidden="true"></span>{{ session()?.role === 'admin' ? 'Safe Apply' : 'Read-only' }}</span>
+      <span class="environment"><span class="status-dot" aria-hidden="true"></span>{{ session()?.mode === 'docker-lab' ? 'Docker lab · read-only' : session()?.mode === 'restricted' ? 'Restricted · read-only' : session()?.role === 'admin' ? 'Native host · admin' : 'Read-only' }}</span>
       @if (session(); as user) {
         <div class="account">
           <span class="account-avatar" aria-hidden="true">{{ user.userName.slice(0, 1).toUpperCase() }}</span>
@@ -45,9 +45,9 @@
         <p class="nav-note">v0.3.0 — Services</p>
       </nav>
       <main class="content">
-        <div class="page-heading"><div><span class="eyebrow">LOCAL UBUNTU HOST</span>
+        <div class="page-heading"><div><span class="eyebrow">{{session()?.mode==='docker-lab'?'LOCAL DOCKER LAB':session()?.mode==='restricted'?'RESTRICTED ENVIRONMENT':'LOCAL UBUNTU HOST'}}</span>
           <h1>{{ currentView()==='overview' ? 'Overview' : currentView()==='firewall' ? 'Firewall' : currentView()==='users' ? 'Local users' : currentView()==='services' ? 'Services' : 'Activity' }}</h1>
-          <p class="muted">Observe your host securely. Firewall changes require administrative Safe Apply.</p>
+          <p class="muted">{{session()?.mode==='docker-lab'?'Observe this disposable container only. Host services, journal access and firewall mutations are not available.':'Observe your host securely. Firewall changes require administrative Safe Apply.'}}</p>
           </div><button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button></div>
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
         @if (currentView()==='overview') {
@@ -57,7 +57,7 @@
             <article class="tile"><small>Local users</small><h2>{{ inventory()?.users?.length ?? '—' }}</h2><p>Including system accounts</p></article>
             <article class="tile"><small>Account role</small><h2>{{ session()?.role }}</h2><p>Linux group access</p></article>
           </div>
-          <div class="notice"><strong>{{session()?.role==='admin'?'Firewall Safe Apply':'Read-only mode'}}</strong><p>Firewall changes require administrator approval and timed rollback. Linux users, groups, SSH keys and sudo permissions are read-only.</p></div>
+          <div class="notice"><strong>{{session()?.mode==='docker-lab'?'Docker lab — read-only':session()?.mode==='restricted'?'Restricted — read-only':session()?.role==='admin'?'Firewall Safe Apply':'Read-only mode'}}</strong><p>{{session()?.mode==='docker-lab'||session()?.mode==='restricted'?'Native mutation and recovery agents are unavailable here. No host service or firewall changes are supported.':'Firewall changes require administrator approval and timed rollback. Linux users, groups, SSH keys and sudo permissions are read-only.'}}</p></div>
         }
         @if (currentView()==='firewall') {
           <section class="panel"><h2>UFW rules <span class="chip">{{ firewall()?.status ?? 'unknown' }}</span></h2>
@@ -65,7 +65,8 @@
             @else if (firewall()?.rules?.length === 0) { <p class="muted">No numbered UFW rules found.</p> }
             @else { <div class="rule-list">@for (rule of firewall()?.rules ?? []; track $index) { <div class="rule">{{ rule }}</div> }</div> }
           </section>
-          @if(session()?.role==='admin' && firewall()?.available){<wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [token]="csrf" [actor]="session()!.userName" (changed)="refresh()" />}
+          @if(session()?.role==='admin' && (session()?.mode==='docker-lab'||session()?.mode==='restricted')){<p class="notice">Firewall Safe Apply is unavailable in this read-only environment.</p>}
+          @else if(session()?.role==='admin' && firewall()?.available){<wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [token]="csrf" [actor]="session()!.userName" (changed)="refresh()" />}
         }
         @if (currentView()==='users') {
           <section class="panel"><h2>Local Linux accounts</h2><div class="table-wrap"><table>
@@ -79,7 +80,7 @@
               <tr><td><strong>{{ group.name }}</strong></td><td>{{ group.gid }}</td><td>{{ group.members.join(', ') || '—' }}</td></tr>
             }</tbody></table></div></section>
         }
-        @if(currentView()==='services' && session()?.role==='admin'){<wf-service-management [token]="csrf" />}
+        @if(currentView()==='services' && session()?.role==='admin'){<wf-service-management [token]="csrf" [deploymentMode]="session()?.mode??'native'" />}
         @if (currentView()==='activity' && session()?.role==='admin') {
           <section class="panel"><h2>Recent events <span class="chip">Memory only</span></h2>
             <p class="muted">These entries reset when the API restarts. For full events, review the server's journal.</p>
@@ -88,7 +89,8 @@
               <tr><td>{{ event.when }}</td><td>{{ event.event }}</td><td>{{ event.actor }}</td></tr>
             }</tbody></table></div>
           </section>
-          <wf-safe-apply-history />
+          @if(session()?.mode==='docker-lab'||session()?.mode==='restricted'){<p class="notice">Persistent firewall audit unavailable in this read-only environment.</p>}
+          @else {<wf-safe-apply-history />}
         }
         <footer>WallForge · Open source · Safety-first server management</footer>
       </main>

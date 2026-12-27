@@ -8,13 +8,17 @@ namespace WallForge.Api;
 public sealed class SafeApplyClient
 {
     private readonly string _socketPath;
-    public SafeApplyClient() : this("/run/wallforge-agent/control.sock") {}
-    internal SafeApplyClient(string socketPath) => _socketPath = socketPath;
+    private readonly DeploymentMode _mode;
+    public SafeApplyClient() : this("/run/wallforge-agent/control.sock", new DeploymentMode(false, false)) {}
+    public SafeApplyClient(DeploymentMode mode) : this("/run/wallforge-agent/control.sock", mode) {}
+    internal SafeApplyClient(string socketPath) : this(socketPath, new DeploymentMode(false, false)) {}
+    internal SafeApplyClient(string socketPath, DeploymentMode mode) { _socketPath = socketPath; _mode = mode; }
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly SemaphoreSlim _singleRequest = new(1,1);
 
-    public async Task<IResult> RequestAsync(object payload, CancellationToken cancel)
+    public async Task<IResult> RequestAsync(object payload, CancellationToken cancel, bool serviceRead = false)
     {
+        if (!_mode.Native) return Results.Json(new {error = "This Docker or restricted environment does not support Safe Apply, service changes, or journal access."}, statusCode:503);
         if (!OperatingSystem.IsLinux()) return Results.Json(new { error = "The native Safe Apply agent is unavailable." }, statusCode: 503);
         if (!await _singleRequest.WaitAsync(0, cancel)) return Results.Json(new { error = "Another firewall request is in progress." }, statusCode: 409);
         try
@@ -45,7 +49,7 @@ public sealed class SafeApplyClient
         }
         catch (Exception e) when (e is SocketException or IOException or JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException)
         {
-            return Results.Json(new {error="Safe Apply agent unavailable or response interrupted. Reconnect and check pending change; unconfirmed changes roll back."},statusCode:503);
+            return Results.Json(new {error=serviceRead ? "Native service inventory or journal agent unavailable. Check the native installation and agent status." : "Safe Apply agent unavailable or response interrupted. Reconnect and check pending change; unconfirmed changes roll back."},statusCode:503);
         }
         finally { _singleRequest.Release(); }
     }
@@ -56,10 +60,11 @@ public static class SafeApplyEndpoints
     public static void Register(RouteGroupBuilder session)
     {
         var services = session.MapGroup("/host/services");
-        services.MapGet("/inventory", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
-            Admin(context) ? agent.RequestAsync(new {op="services-inventory",actor=context.User.Identity!.Name!},ct) : Task.FromResult<IResult>(Results.Forbid()));
+        services.MapGet("/inventory", (HttpContext context, SafeApplyClient agent, LabServiceInspector lab, DeploymentMode mode, CancellationToken ct) =>
+            !Admin(context) ? Task.FromResult<IResult>(Results.Forbid()) :
+            mode.LabReadOnly ? lab.ReadAsync(ct) : agent.RequestAsync(new {op="services-inventory",actor=context.User.Identity!.Name!},ct,serviceRead:true));
         services.MapGet("/logs", (HttpContext context, SafeApplyClient agent, string unit, CancellationToken ct) =>
-            Admin(context) ? agent.RequestAsync(new {op="services-logs",actor=context.User.Identity!.Name!,unit},ct) : Task.FromResult<IResult>(Results.Forbid()));
+            Admin(context) ? agent.RequestAsync(new {op="services-logs",actor=context.User.Identity!.Name!,unit},ct,serviceRead:true) : Task.FromResult<IResult>(Results.Forbid()));
         services.MapPost("/action", async (HttpContext context, IAntiforgery antiforgery, SafeApplyClient agent, ServiceAction action, CancellationToken ct) =>
         {
             if (!Admin(context)) return Results.Forbid();

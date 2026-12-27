@@ -43,5 +43,5 @@
         <button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()">Apply with rollback</button>
       </div>
     }
-  } @else {<p>Safe Apply is not available in this environment. Native Ubuntu installation and UFW are required.</p>}
+  } @else if(!error()) {<p>Safe Apply is not available in this environment. Native Ubuntu installation and UFW are required.</p>}
 </section>

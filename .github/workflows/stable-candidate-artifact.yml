@@ -85,12 +85,48 @@ jobs:
           docker restart wf-ci
           docker exec -d wf-ci bash /opt/wallforge/start.sh
           docker exec wf-ci python3 /tests/local-container.py
+          # Fresh API process avoids exhausting the login-rate test fixture's budget.
+          docker restart wf-ci
+          docker exec -d wf-ci bash /opt/wallforge/start.sh
+          docker exec -e WALLFORGE_DISPOSABLE_LAB=1 wf-ci python3 /tests/docker-lab-services.py unavailable
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           cp bundle/SHA256SUMS.txt validated-SHA256SUMS.txt
+      - name: Validate actual systemd service inventory in private Docker lab (no host mounts)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/wf-systemd-image
+          cat >/tmp/wf-systemd-image/Dockerfile <<'DOCKERFILE'
+          FROM ubuntu:24.04
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv ca-certificates openssl python3 dbus
+          DOCKERFILE
+          docker build -t wf-systemd-lab-ci /tmp/wf-systemd-image
+          docker network create wf-systemd-lab-ci-net
+          trap 'docker rm -f wf-systemd-lab-ci >/dev/null 2>&1 || true; docker network rm wf-systemd-lab-ci-net >/dev/null 2>&1 || true' EXIT
+          # SYS_ADMIN is used only for the PRIVATE cgroup v2 mount required by systemd PID1.
+          # No privileged container, host network, host binds or Docker socket.
+          docker run -d --name wf-systemd-lab-ci --hostname wf-systemd-lab-ci --network wf-systemd-lab-ci-net --cgroupns=private --cap-add=SYS_ADMIN --tmpfs /run:rw,nosuid,nodev --tmpfs /run/lock:rw,nosuid,nodev --stop-signal SIGRTMIN+3 --entrypoint /bin/bash wf-systemd-lab-ci -c 'mount -o remount,rw /sys/fs/cgroup && exec /lib/systemd/systemd'
+          for i in $(seq 1 30); do
+            if docker exec wf-systemd-lab-ci systemctl list-units --all --type=service --no-pager >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec wf-systemd-lab-ci bash -c 'test "$(cat /proc/1/comm)" = systemd && grep -q "^0::/init.scope" /proc/1/cgroup && systemctl list-units --all --type=service --no-pager'
+          docker inspect wf-systemd-lab-ci | python3 -c 'import json,sys; c=json.load(sys.stdin)[0]; h=c["HostConfig"]; assert not h["Privileged"] and h["CgroupnsMode"]=="private" and h["NetworkMode"]=="wf-systemd-lab-ci-net" and not h.get("Binds") and all(m["Type"]=="tmpfs" for m in c["Mounts"])'
+          docker exec wf-systemd-lab-ci mkdir -p /bundle
+          docker cp unpacked/. wf-systemd-lab-ci:/bundle/
+          docker cp tests/e2e/docker-lab-services.py wf-systemd-lab-ci:/tmp/docker-lab-services.py
+          docker exec wf-systemd-lab-ci bash -c 'useradd -m -s /bin/bash wfadmin; printf "wfadmin:%s\n" "$(openssl rand -hex 24)" | chpasswd'
+          # API and PAM helper remain unprivileged except the pre-existing fixed auth/read-only UFW broker.
+          docker exec wf-systemd-lab-ci bash /bundle/install.sh
+          docker exec -d wf-systemd-lab-ci bash /opt/wallforge/start.sh
+          docker exec -e WALLFORGE_DISPOSABLE_LAB=1 wf-systemd-lab-ci python3 /tmp/docker-lab-services.py systemd | tee docker-lab-services-evidence.txt
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: exact-candidate-validation-evidence
-          path: validated-SHA256SUMS.txt
+          path: |
+            validated-SHA256SUMS.txt
+            docker-lab-services-evidence.txt
           if-no-files-found: error
 
   native-ubuntu:

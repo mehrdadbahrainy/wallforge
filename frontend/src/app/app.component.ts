@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import { SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent } from './safe-apply.component';
 
-interface Session { userName: string; role: 'admin' | 'viewer'; }
+interface Session { userName: string; role: 'admin' | 'viewer'; mode?: 'native' | 'docker-lab' | 'restricted'; }
 interface Firewall { available: boolean; status: string; rules: string[]; error: string | null; }
 interface SystemUser { userName: string; uid: number; gid: number; home: string; shell: string; systemAccount: boolean; }
 interface SystemGroup { name: string; gid: number; members: string[]; }
