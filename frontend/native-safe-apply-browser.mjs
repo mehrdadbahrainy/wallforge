@@ -37,9 +37,12 @@ try {
  await page.getByRole('button',{name:'Add rule',exact:true}).waitFor();
  await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
  const discovered=await readRules();
+ const rolledBackIds=[];
  await page.getByRole('button',{name:'Add rule'}).click();await page.getByLabel('First port',{exact:true}).fill('18090');await page.getByLabel('Last port',{exact:true}).fill('18090');
  await page.getByRole('button',{name:'Preview change'}).click();const apply=page.getByRole('button',{name:'Apply with rollback'});await apply.waitFor();assert.equal(await apply.isEnabled(),false);
+ const firstApply=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200);
  await page.getByLabel(/understand the risks/).check();await apply.click();await page.getByText(/Confirmation pending/).waitFor();
+ const firstApplyResponse=await firstApply;await firstApplyResponse.finished();const initialApplied=await firstApplyResponse.json();assert.equal(initialApplied.pending,true);rolledBackIds.push(initialApplied.changeId);
  assert.equal(await page.getByRole('button',{name:'Confirm change'}).isEnabled(),false);
  // Close only the modal (never commit/rollback), then navigate to test host-side pending restoration.
  await page.getByRole('button',{name:'Close review',exact:true}).click();await page.getByRole('button',{name:'Review pending change',exact:true}).waitFor();
@@ -71,7 +74,7 @@ try {
      const applying=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200);
      await page.getByLabel(/understand the risks/).check();await applyP0.click();
      await page.getByText(/Confirmation pending/).waitFor();
-     const applyResponse=await applying;await applyResponse.finished();const applied=await applyResponse.json();assert.equal(applied.pending,true);assert.notDeepEqual(applied.before,applied.after);
+     const applyResponse=await applying;await applyResponse.finished();const applied=await applyResponse.json();assert.equal(applied.pending,true);assert.notDeepEqual(applied.before,applied.after);rolledBackIds.push(applied.changeId);
      assert.equal(await page.getByRole('button',{name:'Confirm change',exact:true}).isEnabled(),false);
      await page.getByRole('button',{name:'Roll back now',exact:true}).click();
      await page.getByRole('button',{name:'Add rule',exact:true}).waitFor();
@@ -82,7 +85,12 @@ try {
  }else console.log('P0 backend not present in this standalone 0.3.5-derived UI validation; P0 native browser qualification deferred');
  await page.getByRole('button',{name:'Activity',exact:true}).click();
  await page.getByRole('heading',{name:'Persistent firewall audit'}).waitFor();
- await page.getByRole('row').filter({hasText:'wf-browser-admin'}).filter({hasText:'rolled-back'}).waitFor();
+ assert.equal(new Set(rolledBackIds).size,rolledBackIds.length);
+ for(const changeId of rolledBackIds){
+   assert.match(changeId,/^[0-9a-f]{48}$/);
+   const exactAudit=page.getByRole('row').filter({has:page.getByRole('cell',{name:changeId,exact:true})}).filter({has:page.getByRole('cell',{name:'wf-browser-admin',exact:true})}).filter({has:page.getByRole('cell',{name:'rolled-back',exact:true})});
+   await exactAudit.waitFor();assert.equal(await exactAudit.count(),1);
+ }
  await page.getByRole('button',{name:'Services',exact:true}).click();
  await page.getByRole('heading',{name:'Ubuntu services'}).waitFor();
  await page.getByRole('row').filter({hasText:'wallforge-api.service'}).waitFor();
