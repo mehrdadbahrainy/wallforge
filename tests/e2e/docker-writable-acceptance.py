@@ -127,6 +127,33 @@ for family in (4,6):
             assert system(*args,check=False).returncode==0
         admin.change('rollback',cid);assert snapshot()==before
 evidence('actual isolated Docker versioned protocol capability, any single TCP+UDP and GRE kernel shapes, unsafe broad rejected and exact rollback')
+# Typed source/destination kernel verification and dual desired-state exactness;
+# separate host-controlled Windows disposable Docker acceptance is required.
+assert caps['portSelectors']['available']
+for family in (4,6):
+    for proto in ('tcp','udp'):
+        r=dict(rule(family=family),protocol=proto,portStart=None,portEnd=None,
+               sourcePorts=[[23000,23009],[23015,23015]],destinationPorts=[[18080,18080],[18082,18082]])
+        for bad in (dict(r,protocol='any'),dict(r,destinationPorts=[]),dict(r,destinationPorts=[[22,22],[18080,18080]])):
+            admin.preview(bad,status=409)
+        def typed_kernel(expected):
+            args=['iptables' if family==4 else 'ip6tables','-C','ufw-user-input' if family==4 else 'ufw6-user-input',
+                  '-p',proto,'-m','multiport','--dports','18080,18082','-m','multiport','--sports','23000:23009,23015',
+                  '-s',r['source'],'-d',r['destination'],'-j','ACCEPT']
+            result=system(*args,check=False);assert result.returncode==(0 if expected else 1),(args,result.returncode,result.stderr)
+        def typed_row(op,commit=True):
+            inv=admin.call('/api/host/firewall/rules');row=next(x for x in inv['rules'] if x['rule']==r)
+            preview=admin.call('/api/host/firewall/changes/preview',dict(operation=op,index=row['position'],rule=None,snapshot=inv['snapshot'],identity=row['identity']))
+            cid=preview['changeId'];admin.change('apply',cid)
+            if commit:admin.change('confirm',cid)
+            return cid
+        changes('create',r);typed_kernel(True)
+        typed_row('rule-disable');typed_kernel(False)
+        saved=native.DISABLED.read_bytes();assert snapshot()==before
+        cid=typed_row('rule-enable',False);typed_kernel(True)
+        admin.change('rollback',cid);typed_kernel(False);assert snapshot()==before and native.DISABLED.read_bytes()==saved
+        typed_row('rule-discard');assert snapshot()==before and not native.DISABLED.exists()
+evidence('actual isolated Docker typed IPv4/IPv6 source/destination selector kernel matches, protected/any/source-only refused, exact dual lifecycle rollback')
 for family in (4,6):
     kernel_rule(18080,family,False)
     changes('create',rule(family=family));kernel_rule(18080,family,True)

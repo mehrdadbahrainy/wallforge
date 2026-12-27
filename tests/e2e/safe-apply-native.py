@@ -343,7 +343,15 @@ assert s.recv(64)==b'wf-typed-ports'
                 saved=DISABLED.read_bytes();state=snapshot()
                 assert not packet(f,proto,23005,18080)
                 system('systemctl','restart','wallforge-agent.service')
-                wait_for(lambda:system('systemctl','is-active','wallforge-agent.service').stdout.strip()=='active',30)
+                def agent_inventory_ready():
+                    code,data=admin.call('/api/host/firewall/rules',status=(200,503))
+                    if code==503:
+                        assert data.get('error')=='Safe Apply agent unavailable or response interrupted. Reconnect and check pending change; unconfirmed changes roll back.',data
+                        return False
+                    return True
+                # systemd's active state precedes Python socket readiness;
+                # wait only for the actual read endpoint, never retry a write.
+                wait_for(agent_inventory_ready,30)
                 assert locate(replacement)[1]['enabled'] is False
                 cid=row_change(replacement,'rule-enable',False)
                 kernel(replacement,True);assert packet(f,proto,23006,18080)
@@ -354,7 +362,20 @@ assert s.recv(64)==b'wf-typed-ports'
                 row_change(replacement,'rule-disable')
                 row_change(replacement,'rule-discard');assert not DISABLED.exists()
                 row_change(disjoint,'delete');assert snapshot()==baseline
-        evidence('actual IPv4/IPv6 TCP/UDP typed both-side selector kernel rules, positive and adjacent source/destination negative packets, protected/unknown/overlap refusal, non-tail update, exact dual rollback/restart/order/discard')
+                # Real single/single and max-15-units on both sides. A range
+                # consumes two units. Use fresh source ports below ephemeral
+                # range and already proven listener ports.
+                single=typed(f,proto,src=[[23400,23400]],dst=[[18082,18082]])
+                cid=begin(admin,single)
+                assert packet(f,proto,23400,18082) and not packet(f,proto,23401,18082)
+                admin.change('rollback',cid);assert snapshot()==baseline
+                max_src=[[24000+3*i,24001+3*i] for i in range(7)]+[[24030,24030]]
+                max_dst=[[18080,18081]]+[[18100+3*i,18101+3*i] for i in range(6)]+[[18130,18130]]
+                max_rule=typed(f,proto,src=max_src,dst=max_dst)
+                cid=begin(admin,max_rule);kernel(max_rule,True)
+                assert packet(f,proto,24000,18080) and not packet(f,proto,24002,18080)
+                admin.change('rollback',cid);kernel(max_rule,False);assert snapshot()==baseline
+        evidence('actual IPv4/IPv6 TCP/UDP typed both-side selector kernel rules, positive and adjacent source/destination negative packets, protected/unknown/overlap refusal, non-tail update, exact dual rollback/restart/order/discard and actual both-side max 15 units')
     finally:
         for proc in servers:proc.terminate();proc.wait(timeout=10)
 
