@@ -179,6 +179,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: node browser-readiness.mjs
       - run: node visual-system-browser.mjs
+      - run: node selected-package-metadata-browser.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: ui-visual-system-evidence

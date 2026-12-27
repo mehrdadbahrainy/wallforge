@@ -35,6 +35,8 @@ Local Linux accounts authenticate to WallForge through PAM; there is **no second
 
 Service administration is admin-only. SSH and control-plane disruption is refused; nginx supports start/stop/restart and boot enable/disable, SSH start/enable only, and UFW engine state is controlled through Safe Apply. Other service units are inventory-only. Packages are restricted to ufw, openssh-server and nginx; no arbitrary commands, package removals or arbitrary sources. For historical planning see [roadmap](docs/ROADMAP.md); future milestones are not shipped capabilities.
 
+Development candidate only: [#25 selected package metadata race handling](docs/API.md#selected-package-metadata-failure--development-candidate-25-not-shipped) preserves actual service/job status while APT metadata is unavailable, with bounded retry and honest unknown states. No new install permission or public release.
+
 ## Security priorities
 
 1. WallForge web/API services must run unprivileged and should be accessible only on trusted HTTPS networks.
@@ -64,6 +66,8 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 - نسخه 0.2.0: تغییر امن قوانین فایروال با بازگشت خودکار در صورت تایید نشدن
 - نسخه 0.3.0: مدیریت ایمن سرویس‌ها و بسته‌های منتخب، مشاهده لاگ و فعال/غیرفعال کردن UFW با بازگشت خودکار؛ وضعیت انتشار در [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest)
 - قابلیت‌های مدیریت کاربران، کلیدهای SSH و دسترسی sudo در نسخه‌های بعدی
+
+نامزد توسعه (#25، هنوز منتشر نشده): خطای موقت cache بسته‌های منتخب APT باعث حذف فهرست واقعی سرویس‌ها نمی‌شود؛ نسخه نامشخص و وضعیت job نمایش داده شده و نصب تا بازیابی اطلاعات معتبر در رابط غیرفعال است. هیچ مجوز نصب جدید یا اجرای خودکار نصب وجود ندارد.
 
 برای مشاهده امکانات دقیق هر نسخه، فایل [نقشه راه](docs/ROADMAP.md) را ببینید.
 

@@ -35,6 +35,13 @@ class Rejected(Exception):
     pass
 
 
+class AptPolicyFailed(Rejected):
+    """Only the fixed read-only APT policy command may signal the known cache race."""
+    def __init__(self, retryable=False):
+        super().__init__('Local APT package metadata unavailable; inspect local system journal.')
+        self.retryable = retryable
+
+
 def require(condition, message):
     if not condition:
         raise Rejected(message)
@@ -146,7 +153,10 @@ def run_fixed(binary, args, timeout=12):
         # Diagnostic stays in the root-managed journal; never return host stderr to the remote API.
         print(json.dumps({'event':'host-command-failed','binary':binary,'args':args,'exit':proc.returncode,
                           'stderr':proc.stderr[:2048].decode('utf-8',errors='replace')},sort_keys=True),flush=True)
-        raise Rejected('Host firewall command failed; inspect local system journal.')
+        if binary == '/usr/bin/apt-cache':
+            diagnostic = proc.stderr.lower()
+            raise AptPolicyFailed(proc.returncode == 100 and (b'cache is out of sync' in diagnostic or b"can't x-ref a package file" in diagnostic))
+        raise Rejected('Host command failed; inspect local system journal.')
     require(len(proc.stdout) <= 262144, 'Host output exceeds safe limit.')
     return proc.stdout.decode('utf-8', errors='strict')
 
@@ -577,6 +587,32 @@ INSTALLABLE = ('openssh-server','nginx','ufw')
 UNIT = re.compile(r'[A-Za-z0-9_.@:\\-]{1,180}\.service')
 
 
+def selected_package_policy():
+    # A single bounded snapshot, without creating/updating shared binary APT caches. No locks or writes.
+    args=['-o','Dir::Cache::pkgcache=','-o','Dir::Cache::srcpkgcache=','policy',*CATALOG]
+    for attempt in range(2):
+        try:
+            output=run_fixed('/usr/bin/apt-cache',args,timeout=8)
+            break
+        except AptPolicyFailed as error:
+            if error.retryable and attempt==0:
+                time.sleep(0.1)
+                continue
+            return {}, 'retryable' if error.retryable else 'unavailable'
+        except (Rejected, UnicodeError):
+            return {}, 'unavailable'
+    values={}; package=None
+    for line in output.splitlines():
+        if line and not line[0].isspace() and line.endswith(':'):
+            package=line[:-1] if line[:-1] in CATALOG else None
+            if package: values[package]={}
+        elif package and ':' in line:
+            key,value=(part.strip() for part in line.split(':',1))
+            if key in ('Installed','Candidate') and re.fullmatch(r'(?:\(none\)|[A-Za-z0-9.+:~\-]{1,180})',value):
+                values[package][key]=value
+    return values, 'ready'
+
+
 def services_inventory():
     files=run_fixed('/usr/bin/systemctl',['list-unit-files','--type=service','--no-legend','--no-pager','--plain'])
     units=run_fixed('/usr/bin/systemctl',['list-units','--all','--type=service','--no-legend','--no-pager','--plain'])
@@ -592,12 +628,14 @@ def services_inventory():
             row.update(load=fields[1],active=fields[2],sub=fields[3])
     require(len(rows)<=1500,'Too many service units; inspect locally.')
     catalog=[]
+    policies,status=selected_package_policy()
     for package,unit in CATALOG.items():
-        output=run_fixed('/usr/bin/apt-cache',['policy',package])
-        tags={k.strip():v.strip() for line in output.splitlines() if ':' in line for k,v in [line.split(':',1)] if k.strip() in ('Installed','Candidate')}
-        installed=tags.get('Installed','(none)');candidate=tags.get('Candidate','(none)')
+        tags=policies.get(package,{})
+        ready=status=='ready' and 'Installed' in tags and 'Candidate' in tags
+        metadata_state='ready' if ready else ('unavailable' if status=='ready' else status)
+        installed=tags['Installed'] if ready else 'unknown';candidate=tags['Candidate'] if ready else 'unknown'
         job=run_fixed('/usr/bin/systemctl',['show',f'wallforge-install@{package}.service','--property=ActiveState,Result','--value'])
-        catalog.append(dict(package=package,unit=unit,installed=installed,candidate=candidate,job=job.strip().splitlines()))
+        catalog.append(dict(package=package,unit=unit,installed=installed,candidate=candidate,job=job.strip().splitlines(),metadataState=metadata_state))
     return {'units':[rows[k] for k in sorted(rows)],'catalog':catalog}
 
 

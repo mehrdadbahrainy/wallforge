@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 
 interface ServiceUnit {unit:string;boot:string;load:string;active:string;sub:string;actions:string[];}
-interface ServicePackage {package:string;unit:string;installed:string;candidate:string;job:string[];}
+interface ServicePackage {package:string;unit:string;installed:string;candidate:string;job:string[];metadataState?:'ready'|'retryable'|'unavailable';}
 interface ServiceLog {timestamp:string;message:string;}
 @Component({selector:'wf-service-management',standalone:true,imports:[FormsModule],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
 <section class="panel">
@@ -26,9 +26,11 @@ interface ServiceLog {timestamp:string;message:string;}
       <div class="table-wrap sticky-table" tabindex="0" role="region" aria-label="Selected packages table">
       <table><thead><tr><th scope="col">Package</th><th scope="col">Installed version</th><th scope="col">Candidate</th>@if(!readOnly()){<th scope="col">Install job</th><th scope="col">Action</th>}</tr></thead><tbody>
       @for(p of packages();track p.package){
-        <tr><td class="mono">{{p.package}}</td><td>{{p.installed}}</td><td>{{p.candidate}}</td>
+        <tr><td class="mono">{{p.package}}</td><td>{{p.installed}}</td><td>{{p.candidate}}
+          @if(p.metadataState==='retryable'){<p class="muted text-small" role="status">Package metadata is temporarily unavailable. Refresh after the package operation.</p>}
+          @else if(p.metadataState==='unavailable'){<p class="muted text-small" role="status">Package metadata unavailable. Inspect local APT.</p>}</td>
         @if(!readOnly()){<td>{{p.job.join(' / ')}}</td><td><div class="action-group">
-          @if(p.installed==='(none)'&&p.candidate!=='(none)'){<button type="button" class="button outline compact" [disabled]="busy()" (click)="choose(p.package,'install')">Install</button>}
+          @if(canInstall(p)){<button type="button" class="button outline compact" [disabled]="busy()" (click)="choose(p.package,'install')">Install</button>}
           <button type="button" class="button outline compact" [disabled]="busy()" (click)="loadLogs(p.unit)">Logs</button>
         </div></td>}</tr>
       } @empty {<tr><td class="empty-state" [attr.colspan]="readOnly()?3:5">No selected package records reported.</td></tr>}
@@ -95,7 +97,8 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
       if(!this.destroyed){this.units.set(data.units);this.packages.set(data.catalog);this.responseReadOnly.set(data.readOnly===true);this.loaded.set(true);}
     }catch(e){this.showError(e);}finally{this.busy.set(false);this.loading.set(false);}
   }
-  choose(unit:string,action:string):void{if(this.readOnly()||!this.loaded())return;this.selection.set({unit,action});this.acknowledged.set(false);}
+  canInstall(p:ServicePackage):boolean{return (p.metadataState===undefined||p.metadataState==='ready')&&p.installed==='(none)'&&p.candidate!=='(none)'&&p.candidate!=='unknown'&&p.candidate!==''&&!this.packages().some(x=>x.job.some(state=>['active','activating','deactivating','reloading'].includes(state)));}
+  choose(unit:string,action:string):void{if(this.readOnly()||!this.loaded()||(action==='install'&&!this.packages().some(p=>p.package===unit&&this.canInstall(p))))return;this.selection.set({unit,action});this.acknowledged.set(false);}
   async apply():Promise<void>{const s=this.selection();if(!s||!this.acknowledged()||this.busy()||this.readOnly()||!this.loaded())return;this.busy.set(true);this.error.set('');this.message.set('');try{await firstValueFrom(this.http.post('/api/host/services/action',{...s,acknowledged:true},{headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));if(!this.destroyed){this.selection.set(null);this.message.set('Operation accepted. Verify resulting service or package state.');}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
   async loadLogs(unit:string):Promise<void>{if(this.busy()||this.destroyed||this.readOnly()||!this.loaded())return;this.busy.set(true);this.error.set('');this.logs.set([]);this.logUnit.set('');try{const result=await firstValueFrom(this.http.get<{entries:ServiceLog[]}>('/api/host/services/logs',{params:{unit}}));if(!this.destroyed){this.logs.set(result.entries);this.logUnit.set(unit);}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
 }

@@ -6,6 +6,7 @@
 - Candidate-only visual-system overlay: semantic design tokens, shared dark forms and table patterns, compact shell, outer-right main scroll, sticky service search/header, and explicit loading/unavailable/empty/read-only states. See [UI design system](docs/UI_DESIGN_SYSTEM.md) and [#16](https://github.com/mehrdadbahrainy/wallforge/issues/16). No authentication or backend permission changes.
 
 ### Fixed
+- Candidate-only selected APT metadata race during package installation: single cache-write-disabled policy lookup with one bounded retry of the observed exit-100 synchronization race, explicit unknown/retryable/unavailable metadata without losing service/job status or enabling installation. ([#25](https://github.com/mehrdadbahrainy/wallforge/issues/25))
 - Keep the desktop header and side navigation stationary while the main pane scrolls; retain keyboard and mobile access, and sticky headings in wide local account/group tables. Browser regression covers both roles. ([#12](https://github.com/mehrdadbahrainy/wallforge/issues/12))
 - Show real local service/package inventory in the isolated Docker lab, distinguish unavailable, empty and filtered states, and clearly identify the read-only mode. Host service/package mutations, journals and Safe Apply remain unavailable in labs; native installer and mutation safeguards are unchanged. ([#10](https://github.com/mehrdadbahrainy/wallforge/issues/10))
 
