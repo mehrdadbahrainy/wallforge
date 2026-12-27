@@ -5,9 +5,17 @@ set -euo pipefail
 cd "$(dirname "$(realpath "$0")")"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends ca-certificates sudo ufw libpam0g libpam-modules libpam-runtime openssl libicu74 libssl3t64 zlib1g libgssapi-krb5-2
+apt-get install -y --no-install-recommends ca-certificates sudo ufw libpam0g libpam-modules libpam-runtime openssl libicu74 libssl3t64 zlib1g libgssapi-krb5-2 dbus
 apt-get clean
-rm -rf /var/lib/apt/lists/*
+# Retain the current local APT lists for read-only package candidates.
+# The API never refreshes repositories or installs packages.
+# When PID 1 is systemd, make its container-local system bus available to
+# the unprivileged inspector. Never mount the host's D-Bus or private socket.
+if [[ $(cat /proc/1/comm) == systemd && -d /run/systemd/system ]]; then
+  if ! systemctl --no-pager daemon-reload || ! systemctl --no-pager start dbus.socket || [[ ! -S /run/dbus/system_bus_socket ]]; then
+    echo 'Local D-Bus socket unavailable; service inventory may be unavailable. No privileged fallback is installed.' >&2
+  fi
+fi
 install -d -m 0755 /opt/wallforge/api /usr/local/libexec
 cp -a api/. /opt/wallforge/api/
 chown -R root:root /opt/wallforge/api
@@ -41,7 +49,7 @@ set -euo pipefail
 umask 077
 ulimit -c 0
 cd /opt/wallforge/api
-exec runuser -u wallforge-api -- env ASPNETCORE_URLS=https://0.0.0.0:5443 ASPNETCORE_ENVIRONMENT=Production ASPNETCORE_Kestrel__Certificates__Default__Path=/opt/wallforge/tls/localhost.crt ASPNETCORE_Kestrel__Certificates__Default__KeyPath=/opt/wallforge/tls/localhost.key WALLFORGE_KEYS_DIR=/var/lib/wallforge/keys /opt/wallforge/api/WallForge.Api
+exec runuser -u wallforge-api -- env ASPNETCORE_URLS=https://0.0.0.0:5443 ASPNETCORE_ENVIRONMENT=Production ASPNETCORE_Kestrel__Certificates__Default__Path=/opt/wallforge/tls/localhost.crt ASPNETCORE_Kestrel__Certificates__Default__KeyPath=/opt/wallforge/tls/localhost.key WALLFORGE_KEYS_DIR=/var/lib/wallforge/keys WALLFORGE_DOCKER_LAB_READONLY=1 /opt/wallforge/api/WallForge.Api
 START
 chmod 0755 /opt/wallforge/start.sh
 echo 'Run: bash /opt/wallforge/start.sh ; browse https://localhost:5443'
