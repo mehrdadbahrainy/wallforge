@@ -1,6 +1,6 @@
 # WallForge — Product roadmap
 
-**Status:** [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) released 2026-12-05 UTC as a read-only native Ubuntu foundation; v0.2.0 released 2026-12-27; exact-main validation is tracked in [PR #8](https://github.com/mehrdadbahrainy/wallforge/pull/8); publication status is authoritative in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest). Later milestones remain planned. See [release checklist](RELEASE_CHECKLIST_v0.1.0.md) and [remaining risks](SECURITY.md).
+**Status:** [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) released 2026-12-05 UTC as a read-only native Ubuntu foundation; v0.2.0 released 2026-12-27; exact-main validation is tracked in [PR #8](https://github.com/mehrdadbahrainy/wallforge/pull/8); v0.3.0 service-management implementation and validation tracked in [PR #9](https://github.com/mehrdadbahrainy/wallforge/pull/9); publication status is authoritative in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest). Later milestones remain planned. See [release checklist](RELEASE_CHECKLIST_v0.1.0.md) and [remaining risks](SECURITY.md).
 
 Our guiding rule is **security before feature count**. Each version has an explicit scope, exclusions, and exit criteria. Target versions may be adjusted before their implementation, but changes must be reflected here and in release notes.
 

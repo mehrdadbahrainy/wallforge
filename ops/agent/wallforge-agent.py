@@ -531,15 +531,17 @@ class SafeApply:
         return {'pending':False}
 
     def dispatch(self, actor, request):
+        op = request.get('op')
+        # Read-only systemd/APT/journal calls must not hold the firewall rollback lock.
+        # The independent timer can recover a pending mutation even if a slow inventory is running.
+        if op=='services-inventory':
+            keys(request,('op','actor'))
+            return services_inventory()
+        if op=='services-logs':
+            keys(request,('op','actor','unit'))
+            return service_logs(request['unit'])
         with self.lock():
             self.recover()
-            op = request.get('op')
-            if op=='services-inventory':
-                keys(request,('op','actor'))
-                return services_inventory()
-            if op=='services-logs':
-                keys(request,('op','actor','unit'))
-                return service_logs(request['unit'])
             if op in ('preview','apply','services-action'):
                 require(not self.package_busy(),'A package installation is in progress.')
             if op=='services-action':

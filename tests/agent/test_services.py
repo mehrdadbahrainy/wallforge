@@ -25,6 +25,10 @@ class ServiceTests(unittest.TestCase):
             with self.assertRaises(a.Rejected):self.dispatch('services-action',unit='nginx.service',action='stop',acknowledged=True)
             run.return_value='inactive'
             self.dispatch('services-action',unit='nginx',action='install',acknowledged=True);run.assert_called_with('/usr/bin/systemctl',['start','--no-block','wallforge-install@nginx.service'])
+    def test_read_only_never_holds_rollback_lock(self):
+        with patch.object(self.agent,'lock',side_effect=AssertionError('read blocked recovery lock')):
+            with patch.object(a,'services_inventory',return_value={'units':[]}):self.assertEqual(self.dispatch('services-inventory'),{'units':[]})
+            with patch.object(a,'service_logs',return_value={'entries':[]}):self.assertEqual(self.dispatch('services-logs',unit='nginx.service'),{'entries':[]})
     def test_inventory_and_logs(self):
         def fixed(binary,args):
             if args[0]=='list-unit-files':return 'nginx.service enabled enabled\nwallforge-api.service enabled enabled\n'

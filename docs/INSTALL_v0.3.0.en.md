@@ -15,7 +15,7 @@ cat bundle/SOURCE_COMMIT.txt bundle/VERSION.txt
 sudo bash bundle/install-ubuntu.sh
 ```
 
-Stop on any checksum mismatch. Compare the source SHA with the GitHub release provenance and version `0.3.0`. `install-ubuntu.sh` is the native installer; `install.sh` is for the disposable read-only Docker lab. Reinstall/upgrade refuses a pending changeset; cancel or wait for rollback before re-running. Upgrade from 0.1.0 preserves local TLS, session keys and account configuration. The installer does not enable UFW or create interactive users. Do not downgrade while a rollback is pending: from console ensure `sudo test ! -e /var/lib/wallforge-agent/pending.json` and restore your known firewall state first. No automated cross-version downgrade guarantee.
+Stop on any checksum mismatch. Compare the source SHA with the GitHub release provenance and version `0.3.0`. `install-ubuntu.sh` is the native installer; `install.sh` is for the disposable read-only Docker lab. Reinstall/upgrade refuses a pending changeset; cancel or wait for rollback before re-running. Upgrade from 0.1.0 or 0.2.0 preserves local TLS, session keys and account configuration. The installer does not enable UFW or create interactive users. Do not downgrade while a rollback is pending: from console ensure `sudo test ! -e /var/lib/wallforge-agent/pending.json` and restore your known firewall state first. No automated cross-version downgrade guarantee.
 
 ```bash
 sudo usermod -aG wallforge-admin YOUR_EXISTING_LOCAL_USER
