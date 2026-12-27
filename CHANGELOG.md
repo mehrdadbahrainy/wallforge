@@ -1,8 +1,8 @@
 # Changelog
 
-## [Unreleased — experimental local 0.3.6 P0 protocols]
+## [Locally verified, unreleased — experimental local 0.3.6 P0 protocols]
 
-- Integrated version-gated explicit native protocol model #61/#65/#68: TCP/UDP single/range, Any single destination port (TCP+UDP only), selected portless protocol/family compatibility, exact preview and read-only broad/unknown rules. Reject unsafe Any range/list before compiler, preserve modal and dual state recovery. Mandatory actual native UI P0 gate and original resource/security/host acceptance. P1/P2 separate; no full UFW CLI or public/production claim. Candidate qualification pending.
+- Integrated version-gated explicit native protocol model #61/#65/#68: TCP/UDP single/range, Any single destination port (TCP+UDP only), selected portless protocol/family compatibility, exact preview and read-only broad/unknown rules. Reject unsafe Any range/list before compiler, preserve modal and dual state recovery. Mandatory actual native UI P0 gate and original resource/security/host acceptance. P1/P2 separate; no full UFW CLI or public/production claim. Actual isolated Windows P0 full launcher and real Chromium packet/kernel/modal/rollback and prior feature tests passed; original native actual backend passed, test-only CDP installed-browser rerun pending. No runtime redeploy solely test-only; no production/publication.
 
 ## [Locally verified, unreleased — experimental 0.3.5 rule lifecycle]
 

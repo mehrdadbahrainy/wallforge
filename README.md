@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: unpublished local v0.3.6 experimental UFW P0 protocol candidate, qualification pending; prior v0.3.5 verified in isolated Windows and native Ubuntu; prior v0.3.4 accepted in a fresh isolated Windows lab; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
+> Current source: unpublished local v0.3.6 experimental UFW P0 protocol candidate, locally verified in isolated Windows; prior v0.3.5 verified in isolated Windows and native Ubuntu; prior v0.3.4 accepted in a fresh isolated Windows lab; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -65,7 +65,7 @@ Owner-requested improvements: authoritative [structured firewall rule inventory]
 
 ### Local 0.3.6 experimental UFW P0 protocol selectors (unpublished)
 
-[Version-aware capability model](docs/UFW_CAPABILITIES.md) and [P0 protocol UI](docs/P0_PROTOCOL_UI.md) extend only the validated native UFW 0.36.2-6 path: TCP/UDP explicit single/range, Any single destination port (TCP+UDP only), selected native portless IPv4/v6 protocols where qualified. Reject any+range/list before compiler, keep broad portless TCP/UDP/any and unknown/complex entries protected/read-only. Preserve modal exact preview, confirmation/timer, durable desired state and recovery, role/CSRF/SSH. Legacy bounded TCP/UDP only on unavailable version discovery; no arbitrary protocol numbers or full CLI claim. P1 additional selectors separately planned. [0.3.6 qualification](docs/LOCAL_CANDIDATE_0.3.6.md); existing owner 0.3.5 unchanged.
+[Version-aware capability model](docs/UFW_CAPABILITIES.md) and [P0 protocol UI](docs/P0_PROTOCOL_UI.md) extend only the validated native UFW 0.36.2-6 path: TCP/UDP explicit single/range, Any single destination port (TCP+UDP only), selected native portless IPv4/v6 protocols where qualified. Reject any+range/list before compiler, keep broad portless TCP/UDP/any and unknown/complex entries protected/read-only. Preserve modal exact preview, confirmation/timer, durable desired state and recovery, role/CSRF/SSH. Legacy bounded TCP/UDP only on unavailable version discovery; no arbitrary protocol numbers or full CLI claim. P1 additional selectors separately planned. [0.3.6 qualification](docs/LOCAL_CANDIDATE_0.3.6.md); existing owner 0.3.5 stayed unchanged during verified independent local P0 acceptance, then was retired by separate authorization; no automatic migration or public release.
 
 ## Security priorities
 
