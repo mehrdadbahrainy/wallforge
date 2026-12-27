@@ -98,6 +98,50 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Runner preparation only: match Docker Desktop's confirmed cgroupfs driver.
+          # Never reconfigure a developer/production daemon or stop unrelated containers.
+          test "${GITHUB_ACTIONS:-}" = true
+          test -z "$(docker ps -aq)"
+          config_changed=0
+          config_existed=0
+          config_backup="$(mktemp)"
+          cleanup_lab() {
+            rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              docker logs --tail 80 wf-systemd-lab-ci || true
+              docker inspect --format '{{.State.Status}} {{.State.Error}} {{.State.ExitCode}}' wf-systemd-lab-ci || true
+            fi
+            docker rm -f wf-systemd-lab-ci >/dev/null 2>&1 || true
+            docker network rm wf-systemd-lab-ci-net >/dev/null 2>&1 || true
+            if [[ "$config_changed" == 1 ]]; then
+              if [[ "$config_existed" == 1 ]]; then sudo cp --preserve=mode,ownership "$config_backup" /etc/docker/daemon.json; else sudo rm -f /etc/docker/daemon.json; fi
+              sudo systemctl restart docker.service
+            fi
+            sudo rm -f "$config_backup"
+            return "$rc"
+          }
+          trap cleanup_lab EXIT
+          docker info --format 'Initial cgroup driver: {{.CgroupDriver}}'
+          if [[ "$(docker info --format '{{.CgroupDriver}}')" != cgroupfs ]]; then
+            if sudo test -f /etc/docker/daemon.json; then
+              sudo cp --preserve=mode,ownership /etc/docker/daemon.json "$config_backup"
+              config_existed=1
+            fi
+            config_changed=1
+            sudo python3 - <<'PYCONFIG'
+          import json, pathlib
+          p=pathlib.Path('/etc/docker/daemon.json')
+          c=json.loads(p.read_text()) if p.exists() else {}
+          c['exec-opts']=[x for x in c.get('exec-opts',[]) if not x.startswith('native.cgroupdriver=')]+['native.cgroupdriver=cgroupfs']
+          p.parent.mkdir(parents=True,exist_ok=True)
+          p.write_text(json.dumps(c,indent=2)+'\n')
+          PYCONFIG
+            sudo dockerd --validate --config-file /etc/docker/daemon.json
+            sudo systemctl restart docker.service
+            for i in $(seq 1 30); do if docker info >/dev/null 2>&1; then break; fi; sleep 1; done
+          fi
+          test "$(docker info --format '{{.CgroupDriver}}')" = cgroupfs
+          test -z "$(docker ps -aq)"
           mkdir -p /tmp/wf-systemd-image
           cat >/tmp/wf-systemd-image/Dockerfile <<'DOCKERFILE'
           FROM ubuntu:24.04
@@ -105,48 +149,16 @@ jobs:
           DOCKERFILE
           docker build -t wf-systemd-lab-ci /tmp/wf-systemd-image
           docker network create wf-systemd-lab-ci-net
-          profile_loaded=0
-          cleanup_lab() {
-            rc=$?
-            if [[ "$rc" -ne 0 ]]; then
-              docker logs --tail 80 wf-systemd-lab-ci || true
-              docker inspect --format '{{.State.Status}} {{.State.Error}} {{.State.ExitCode}}' wf-systemd-lab-ci || true
-              sudo journalctl -k -n 100 --no-pager | grep -E 'apparmor="DENIED".*(wallforge-ci-private-cgroup|docker-default).*cgroup' || true
-            fi
-            docker rm -f wf-systemd-lab-ci >/dev/null 2>&1 || true
-            docker network rm wf-systemd-lab-ci-net >/dev/null 2>&1 || true
-            if [[ "$profile_loaded" == 1 ]]; then sudo apparmor_parser -R tests/e2e/apparmor/wallforge-ci-private-cgroup || true; fi
-          }
-          trap cleanup_lab EXIT
           # SYS_ADMIN is used only for the PRIVATE cgroup v2 mount required by systemd PID1.
-          # No privileged container, host network, host binds or Docker socket.
-          run_lab() {
-            local startup="$1"; shift
-            docker run -d --name wf-systemd-lab-ci --hostname wf-systemd-lab-ci --network wf-systemd-lab-ci-net --cgroupns=private --cap-add=SYS_ADMIN --tmpfs /run:rw,nosuid,nodev --tmpfs /run/lock:rw,nosuid,nodev --stop-signal SIGRTMIN+3 -p 127.0.0.1:16443:5443 "$@" --entrypoint /bin/bash wf-systemd-lab-ci -c "$startup"
-          }
-          wait_lab() {
-            for i in $(seq 1 30); do
-              if docker exec wf-systemd-lab-ci systemctl list-units --all --type=service --no-pager >/dev/null 2>&1; then return 0; fi
-              if [[ "$(docker inspect --format '{{.State.Running}}' wf-systemd-lab-ci)" != true ]]; then return 1; fi
-              sleep 1
-            done
-            return 1
-          }
-          run_lab 'test "$(cat /proc/self/cgroup)" = "0::/" && mount -o remount,rw /sys/fs/cgroup && exec /lib/systemd/systemd'
-          if ! wait_lab; then
-            docker logs --tail 80 wf-systemd-lab-ci 2>&1 | tee /tmp/wf-systemd-startup.log
-            # Linux runners can have a write-protected inherited cgroup mount,
-            # unlike Docker Desktop. For this confirmed startup failure only,
-            # mount a fresh cgroup2 view rooted at the already-private cgroup namespace
-            # with a narrow test profile; never disable AppArmor or host isolation.
-            grep -Ei 'mount:.*cgroup.*(permission denied|operation not permitted|write-protected)' /tmp/wf-systemd-startup.log
-            docker info --format '{{json .SecurityOptions}}' | grep -q apparmor
-            sudo apparmor_parser -r tests/e2e/apparmor/wallforge-ci-private-cgroup
-            profile_loaded=1
-            docker rm -f wf-systemd-lab-ci >/dev/null
-            run_lab 'test "$(cat /proc/self/cgroup)" = "0::/" && mount -t cgroup2 -o rw,nosuid,nodev,noexec none /sys/fs/cgroup && exec /lib/systemd/systemd' --security-opt apparmor=wallforge-ci-private-cgroup
-            wait_lab
-          fi
+          # No privileged container, host network, host binds, Docker socket or loosened AppArmor.
+          docker run -d --name wf-systemd-lab-ci --hostname wf-systemd-lab-ci --network wf-systemd-lab-ci-net --cgroupns=private --cap-add=SYS_ADMIN --tmpfs /run:rw,nosuid,nodev --tmpfs /run/lock:rw,nosuid,nodev --stop-signal SIGRTMIN+3 -p 127.0.0.1:16443:5443 --entrypoint /bin/bash wf-systemd-lab-ci -c 'test "$(cat /proc/self/cgroup)" = "0::/" && mount -o remount,rw /sys/fs/cgroup && exec /lib/systemd/systemd'
+          ready=0
+          for i in $(seq 1 30); do
+            if docker exec wf-systemd-lab-ci systemctl list-units --all --type=service --no-pager >/dev/null 2>&1; then ready=1;break;fi
+            if [[ "$(docker inspect --format '{{.State.Running}}' wf-systemd-lab-ci)" != true ]]; then break;fi
+            sleep 1
+          done
+          test "$ready" = 1
           docker exec wf-systemd-lab-ci bash -c 'test "$(cat /proc/1/comm)" = systemd && grep -q "^0::/init.scope" /proc/1/cgroup && systemctl list-units --all --type=service --no-pager'
           docker inspect wf-systemd-lab-ci | python3 -c 'import json,sys; c=json.load(sys.stdin)[0]; h=c["HostConfig"]; assert not h["Privileged"] and h["CgroupnsMode"]=="private" and h["NetworkMode"]=="wf-systemd-lab-ci-net" and not h.get("Binds") and all(m["Type"]=="tmpfs" for m in c["Mounts"])'
           docker exec wf-systemd-lab-ci mkdir -p /bundle
