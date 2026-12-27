@@ -57,7 +57,7 @@ try{
  await login();await openFirewall();await begin();await finish(true);await begin();await finish(false);
  interrupt=true;await begin();await page.getByText('Response interrupted',{exact:true}).waitFor();await finish(false);
  assert.equal(applied,3);assert.equal(confirmed,1);assert.equal(cancelled,2);
- await page.getByRole('button',{name:'Delete rule 2'}).click();await page.getByRole('button',{name:'Preview change'}).click();await page.getByRole('button',{name:'Apply with rollback'}).waitFor();await page.getByRole('button',{name:'Cancel editing'}).click();assert.equal(await page.getByRole('button',{name:'Apply with rollback'}).count(),0);
+ await page.getByRole('button',{name:'Delete rule 2'}).click();await page.getByRole('button',{name:'Preview change'}).click();await page.getByRole('button',{name:'Apply with rollback'}).waitFor();await page.getByRole('button',{name:'Cancel editing'}).click();await page.getByRole('button',{name:'Apply with rollback'}).waitFor({state:'hidden'});assert.equal(await page.getByRole('button',{name:'Apply with rollback'}).count(),0);
  await nav('Services');await page.getByRole('row').filter({hasText:'nginx.service'}).waitFor();
  await page.getByRole('button',{name:'stop',exact:true}).click();const serviceApply=page.getByRole('button',{name:'Apply service operation'});assert.equal(await serviceApply.isEnabled(),false);await page.getByLabel('I understand and approve this operation.').check();await serviceApply.click();await page.getByText('Operation accepted. Verify resulting service or package state.').waitFor();
  await nav('Overview');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();

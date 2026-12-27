@@ -1,13 +1,15 @@
-@if(!firewallAvailable()){<p role="alert" class="alert">{{firewallError()??'UFW inspection unavailable.'}}</p>}
+@if(!firewallAvailable()&&pending()?.pending){<p role="alert" class="alert">{{firewallError()??'UFW inspection unavailable.'}}</p>}
 @if(!readOnly()){
 <section class="panel safe-apply">
   <div class="section-toolbar"><h2 #safeHeading tabindex="-1">Firewall Safe Apply</h2><button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()||rowsLoading()">Check pending change</button></div>
   <p class="muted">Administrative changes require preview, explicit application, and confirmation after verifying reachability. Keep out-of-band access available. Unconfirmed changes automatically roll back.</p>
   @if(error()){<p class="alert" role="alert">{{error()}}</p>}
+  @if(resolution()){<p class="state-message" role="status">{{resolution()}}</p>}
   @if(pending()?.pending){
     <div class="notice warning safe-pending-card" aria-labelledby="pending-firewall-title">
       <h3 id="pending-firewall-title" #pendingHeading tabindex="-1">Confirmation pending · {{remaining()}} seconds remaining</h3>
       <p>Changeset <span class="mono">{{pending()?.changeId}}</span> by {{pending()?.actor}}. Verify connection before confirming.</p>
+      <p class="text-small">Protected ports at apply: {{pending()?.protectedPorts?.join(', ')||'Unavailable in this pending journal; review exact snapshots.'}}</p>
       <div role="status" class="muted text-small">Host snapshot: {{pending()?.before?.length??0}} rules before → {{pending()?.after?.length??0}} after. {{pendingChanges().added.length}} textual additions / {{pendingChanges().removed.length}} removals.</div>
       @if(!available()){<p role="alert">Current pending status could not be verified. Check pending change before confirming.</p>}
       @if(remaining()===0){<p role="status">Confirmation window expired. Check pending change to verify actual rollback status.</p>}
@@ -26,9 +28,9 @@
       <form (ngSubmit)="requestPreview()">
         @if(operation==='create'||operation==='update'){
         <div class="safe-apply-fields">
-          <label>IP version<select name="family" [(ngModel)]="rule.family" (ngModelChange)="changeFamily()"><option [ngValue]="4">IPv4</option><option [ngValue]="6">IPv6</option></select></label>
-          <label>Action<select name="action" [(ngModel)]="rule.action" (ngModelChange)="invalidate()"><option value="allow">Allow</option><option value="deny">Deny</option><option value="reject">Reject</option></select></label>
-          <label>Protocol<select name="protocol" [(ngModel)]="rule.protocol" (ngModelChange)="invalidate()"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+          <label>IP version<select aria-label="IP version" name="family" [(ngModel)]="rule.family" (ngModelChange)="changeFamily()"><option [ngValue]="4">IPv4</option><option [ngValue]="6">IPv6</option></select></label>
+          <label>Action<select aria-label="Action" name="action" [(ngModel)]="rule.action" (ngModelChange)="invalidate()"><option value="allow">Allow</option><option value="deny">Deny</option><option value="reject">Reject</option></select></label>
+          <label>Protocol<select aria-label="Protocol" name="protocol" [(ngModel)]="rule.protocol" (ngModelChange)="invalidate()"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
           <label>Source IP/CIDR<input name="source" [(ngModel)]="rule.source" (ngModelChange)="invalidate()" required maxlength="64"></label>
           <label>Destination IP/CIDR<input name="destination" [(ngModel)]="rule.destination" (ngModelChange)="invalidate()" required maxlength="64"></label>
           <label>First port<input name="portStart" type="number" min="1" max="65535" [(ngModel)]="rule.portStart" (ngModelChange)="invalidate()" required></label>

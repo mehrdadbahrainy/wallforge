@@ -44,8 +44,8 @@ try {
     await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
     await page.getByRole('button',{name:'Firewall',exact:true}).click();
     await page.getByRole('region',{name:/Structured firewall rule table/}).getByText('IPv6',{exact:true}).waitFor();
-    mode='inactive'; await page.getByRole('button',{name:'Refresh'}).click(); await page.getByText('No authoritative rules found.').waitFor();
-    mode='unavailable'; await page.getByRole('button',{name:'Refresh'}).click(); await page.getByText('Test unavailable').waitFor();
+    mode='inactive'; await page.getByRole('button',{name:'Refresh',exact:true}).click(); await page.getByText('No authoritative rules found.').waitFor();
+    mode='unavailable'; await page.getByRole('button',{name:'Refresh',exact:true}).click(); await page.getByText('Test unavailable').waitFor();
     await page.getByRole('button',{name:'Local users'}).click(); await page.getByText('Human',{exact:true}).first().waitFor(); await page.getByText('System',{exact:true}).waitFor();
     // Real Chromium: user inventory is long enough to reproduce the original document-scroll defect.
     const main=page.locator('main.content');

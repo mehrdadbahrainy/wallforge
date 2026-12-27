@@ -29,6 +29,23 @@ try {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
+  const {validRuleSnapshot,validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
+  await test('structured rules require unique exact server identity and valid normalized schema',()=>{
+    const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), good=ruleSnapshot([r],1,false);
+    assert.equal(validRuleSnapshot(good),true);assert.equal(validNormalizedRule({...r.rule,portStart:0}),false);
+    assert.equal(validRuleSnapshot({...good,snapshot:'invalid'}),false);assert.equal(validRuleSnapshot({...good,rules:[r,r]}),false);
+    assert.equal(validRuleSnapshot({...good,rules:[{...r,family:'ipv4'}]}),false);assert.equal(validRuleSnapshot({...good,rules:[{...r,rule:null}]}),false);
+  });
+  await test('row authorization and filtering preserve authoritative state and family',()=>{
+    const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), p=ruleRow(2,{protectedRule:true});
+    assert.equal(rowActionAllowed(r,'update',false),true);assert.equal(rowActionAllowed(p,'delete',true),false);
+    assert.equal(rowActionAllowed(r,'rule-disable',false),false);assert.equal(rowActionAllowed({...r,enabled:false},'rule-enable',true),true);
+    assert.deepEqual(filterRules([r,p],'2001:db8','ipv6','',''),[r]);assert.deepEqual(filterRules([r,p],'','','','protected'),[p]);
+  });
+  await test('raw textual delta ignores sequence renumbering but preserves multiplicity',()=>{
+    assert.deepEqual(snapshotChanges(['[ 1] a','[ 2] b','[ 3] b'],['[ 1] b']),{removed:['[ 1] a','[ 3] b'],added:[]});
+  });
   const {unitView,runtimeGroup,stateOptions,defaultUnitSort,stateLabel,displayState}=await import(pathToFileURL(resolve(cache,'service-unit-view.mjs')).href);
   const serviceUnits=[
     {unit:'zeta.service',active:'inactive',sub:'dead',boot:'disabled',load:'loaded',actions:[]},

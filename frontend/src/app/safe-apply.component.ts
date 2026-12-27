@@ -8,7 +8,7 @@ export type { FirewallRule } from './firewall-rules-view';
 type Operation='create'|'update'|'delete'|'enable'|'disable'|'rule-enable'|'rule-disable';
 interface Preview { changeId: string; operation: string; before: string | null; after: FirewallRule | null;
   expiresIn: number; rollbackSeconds: number; protectedPorts: number[]; warning: string; }
-interface Pending { pending: boolean; changeId?: string; actor?: string; deadlineUtc?: number; before?: string[]; after?: string[]; }
+interface Pending { pending: boolean; changeId?: string; actor?: string; deadlineUtc?: number; before?: string[]; after?: string[]; protectedPorts?: number[]; }
 const emptyRule = (): FirewallRule => ({ family:4, action:'allow', protocol:'tcp', source:'0.0.0.0/0', destination:'0.0.0.0/0', portStart:443, portEnd:443 });
 const rowOps:Operation[]=['update','delete','rule-enable','rule-disable'];
 @Component({selector:'wf-safe-apply',standalone:true,imports:[FormsModule,FirewallRulesTableComponent],templateUrl:'./safe-apply.component.html',styleUrl:'./safe-apply.component.css'})
@@ -16,11 +16,11 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
   readonly rules = input.required<string[]>();readonly firewallState=input('active');readonly firewallAvailable=input(true);readonly firewallError=input<string|null>(null);
   readonly token=input.required<string>();readonly actor=input.required<string>();readonly readOnly=input(false);readonly changed=output<void>();
   readonly preview=signal<Preview|null>(null);readonly pending=signal<Pending|null>(null);readonly busy=signal(false);readonly error=signal('');readonly now=signal(Date.now());
-  readonly acknowledged=signal(false);readonly verified=signal(false);readonly available=signal(false);readonly rows=signal<RuleSnapshot|null>(null);readonly rowsLoading=signal(false);readonly rowsError=signal('');
+  readonly resolution=signal('');readonly acknowledged=signal(false);readonly verified=signal(false);readonly available=signal(false);readonly rows=signal<RuleSnapshot|null>(null);readonly rowsLoading=signal(false);readonly rowsError=signal('');
   readonly editorOpen=signal(false);readonly selected=signal<RuleRow|null>(null);readonly selectedSnapshot=signal<string|null>(null);readonly previewDeadline=signal(0);
   readonly pendingChanges=computed(()=>snapshotChanges(this.pending()?.before??[],this.pending()?.after??[]));
   readonly locked=computed(()=>this.busy()||this.rowsLoading()||(!this.readOnly()&&(!this.available()||!!this.pending()?.pending))||this.editorOpen());
-  operation:Operation='create';rule:FirewallRule=emptyRule();private timer?:ReturnType<typeof setInterval>;private destroyed=false;private lastRefresh=0;private initialized=false;
+  operation:Operation='create';rule:FirewallRule=emptyRule();private timer?:ReturnType<typeof setInterval>;private destroyed=false;private lastRefresh=0;private initialized=false;private ruleRevision=0;
   private focusNext:'editor'|'pending'|'table'|null=null;private actionTrigger?:HTMLElement;
   @ViewChild('editorHeading') private editorHeading?:ElementRef<HTMLElement>;
   @ViewChild('pendingHeading') private pendingHeading?:ElementRef<HTMLElement>;
@@ -30,7 +30,7 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     if(this.editorOpen()&&this.firewallState()!=='active'&&this.operation!=='enable')this.closeEditor();
     const raw=changes['rules'],status=changes['firewallState'];
     if(this.initialized&&(status&&!status.firstChange||raw&&!raw.firstChange&&JSON.stringify(raw.currentValue)!==JSON.stringify(raw.previousValue))&&!this.pending()?.pending){
-      this.closeEditor(false);this.rows.set(null);if(!this.busy()&&!this.rowsLoading())void this.refreshRules();
+      this.ruleRevision++;this.closeEditor(false);this.rows.set(null);if(!this.busy()&&!this.rowsLoading())void this.refreshRules();
     }
   }
   ngOnInit():void{
@@ -58,18 +58,18 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     const data=this.rows(),r=event.row;if(!this.canEdit()||!data||this.rowsError()||this.firewallState()!=='active'||!data.rules.includes(r)||!rowActionAllowed(r,event.operation,data.toggleSupported))return;
     this.openEditor(event.operation,event.trigger);this.selected.set(r);this.selectedSnapshot.set(data.snapshot);this.rule={...r.rule!};
   }
-  private openEditor(operation:Operation,trigger?:HTMLElement):void{this.operation=operation;this.rule=emptyRule();this.selected.set(null);this.selectedSnapshot.set(null);this.invalidate();this.error.set('');this.editorOpen.set(true);this.actionTrigger=trigger;this.focusNext='editor';}
+  private openEditor(operation:Operation,trigger?:HTMLElement):void{this.resolution.set('');this.operation=operation;this.rule=emptyRule();this.selected.set(null);this.selectedSnapshot.set(null);this.invalidate();this.error.set('');this.editorOpen.set(true);this.actionTrigger=trigger;this.focusNext='editor';}
   closeEditor(restore=true):void{this.editorOpen.set(false);this.selected.set(null);this.selectedSnapshot.set(null);this.invalidate();if(restore)this.focusNext='table';}
   operationLabel(operation=this.operation):string{return ({create:'Add rule',update:'Edit rule',delete:'Delete rule',enable:'Enable UFW',disable:'Disable UFW','rule-enable':'Enable rule','rule-disable':'Disable rule'})[operation]??operation;}
   async refreshRules():Promise<void>{
     if(this.rowsLoading()||this.busy()||this.destroyed||this.pending()?.pending)return;
     if(!this.firewallAvailable()){this.rows.set(null);this.rowsError.set(this.firewallError()??'UFW inspection unavailable.');return;}
     if(this.editorOpen())this.closeEditor(false);
-    this.rowsLoading.set(true);this.rows.set(null);this.rowsError.set('');
-    try{const result=await firstValueFrom(this.http.get<unknown>('/api/host/firewall/rules'));if(this.destroyed)return;
+    const revision=this.ruleRevision;this.rowsLoading.set(true);this.rows.set(null);this.rowsError.set('');
+    try{const result=await firstValueFrom(this.http.get<unknown>('/api/host/firewall/rules'));if(this.destroyed||revision!==this.ruleRevision)return;
       if(!validRuleSnapshot(result))throw new Error('Unverified structured firewall response');this.rows.set(result);
     }catch(e){if(!this.destroyed)this.rowsError.set(e instanceof HttpErrorResponse&&typeof e.error?.error==='string'?e.error.error:'Authoritative structured rule information is unavailable. No row changes are allowed; refresh to retry.');}
-    finally{this.rowsLoading.set(false);}
+    finally{this.rowsLoading.set(false);if(!this.destroyed&&revision!==this.ruleRevision)void this.refreshRules();}
   }
   async refreshPending():Promise<void>{
     if(this.readOnly()||this.busy()||this.rowsLoading()||this.destroyed)return;
@@ -78,7 +78,7 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
       const previous=this.pending();this.pending.set(p);this.available.set(true);this.error.set('');
       if(previous?.changeId!==p.changeId)this.verified.set(false);
       if(p.pending){this.rows.set(null);this.closeEditor(false);if(!previous?.pending)this.focusNext='pending';}
-      if(previous?.pending&&!p.pending)this.changed.emit();
+      if(previous?.pending&&!p.pending){this.resolution.set('The host reports no pending firewall change. Review the refreshed rules and audit history to establish the outcome.');this.changed.emit();}
     }catch(e){if(!this.destroyed){this.available.set(false);this.showError(e);}}
     finally{this.busy.set(false);}
     if(!this.destroyed&&!this.pending()?.pending&&!this.editorOpen())await this.refreshRules();
