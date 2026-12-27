@@ -205,7 +205,7 @@ while True:
                 plan=admin.preview(replacement,'update',selected['position']);admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
                 current=replacement
                 assert probe(f,18080)==(proto in ('tcp','any')) and udp(f)==(proto in ('udp','any'))
-                for p0 in ('tcp','udp'):kernel(r,p0,p0 in (proto,'any'))
+                for p0 in ('tcp','udp'):kernel(r,p0,proto=='any' or p0==proto)
                 inv,selected=row(current);_,tail_row=row(tail);assert selected['position']<tail_row['position']
             _,tail_row=row(tail);p=admin.preview(None,'delete',tail_row['position']);admin.change('apply',p['changeId']);admin.change('confirm',p['changeId'])
             inv,selected=row(r);p=admin.preview(None,'delete',selected['position']);admin.change('apply',p['changeId']);admin.change('confirm',p['changeId'])
