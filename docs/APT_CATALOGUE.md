@@ -1,0 +1,35 @@
+# Dynamic APT package catalogue — development candidate
+
+**Status:** source candidate for [#19](https://github.com/mehrdadbahrainy/wallforge/issues/19), proposed local 0.3.1 integration, not in the published 0.3.0 archive. No version bump or public publication is implied by this branch. Existing released install guides and tags remain immutable.
+
+## Use
+
+In Services, the installed systemd table shows actual runtime/load/boot states. The separate **APT package catalogue** lists described package records from the configured **local** APT cache, even when systemd inventory cannot be read in a disposable Docker lab. Click Browse packages (or enter a package-name substring and Search); pages are limited to 20 in the UI (API maximum 25). Previous/Next use a generation-bound lexical cursor. Refresh local results starts a new query; it does not refresh repositories.
+
+- Installed version is local `apt-cache policy` metadata; a candidate is APT's selected version, not a guarantee of download, dependency resolution, freshness or safe installation.
+- "No candidate", "Not installed" and "Unknown" are distinct observations. Local package indexes must be present; absent, unreadable, malformed or over-budget data reports unavailable, not an empty success.
+- Package name and short description come from local package metadata. Search is literal package-name substring (case-insensitive ASCII letters, digits, dot, plus and hyphen; max 64). Never enter a shell command or regex.
+- For an installed package, only directly listed `.service` files in dpkg's own systemd unit-file paths are ownership evidence (up to 12 shown), not proof of running service state. A package without a listed unit may still influence services indirectly. **Uninstalled candidate service relationships are unknown unless verified local Contents evidence is available; this candidate does not inspect or fetch Contents, and never infers names.**
+- WallForge installation support is a separate column. Existing native selected operations support only `ufw`, `openssh-server`, and `nginx` with existing protections, and must be initiated through the selected-package operations panel. The catalogue itself never installs anything. Docker and restricted modes do not acquire new mutation privileges.
+
+## Cache and resource safety
+
+The API runs as the existing unprivileged user, using fixed `apt-config shell`, `apt-cache --names-only search`, `apt-cache policy` and `dpkg-query -L` command argument vectors. Only validated package names emitted by metadata are passed to policy/dpkg. APT cache writes disabled for these reads; no `apt update`, source modification, package download/install/removal/upgrade, network search, root fallback, host mounts or privileged socket. Existing native systemd installer and root action allowlist remain unchanged. The catalogue is usable in the explicitly enabled read-only Docker container independently of systemd.
+
+The request validates query/cursor/page size, snapshots local index metadata and dpkg status timestamp, rejects changed generation while paging, scans search output to retain only a bounded page+1 (not an in-memory repository), and caps each output: search 32 Mi characters, smaller queries 256 Ki characters, line size 8192 chars. Configured list directory observation caps entries at 2048. One concurrent catalogue read; authorized requests only, maximum 12 reads per ten seconds. Deadline 15 seconds; `prlimit` caps each child virtual address space to 512 MiB, CPU time to 8 seconds, descriptors to 128. On resource/error limits it reports unavailable and never claims complete results. Index file mtimes are observed, not the last successful refresh time or guarantee of freshest repository versions.
+
+## Troubleshooting
+
+- 401/403: log in with an authorized admin account; viewer has no catalogue access.
+- 400: valid literal package query and page size/cursor required.
+- 409: local cache changed, or another search is running. Start a fresh search.
+- 429: wait ten seconds; do not lower limits.
+- 503: local APT metadata absent or inaccessible, missing fixed tools (`apt-config`, `apt-cache`, `dpkg-query`, `prlimit`), timeout/output limit or corrupted metadata. Narrow query, or have an authorized administrator inspect/refresh local APT outside WallForge on a recoverable environment. Do not mount a host bus or bypass installer guards to repair the list.
+
+Read-only lab qualification, independent audit [#7](https://github.com/mehrdadbahrainy/wallforge/issues/7), representative pre-production acceptance [#11](https://github.com/mehrdadbahrainy/wallforge/issues/11), and native memory stability [#17](https://github.com/mehrdadbahrainy/wallforge/issues/17) remain distinct. Passing catalogue tests never authorizes production installation or guarantees memory-leak absence.
+
+## فارسی
+
+**نامزد توسعه، هنوز منتشر نشده:** کاتالوگ بسته‌های APT در بخش سرویس‌ها از جدول واحدهای نصب‌شده systemd جداست. بسته‌ها از cache محلی مخازن تنظیم‌شده سرور، با نام/توضیح کوتاه، نسخه نصب‌شده، کاندید و شواهد محلی ارتباط با سرویس نمایش داده می‌شوند. جست‌وجو فقط نام بسته است و هر صفحه حداکثر ۲۰ رکورد در رابط دارد. مشاهده کاندید به معنای موجودی تضمینی، نصب‌پذیری ایمن یا سرویس فعال نیست. رابطه فایل سرویس برای بسته نصب‌شده فقط از فهرست فایل dpkg ثبت می‌شود؛ اگر شواهد محلی تاییدشده برای بسته نصب‌نشده نداریم، «نامشخص» نمایش داده می‌شود. هیچ Contents تازه‌ای دریافت نمی‌شود.
+
+مرور و تازه‌سازی فقط cache محلی را می‌خواند، هیچ `apt update`، نصب/دانلود/حذف یا تغییر مخزن، شبکه و دسترسی root جدید ندارد. تاریخ فایل‌های index نشان‌دهنده زمان مشاهده/تغییر فایل است، نه زمان قطعی آخرین refresh. نبود یا خرابی cache و گذشت از بودجه ایمنی با پیام عدم دسترسی از فهرست واقعاً خالی جدا می‌شود. فقط admin مجاز است. قابلیت نصب مجاز قبلی در پنل بسته‌های منتخب بومی (ufw/OpenSSH/nginx) مستقل است و کاتالوگ مجوز نصب عمومی نمی‌دهد؛ Docker در این نامزد فقط خواندنی باقی می‌ماند. نسخه عمومی 0.3.0 تغییر نکرده؛ نامزد محلی 0.3.1 پیشنهادی پس از ادغام و تست، نه تایید انتشار.

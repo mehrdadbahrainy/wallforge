@@ -73,7 +73,7 @@ jobs:
           tar -xzf bundle/wallforge-v0.3.0-linux-x64.tar.gz -C unpacked
           test "$(cat unpacked/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           dotnet publish tests/WallForge.LinuxIntegration/WallForge.LinuxIntegration.csproj -c Release -r linux-x64 --self-contained true -o harness
-          docker run -d --name wf-ci --cap-add NET_ADMIN -v "$PWD/unpacked:/bundle:ro" -v "$PWD/harness:/tmp/wallforge-validation-integration:ro" -v "$PWD/tests/e2e:/tests:ro" ubuntu:24.04 sleep infinity
+          docker run -d --name wf-ci --cap-add NET_ADMIN -p 127.0.0.1:16444:5443 -v "$PWD/unpacked:/bundle:ro" -v "$PWD/harness:/tmp/wallforge-validation-integration:ro" -v "$PWD/tests/e2e:/tests:ro" ubuntu:24.04 sleep infinity
           trap 'docker rm -f wf-ci' EXIT
           docker exec wf-ci apt-get update -qq
           docker exec wf-ci apt-get install -y --no-install-recommends openssl
@@ -91,7 +91,17 @@ jobs:
           # Fresh API process avoids exhausting the login-rate test fixture's budget.
           docker restart wf-ci
           docker exec -d wf-ci bash /opt/wallforge/start.sh
-          docker exec -e WALLFORGE_DISPOSABLE_LAB=1 wf-ci python3 /tests/docker-lab-services.py unavailable
+          docker exec -e WALLFORGE_DISPOSABLE_LAB=1 wf-ci python3 /tests/docker-lab-services.py unavailable | tee apt-catalogue-docker-results.txt
+          docker exec wf-ci useradd -M -s /bin/bash -G wallforge-admin wf-apt-browser-admin
+          apt_browser_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$apt_browser_password"
+          printf 'wf-apt-browser-admin:%s\n' "$apt_browser_password" | docker exec -i wf-ci chpasswd
+          docker cp wf-ci:/opt/wallforge/tls/localhost.crt /tmp/wf-apt-lab-ca.crt
+          curl --cacert /tmp/wf-apt-lab-ca.crt --fail --silent https://127.0.0.1:16444/api/health
+          apt_pin="$(openssl x509 -in /tmp/wf-apt-lab-ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)"
+          (cd frontend && npm ci --no-audit --no-fund && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
+          (cd frontend && WF_APT_LAB_URL=https://127.0.0.1:16444 WF_APT_LAB_SPKI="$apt_pin" WF_APT_LAB_PASSWORD="$apt_browser_password" node apt-catalogue-installed-browser.mjs) | tee apt-catalogue-docker-browser-results.txt
+          unset apt_browser_password
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           cp bundle/SHA256SUMS.txt validated-SHA256SUMS.txt
       - name: Validate actual systemd service inventory in private Docker lab (no host mounts)
@@ -164,6 +174,7 @@ jobs:
           docker exec wf-systemd-lab-ci mkdir -p /bundle
           docker cp unpacked/. wf-systemd-lab-ci:/bundle/
           docker cp tests/e2e/docker-lab-services.py wf-systemd-lab-ci:/tmp/docker-lab-services.py
+          docker cp tests/e2e/apt_catalogue_checks.py wf-systemd-lab-ci:/tmp/apt_catalogue_checks.py
           docker exec wf-systemd-lab-ci bash -c 'useradd -m -s /bin/bash wfadmin; printf "wfadmin:%s\n" "$(openssl rand -hex 24)" | chpasswd'
           # API and PAM helper remain unprivileged except the pre-existing fixed auth/read-only UFW broker.
           docker exec wf-systemd-lab-ci bash /bundle/install.sh
@@ -180,10 +191,13 @@ jobs:
           (cd frontend && WF_LAB_URL=https://127.0.0.1:16443 WF_LAB_SPKI="$pin" WF_LAB_PASSWORD="$browser_password" node docker-lab-browser.mjs) | tee docker-lab-browser-evidence.txt
           (cd bundle && sha256sum -c SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: exact-candidate-validation-evidence
           path: |
             validated-SHA256SUMS.txt
+            apt-catalogue-docker-results.txt
+            apt-catalogue-docker-browser-results.txt
             docker-lab-services-evidence.txt
             docker-lab-browser-evidence.txt
           if-no-files-found: error
@@ -345,6 +359,9 @@ jobs:
           m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py performance | tee safe-apply-performance.txt
           m sudo cat /tmp/wf-perf-native.json > wf-perf-native.json
           python3 -c 'import json; d=json.load(open("wf-perf-native.json")); assert d["measuredRequests"]==1050 and len(d["memory"])==7'
+          sudo multipass transfer tests/e2e/apt-catalogue-native.py wf-native:/var/tmp/apt-catalogue-native.py
+          sudo multipass transfer tests/e2e/apt_catalogue_checks.py wf-native:/var/tmp/apt_catalogue_checks.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/apt-catalogue-native.py | tee apt-catalogue-native-results.txt
           m sudo journalctl -u wallforge-api --no-pager -n 50 > systemd-evidence.txt
           m sudo journalctl -u wallforge-agent -u wallforge-recovery --no-pager > safe-apply-journal.txt
           (cd bundle && sha256sum -c SHA256SUMS.txt)
@@ -368,6 +385,7 @@ jobs:
             wf-perf-native.json
             safe-apply-journal.txt
             native-browser-results.txt
+            apt-catalogue-native-results.txt
             browser-firewall-before.txt
             browser-firewall-after.txt
       - name: Cleanup isolated VM

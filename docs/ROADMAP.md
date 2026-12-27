@@ -54,6 +54,11 @@ Our guiding rule is **security before feature count**. Each version has an expli
 - UFW activation/deactivation requires recoverable safeguards; refuse changes if the management path cannot be protected.
 - **DoD:** native Ubuntu VM acceptance, authorization, adversarial input, audit, package/service state verification, lifecycle and resource/memory regression checks.
 
+### Proposed local v0.3.1 candidate (unreleased, separate from published 0.3.0)
+- Candidate scope: approved visual system [#16](https://github.com/mehrdadbahrainy/wallforge/issues/16), better installed-service filtering/sorting [#20](https://github.com/mehrdadbahrainy/wallforge/issues/20), and separate read-only dynamic local APT catalogue [#19](https://github.com/mehrdadbahrainy/wallforge/issues/19).
+- Honor existing native selected-package install allowlist and Docker read-only security unless a separately isolated lab capability is qualified. Independent audit #7, representative pre-production #11 and memory stability #17 remain open.
+- Version/packaging integration and qualification separate; no public 0.3.1 release is asserted. Preserve v0.4.0 user management and later milestone sequence. See [catalogue candidate help](APT_CATALOGUE.md).
+
 ### v0.4.0 — Linux account administration
 **Added**
 - Create/lock/unlock non-system accounts, manage supplementary groups, inspect shells/home directories and UID/GID.

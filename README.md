@@ -35,6 +35,10 @@ Local Linux accounts authenticate to WallForge through PAM; there is **no second
 
 Service administration is admin-only. SSH and control-plane disruption is refused; nginx supports start/stop/restart and boot enable/disable, SSH start/enable only, and UFW engine state is controlled through Safe Apply. Other service units are inventory-only. Packages are restricted to ufw, openssh-server and nginx; no arbitrary commands, package removals or arbitrary sources. For historical planning see [roadmap](docs/ROADMAP.md); future milestones are not shipped capabilities.
 
+## Unreleased local candidate capabilities (not in public v0.3.0)
+
+The proposed local 0.3.1 development candidate separates installed systemd inventory from a dynamic, bounded, admin-only **local APT package catalogue** ([#19](https://github.com/mehrdadbahrainy/wallforge/issues/19)). Search/page package names, descriptions, installed and candidate versions and verified installed package file evidence; the read-only catalogue never updates repositories or installs packages. Existing selected native installation allowlist and Docker read-only boundary remain unchanged. See [catalogue help, prerequisites and limitations](docs/APT_CATALOGUE.md). Version/packager integration and acceptance are separate; the latest published release remains 0.3.0.
+
 ## Security priorities
 
 1. WallForge web/API services must run unprivileged and should be accessible only on trusted HTTPS networks.

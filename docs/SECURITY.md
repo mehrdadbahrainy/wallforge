@@ -70,3 +70,6 @@ Native boot enable/disable uses a separate fixed root-owned oneshot helper limit
 
 ## Docker lab inventory (development candidate, #10)
 The explicit Docker lab mode uses only fixed unprivileged bounded local inventory reads. It never invokes the native mutation socket; service actions, journal access, persistent firewall audit and Safe Apply fail closed. Native installer guards remain unchanged. Docker mode is not production or host-management qualification. See [Docker lab limits](DOCKER_LAB_READONLY.md).
+
+## Unreleased local APT catalogue (#19)
+The admin-only catalogue executes only fixed unprivileged reads against configured local APT/dpkg metadata; no APT refresh, package download/install, network search, new sudo rule, root fallback or host socket. The literal query, cursor, results, index metadata, child process resource/CPU/time/output and concurrent/rate bounds are enforced. Missing, changed or invalid cache is reported without fabricating records. Candidate service relationships are not inferred. Existing native root-agent package allowlist and Docker read-only constraints remain unchanged. See [limits and help](APT_CATALOGUE.md).

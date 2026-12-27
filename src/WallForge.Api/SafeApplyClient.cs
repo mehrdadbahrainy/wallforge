@@ -60,6 +60,8 @@ public static class SafeApplyEndpoints
     public static void Register(RouteGroupBuilder session)
     {
         var services = session.MapGroup("/host/services");
+        services.MapGet("/packages", (HttpContext context, AptCatalogueInspector catalogue, DeploymentMode mode, string? q, string? after, string? cacheVersion, int? limit, CancellationToken ct) =>
+            Admin(context) ? catalogue.ReadAsync(q,after,cacheVersion,limit,mode,ct) : Task.FromResult<IResult>(Results.Forbid()));
         services.MapGet("/inventory", (HttpContext context, SafeApplyClient agent, LabServiceInspector lab, DeploymentMode mode, CancellationToken ct) =>
             !Admin(context) ? Task.FromResult<IResult>(Results.Forbid()) :
             mode.LabReadOnly ? lab.ReadAsync(ct) : agent.RequestAsync(new {op="services-inventory",actor=context.User.Identity!.Name!},ct,serviceRead:true));

@@ -2,11 +2,12 @@ import { Component, OnInit, OnDestroy, ViewEncapsulation, input, signal, compute
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
+import { AptCatalogueComponent } from './apt-catalogue.component';
 
 interface ServiceUnit {unit:string;boot:string;load:string;active:string;sub:string;actions:string[];}
 interface ServicePackage {package:string;unit:string;installed:string;candidate:string;job:string[];}
 interface ServiceLog {timestamp:string;message:string;}
-@Component({selector:'wf-service-management',standalone:true,imports:[FormsModule],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
+@Component({selector:'wf-service-management',standalone:true,imports:[FormsModule,AptCatalogueComponent],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
 <section class="panel">
   <div class="section-toolbar">
     <h2>Ubuntu services</h2>
@@ -77,7 +78,8 @@ interface ServiceLog {timestamp:string;message:string;}
     <p class="muted">Last 50 bounded log entries, selected units only; sensitive content may remain. Do not copy externally.</p>
     <div class="journal">@for(l of logs();track $index){<article class="journal-entry"><time>{{l.timestamp}}</time><pre>{{l.message}}</pre></article>} @empty {<p class="state-message">No journal entries reported for this unit.</p>}</div>
   }
-</section>`})
+</section>
+<wf-apt-catalogue [deploymentMode]="deploymentMode()" />`})
 export class ServiceManagementComponent implements OnInit,OnDestroy {
   readonly token=input.required<string>();readonly deploymentMode=input("native");readonly loaded=signal(false);readonly loading=signal(false);readonly responseReadOnly=signal(false);readonly units=signal<ServiceUnit[]>([]);readonly packages=signal<ServicePackage[]>([]);readonly logs=signal<ServiceLog[]>([]);readonly logUnit=signal('');readonly filter=signal('');readonly error=signal('');readonly message=signal('');readonly busy=signal(false);readonly acknowledged=signal(false);readonly selection=signal<{unit:string;action:string}|null>(null);
   private destroyed=false;

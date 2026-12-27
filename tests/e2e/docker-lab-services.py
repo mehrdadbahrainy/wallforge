@@ -1,5 +1,6 @@
 """Disposable Docker lab only: compare actual unprivileged systemd data to authenticated API."""
 import http.cookiejar, json, os, pathlib, secrets, ssl, subprocess, sys, time, urllib.error, urllib.request
+from apt_catalogue_checks import verify_catalogue
 
 assert pathlib.Path('/.dockerenv').exists() and os.geteuid() == 0
 assert os.environ.get('WALLFORGE_DISPOSABLE_LAB') == '1'
@@ -14,7 +15,7 @@ def call(c, route, body=None, token=None):
     if token: headers['X-WallForge-CSRF'] = token
     req = urllib.request.Request(base + route, data=json.dumps(body).encode() if body is not None else None, headers=headers)
     try:
-        with c.open(req,timeout=12) as r: return r.status, json.loads(r.read())
+        with c.open(req,timeout=20) as r: return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e: return e.code, json.loads(e.read()) if e.headers.get('Content-Type','').startswith('application/json') else {}
 for _ in range(60):
     try:
@@ -73,3 +74,7 @@ for op in ['preview','apply','confirm','rollback']:
 assert call(admin,'/api/host/firewall/changes/pending')[0]==503
 assert call(admin,'/api/host/firewall/changes/history')[0]==503
 print('PASS Docker admin/viewer/CSRF boundaries, no native mutation agent, all mutations and logs fail closed')
+
+# Catalogue is independent of systemd. The standard no-systemd Docker path can verify
+# actual repository and installed metadata even if the strict Linux systemd fixture cannot start.
+verify_catalogue(lambda path:call(admin,path),lambda path:call(viewer,path),lambda path:call(client(),path),False)

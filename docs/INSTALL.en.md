@@ -1,4 +1,4 @@
-> Current guide: [v0.3.0](INSTALL_v0.3.0.en.md). Older instructions below are historical.
+> Latest published guide: [v0.3.0](INSTALL_v0.3.0.en.md). Older instructions below are historical. For the **unreleased local candidate** APT catalogue prerequisites/usage, see [candidate help](APT_CATALOGUE.md); no public 0.3.1 install artifact exists.
 
 # WallForge v0.1.0 — native Ubuntu installation
 
