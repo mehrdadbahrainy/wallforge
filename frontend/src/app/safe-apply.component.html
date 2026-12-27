@@ -1,13 +1,21 @@
 @if(!firewallAvailable()&&pending()?.pending){<p role="alert" class="alert">{{firewallError()??'UFW inspection unavailable.'}}</p>}
 @if(!readOnly()){
 <section class="panel safe-apply">
-  <div class="section-toolbar"><h2 #safeHeading tabindex="-1">Firewall Safe Apply</h2><button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()||rowsLoading()">Check pending change</button></div>
+  <div class="section-toolbar"><h2 #safeHeading tabindex="-1">Firewall Safe Apply</h2>@if(!modalVisible()){<button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()||rowsLoading()">Check pending change</button>}</div>
   <p class="muted">Administrative changes require preview, explicit application, and confirmation after verifying reachability. Keep out-of-band access available. Unconfirmed changes automatically roll back.</p>
-  @if(error()){<p class="alert" role="alert">{{error()}}</p>}
+  @if(error()&&!modalVisible()){<p class="alert" role="alert">{{error()}}</p>}
   @if(resolution()){<p class="state-message" role="status">{{resolution()}}</p>}
   @if(pending()?.pending){
-    <div class="notice warning safe-pending-card" aria-labelledby="pending-firewall-title">
-      <h3 id="pending-firewall-title" #pendingHeading tabindex="-1">Confirmation pending · {{remaining()}} seconds remaining</h3>
+    <div class="notice warning"><p role="status">Firewall change pending · {{remaining()}} seconds remaining. Closing this review does not confirm the change; the independent rollback deadline continues.</p><button #pendingReopen type="button" class="button primary" (click)="openPending()">Review pending change</button></div>
+  }@else if(available()){
+    @if(!editorOpen()){<div class="action-row"><p class="muted text-small">Choose Add rule or a permitted row action below. UFW engine control is separate from individual rules.</p>@if(firewallState()==='active'||firewallState()==='inactive'){<button type="button" class="button outline" [disabled]="busy()||rowsLoading()||!!globalBlocked()" (click)="openGlobal($event)">{{firewallState()==='active'?'Disable UFW':'Enable UFW'}}</button>@if(globalBlocked()){<p role="status" class="muted text-small">{{globalBlocked()}}</p>}}</div>}
+  }@else if(!error()){<p role="status" class="state-message">Checking Safe Apply availability and pending state…</p>}
+</section>
+<dialog #actionDialog class="firewall-dialog" aria-labelledby="firewall-dialog-title" (cancel)="cancelDialog($event)">
+@if(error()&&modalVisible()){<p class="alert" role="alert">{{error()}}</p>}
+@if(pending()?.pending){
+    <div class="notice warning safe-pending-card" aria-labelledby="firewall-dialog-title">
+      <div class="section-toolbar"><h3 id="firewall-dialog-title" #pendingHeading tabindex="-1">Confirmation pending · {{remaining()}} seconds remaining</h3><button type="button" class="button outline" (click)="hidePending()" [disabled]="busy()">Close review</button></div>
       <p>Changeset <span class="mono">{{pending()?.changeId}}</span> by {{pending()?.actor}}. Verify connection before confirming.</p>
       @if(pending();as p){@if(isLifecycle(p.operation)){<p role="status"><strong>{{operationLabel(p.operation)}} · order #{{p.logicalPosition}}</strong> · {{p.desiredTransition?.before}} → {{p.desiredTransition?.after}} @if(p.selectedRule;as r){· {{r.action}} {{r.protocol}} IPv{{r.family}} {{r.source}} → {{r.destination}} port {{r.portStart}}-{{r.portEnd}}}</p>@if(p.operation==='delete'){<p>This rule was removed provisionally. Confirm deletion only after verifying connectivity, or roll back now.</p>}@if(p.operation==='rule-discard'){<p>Discard removes only the saved disabled rule; active UFW rules are unchanged.</p>}@if(!validLifecycle(p)){<p role="alert">Pending lifecycle details could not be verified. Confirmation is disabled; check status or roll back.</p>}}}
       <p class="text-small">Protected ports at apply: {{pending()?.protectedPorts?.join(', ')||'Unavailable in this pending journal; review exact snapshots.'}}</p>
@@ -17,18 +25,17 @@
       @if(pending()?.actor===actor()){<label class="checkline"><input type="checkbox" [ngModel]="verified()" (ngModelChange)="verified.set($event)" [disabled]="!available()||remaining()===0"> I verified external connectivity and want to keep this firewall change. @if(pending()?.operation==='delete'){I confirm that this rule should remain deleted.}</label>}
       <div class="action-row">
         @if(pending()?.actor===actor()){<button type="button" class="button primary" (click)="confirm()" [disabled]="busy()||!verified()||remaining()===0||!available()||!validLifecycle(pending()!)">{{pending()?.operation==='delete'?'Confirm deletion':'Confirm change'}}</button>}
-        <button type="button" class="button outline" (click)="rollback()" [disabled]="busy()">Roll back now</button>
+        <button type="button" class="button outline" (click)="rollback()" [disabled]="busy()">Roll back now</button><button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()">Check pending change</button>
       </div>
       <details class="pending-snapshot"><summary>Review changes and exact before/after snapshots</summary><p class="text-small muted">Textual changes exclude displayed numbering only; rule order can matter. Full exact snapshots follow.</p><div class="pending-diff"><div><h4>Removed text</h4>@for(line of pendingChanges().removed;track $index){<div class="rule">{{line}}</div>}@empty{<p class="muted">None</p>}</div><div><h4>Added text</h4>@for(line of pendingChanges().added;track $index){<div class="rule">{{line}}</div>}@empty{<p class="muted">None</p>}</div></div><div class="pending-diff"><div><h4>Before (exact)</h4>@for(line of pending()?.before??[];track $index){<div class="rule">{{line}}</div>}</div><div><h4>After (exact)</h4>@for(line of pending()?.after??[];track $index){<div class="rule">{{line}}</div>}</div></div></details>
     </div>
-  }@else if(available()){
-    @if(editorOpen()){
+}@else if(editorOpen()){
       <div class="firewall-editor">
-      <div class="section-toolbar"><h3 #editorHeading tabindex="-1">{{operationLabel()}} @if(selected();as row){· #{{ruleNumber(row)}} · {{row.family==='ipv4'?'IPv4':'IPv6'}}}</h3><button class="button outline" type="button" (click)="closeEditor()" [disabled]="busy()">Cancel editing</button></div>
+      <div class="section-toolbar"><h3 id="firewall-dialog-title" #editorHeading tabindex="-1">{{operationLabel()}} @if(selected();as row){· #{{ruleNumber(row)}} · {{row.family==='ipv4'?'IPv4':'IPv6'}}}</h3><button class="button outline" type="button" (click)="closeEditor()" [disabled]="busy()">Cancel editing</button></div>
       @if(selected();as row){<p class="muted">Target: {{row.action}} {{row.protocol}} from {{row.source}} to {{row.destination}} port {{row.destinationPort}}. Snapshot and exact row identity will be verified by the host.</p>}
       <form (ngSubmit)="requestPreview()">
         @if(operation==='create'||operation==='update'){
-        <div class="safe-apply-fields">
+        <fieldset class="safe-apply-fields" [disabled]="busy()">
           <label>IP version<select aria-label="IP version" name="family" [(ngModel)]="rule.family" (ngModelChange)="changeFamily()"><option [ngValue]="4">IPv4</option><option [ngValue]="6">IPv6</option></select></label>
           <label>Action<select aria-label="Action" name="action" [(ngModel)]="rule.action" (ngModelChange)="invalidate()"><option value="allow">Allow</option><option value="deny">Deny</option><option value="reject">Reject</option></select></label>
           <label>Protocol<select aria-label="Protocol" name="protocol" [(ngModel)]="rule.protocol" (ngModelChange)="invalidate()"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
@@ -36,11 +43,11 @@
           <label>Destination IP/CIDR<input name="destination" [(ngModel)]="rule.destination" (ngModelChange)="invalidate()" required maxlength="64"></label>
           <label>First port<input name="portStart" type="number" min="1" max="65535" [(ngModel)]="rule.portStart" (ngModelChange)="invalidate()" required></label>
           <label>Last port<input name="portEnd" type="number" min="1" max="65535" [(ngModel)]="rule.portEnd" (ngModelChange)="invalidate()" required></label>
-        </div>}
+        </fieldset>}
         <div class="action-row"><button type="submit" class="button outline" [disabled]="busy()">Preview change</button></div>
       </form>
       @if(preview();as plan){<div class="notice warning">
-        <h3>Review {{operationLabel()}}</h3>
+        <h3 #previewHeading tabindex="-1">Review {{operationLabel()}}</h3>
         @if(isLifecycle(plan.operation)){<p><strong>Order #{{plan.logicalPosition}} · {{plan.desiredTransition?.before}} → {{plan.desiredTransition?.after}}</strong> @if(plan.selectedRule;as r){· {{r.action}} {{r.protocol}} IPv{{r.family}} {{r.source}} → {{r.destination}} port {{r.portStart}}-{{r.portEnd}}}</p>@if(plan.operation==='delete'){<p>Deleting this exact rule removes its active enforcement. Other rule ordering or default policy may change effective access. Until you confirm, rollback can restore it.</p>}@if(plan.operation==='rule-discard'){<p>Discard removes only the saved disabled rule; active UFW rules are unchanged.</p>}}
         @if(plan.before){<p>Before (host): {{plan.before}}</p>}
         @if(plan.after;as r){<p>After: {{r.action}} {{r.protocol}} IPv{{r.family}} from {{r.source}} to {{r.destination}} port {{r.portStart}}-{{r.portEnd}}</p>}
@@ -51,12 +58,11 @@
         <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()||previewRemaining()===0">{{operation==='delete'?'Delete with rollback':'Apply with rollback'}}</button></div>
       </div>}
       </div>
-    }@else{<div class="action-row"><p class="muted text-small">Choose Add rule or a permitted row action below. UFW engine control is separate from individual rules.</p>@if(firewallState()==='active'||firewallState()==='inactive'){<button type="button" class="button outline" [disabled]="busy()||rowsLoading()||!!globalBlocked()" (click)="openGlobal($event)">{{firewallState()==='active'?'Disable UFW':'Enable UFW'}}</button>@if(globalBlocked()){<p role="status" class="muted text-small">{{globalBlocked()}}</p>}}</div>}
-  }@else if(!error()){<p role="status" class="state-message">Checking Safe Apply availability and pending state…</p>}
-</section>
+}
+</dialog>
 }@else{<p class="notice">Firewall Safe Apply is unavailable in this read-only environment.</p>}
 @if(!pending()?.pending){
-  @defer (on immediate){<wf-firewall-rules-table [data]="rows()" [raw]="rules()" [status]="firewallState()" [loading]="rowsLoading()" [error]="rowsError()" [readOnly]="readOnly()" [locked]="locked()" [editorActive]="editorOpen()" [editorBusy]="busy()" (returnEditor)="returnEditor()" (cancelEditor)="cancelOpenEditor()" (refresh)="refreshRules()" (add)="openAdd($event)" (action)="openRow($event)"/>}
+  @defer (on immediate){<wf-firewall-rules-table [data]="rows()" [raw]="rules()" [status]="firewallState()" [loading]="rowsLoading()" [error]="rowsError()" [readOnly]="readOnly()" [locked]="locked()" [editorActive]="editorOpen()" (refresh)="refreshRules()" (add)="openAdd($event)" (action)="openRow($event)"/>}
   @placeholder {<p class="state-message" role="status">Loading structured rule interface…</p>}
   @error {<p class="alert" role="alert">Structured rule interface could not be loaded. Refresh the page to retry.</p>}
 }

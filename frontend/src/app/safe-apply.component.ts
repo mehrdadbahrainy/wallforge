@@ -16,16 +16,19 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
   readonly rules = input.required<string[]>();readonly firewallState=input('active');readonly firewallAvailable=input(true);readonly firewallError=input<string|null>(null);
   readonly token=input.required<string>();readonly actor=input.required<string>();readonly readOnly=input(false);readonly changed=output<void>();
   readonly preview=signal<Preview|null>(null);readonly pending=signal<Pending|null>(null);readonly busy=signal(false);readonly error=signal('');readonly now=signal(Date.now());
-  readonly resolution=signal('');readonly acknowledged=signal(false);readonly verified=signal(false);readonly available=signal(false);readonly rows=signal<RuleSnapshot|null>(null);readonly rowsLoading=signal(false);readonly rowsError=signal('');
+  readonly modalVisible=signal(false);readonly resolution=signal('');readonly acknowledged=signal(false);readonly verified=signal(false);readonly available=signal(false);readonly rows=signal<RuleSnapshot|null>(null);readonly rowsLoading=signal(false);readonly rowsError=signal('');
   readonly editorOpen=signal(false);readonly selected=signal<RuleRow|null>(null);readonly selectedSnapshot=signal<string|null>(null);readonly previewDeadline=signal(0);
   readonly ruleNumber=ruleNumber;readonly isLifecycle=isLifecycle;readonly validLifecycle=validLifecycle;
   readonly globalBlocked=computed(()=>this.firewallState()==='active'&&(!this.rows()||!!this.rowsError())?'Verified rule inventory required before changing UFW.':this.rows()?.rules.some(r=>!r.enabled)?'Restore or discard disabled rules before changing firewall-wide state.':'');
   readonly pendingChanges=computed(()=>snapshotChanges(this.pending()?.before??[],this.pending()?.after??[]));
   readonly locked=computed(()=>this.busy()||this.rowsLoading()||(!this.readOnly()&&(!this.available()||!!this.pending()?.pending))||this.editorOpen());
   operation:Operation='create';rule:FirewallRule=emptyRule();private timer?:ReturnType<typeof setInterval>;private destroyed=false;private lastRefresh=0;private initialized=false;private ruleRevision=0;
-  private focusNext:'editor'|'pending'|'table'|null=null;private actionTrigger?:HTMLElement;
+  private focusNext:'editor'|'preview'|'pending'|'table'|'reopen'|null=null;private actionTrigger?:HTMLElement;
   @ViewChild('editorHeading') private editorHeading?:ElementRef<HTMLElement>;
+  @ViewChild('previewHeading') private previewHeading?:ElementRef<HTMLElement>;
   @ViewChild('pendingHeading') private pendingHeading?:ElementRef<HTMLElement>;
+  @ViewChild('actionDialog') private actionDialog?:ElementRef<HTMLDialogElement>;
+  @ViewChild('pendingReopen') private pendingReopen?:ElementRef<HTMLElement>;
   @ViewChild('safeHeading') private safeHeading?:ElementRef<HTMLElement>;
   constructor(private readonly http:HttpClient){}
   ngOnChanges(changes:SimpleChanges):void{
@@ -43,9 +46,12 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
   }
   ngOnDestroy():void{this.destroyed=true;if(this.timer)clearInterval(this.timer);}
   ngAfterViewChecked():void{
+    const dialog=this.actionDialog?.nativeElement;if(dialog){if(this.modalVisible()&&!dialog.open)dialog.showModal();else if(!this.modalVisible()&&dialog.open)dialog.close();}
     if(!this.focusNext)return;let target:HTMLElement|undefined;
     if(this.focusNext==='editor')target=this.editorHeading?.nativeElement;
+    else if(this.focusNext==='preview')target=this.previewHeading?.nativeElement;
     else if(this.focusNext==='pending')target=this.pendingHeading?.nativeElement;
+    else if(this.focusNext==='reopen')target=this.pendingReopen?.nativeElement;
     else target=this.actionTrigger?.isConnected&&!this.actionTrigger.hasAttribute('disabled')?this.actionTrigger:this.safeHeading?.nativeElement;
     if(!target)return;this.focusNext=null;target.focus({preventScroll:true});target.scrollIntoView({block:'start',behavior:'instant'});
   }
@@ -60,10 +66,11 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     const data=this.rows(),r=event.row;if(!this.canEdit()||!data||this.rowsError()||this.firewallState()!=='active'||!data.rules.includes(r)||!rowActionAllowed(r,event.operation,data.toggleSupported))return;
     this.openEditor(event.operation,event.trigger);this.selected.set(r);this.selectedSnapshot.set(data.snapshot);this.rule={...r.rule!};
   }
-  private openEditor(operation:Operation,trigger?:HTMLElement):void{this.resolution.set('');this.operation=operation;this.rule=emptyRule();this.selected.set(null);this.selectedSnapshot.set(null);this.invalidate();this.error.set('');this.editorOpen.set(true);this.actionTrigger=trigger;this.focusNext='editor';}
-  returnEditor():void{if(this.editorOpen())this.focusNext='editor';}
-  cancelOpenEditor():void{if(!this.busy()&&this.editorOpen())this.closeEditor();}
-  closeEditor(restore=true):void{this.editorOpen.set(false);this.selected.set(null);this.selectedSnapshot.set(null);this.invalidate();if(restore)this.focusNext='table';}
+  private openEditor(operation:Operation,trigger?:HTMLElement):void{this.resolution.set('');this.operation=operation;this.rule=emptyRule();this.selected.set(null);this.selectedSnapshot.set(null);this.invalidate();this.error.set('');this.editorOpen.set(true);this.modalVisible.set(true);this.actionTrigger=trigger;this.focusNext='editor';}
+  openPending():void{if(this.pending()?.pending){this.modalVisible.set(true);this.focusNext='pending';}}
+  hidePending():void{if(!this.busy()&&this.pending()?.pending){this.verified.set(false);this.modalVisible.set(false);this.focusNext='reopen';}}
+  cancelDialog(e:Event):void{e.preventDefault();if(!this.busy()){if(this.pending()?.pending)this.hidePending();else this.closeEditor();}}
+  closeEditor(restore=true):void{const editing=this.editorOpen();this.editorOpen.set(false);if(editing&&!this.pending()?.pending)this.modalVisible.set(false);this.selected.set(null);this.selectedSnapshot.set(null);this.invalidate();if(restore)this.focusNext='table';}
   operationLabel(operation:string=this.operation):string{return ({create:'Add rule',update:'Edit rule',delete:'Delete rule',enable:'Enable UFW',disable:'Disable UFW','rule-enable':'Enable rule','rule-disable':'Disable rule','rule-discard':'Discard disabled rule'})[operation]??operation;}
   async refreshRules():Promise<void>{
     if(this.rowsLoading()||this.busy()||this.destroyed||this.pending()?.pending)return;
@@ -81,8 +88,8 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     try{const p=await firstValueFrom(this.http.get<Pending>('/api/host/firewall/changes/pending'));if(this.destroyed)return;
       const previous=this.pending();this.pending.set(p);this.available.set(true);this.error.set('');
       if(previous?.changeId!==p.changeId)this.verified.set(false);
-      if(p.pending){this.rows.set(null);this.closeEditor(false);if(!previous?.pending)this.focusNext='pending';}
-      if(previous?.pending&&!p.pending){this.resolution.set('The host reports no pending firewall change. Review the refreshed rules and audit history to establish the outcome.');this.changed.emit();}
+      if(p.pending){this.rows.set(null);this.closeEditor(false);if(!previous?.pending)this.openPending();}
+      if(previous?.pending&&!p.pending){this.modalVisible.set(false);this.focusNext='table';this.resolution.set('The host reports no pending firewall change. Review the refreshed rules and audit history to establish the outcome.');this.changed.emit();}
     }catch(e){if(!this.destroyed){this.available.set(false);this.showError(e);}}
     finally{this.busy.set(false);}
     if(!this.destroyed&&!this.pending()?.pending&&!this.editorOpen())await this.refreshRules();
@@ -94,7 +101,7 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     if(this.operation==='create'&&(!data||this.rowsError())||['enable','disable'].includes(this.operation)&&this.globalBlocked())return;
     this.invalidate();this.error.set('');this.busy.set(true);
     const body={operation:this.operation,index:isRow?row!.position:null,rule:['create','update'].includes(this.operation)?this.rule:null,...(isRow?{snapshot:this.selectedSnapshot(),identity:row!.identity}:{})};
-    try{const result=await this.post<Preview>('preview',body);if(!this.destroyed){if(result.operation!==this.operation||isLifecycle(this.operation)&&(!validLifecycle({...result,resultRule:result.after})||!sameRule(result.selectedRule,row?.rule)||result.logicalPosition!==ruleNumber(row!))){this.error.set('Host lifecycle preview could not be verified. No changes were applied.');return;}this.preview.set(result);this.previewDeadline.set(Date.now()+result.expiresIn*1000);this.now.set(Date.now());}}
+    try{const result=await this.post<Preview>('preview',body);if(!this.destroyed){if(result.operation!==this.operation||isLifecycle(this.operation)&&(!validLifecycle({...result,resultRule:result.after})||!sameRule(result.selectedRule,row?.rule)||result.logicalPosition!==ruleNumber(row!))){this.error.set('Host lifecycle preview could not be verified. No changes were applied.');return;}this.preview.set(result);this.focusNext='preview';this.previewDeadline.set(Date.now()+result.expiresIn*1000);this.now.set(Date.now());}}
     catch(e){this.showError(e);if(isRow&&e instanceof HttpErrorResponse&&e.status===409){this.closeEditor(false);this.rows.set(null);}}
     finally{this.busy.set(false);}
     if(!this.destroyed&&!this.rows()&&isRow)await this.refreshRules();
@@ -103,9 +110,9 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
   async confirm():Promise<void>{const p=this.pending();if(this.readOnly()||!this.available()||p?.actor!==this.actor()||!p.changeId||!validLifecycle(p)||!this.verified()||this.remaining()===0||this.busy())return;await this.perform('confirm',p.changeId);}
   async rollback():Promise<void>{const id=this.pending()?.changeId;if(this.readOnly()||!id||this.busy())return;await this.perform('rollback',id);}
   private async perform(operation:string,changeId:string):Promise<void>{
-    this.busy.set(true);this.error.set('');this.closeEditor(false);let failed=false;
-    try{const p=await this.post<Pending>(operation,{changeId});if(!this.destroyed){this.pending.set(p);this.verified.set(false);this.rows.set(null);this.focusNext=p.pending?'pending':'table';this.changed.emit();}}
-    catch(e){failed=true;this.showError(e);}finally{this.busy.set(false);}
+    this.busy.set(true);this.error.set('');let failed=false;
+    try{const p=await this.post<Pending>(operation,{changeId});if(!this.destroyed){this.pending.set(p);this.closeEditor(false);this.modalVisible.set(p.pending);this.verified.set(false);this.rows.set(null);this.focusNext=p.pending?'pending':'table';this.changed.emit();}}
+    catch(e){failed=true;this.closeEditor(false);this.showError(e);}finally{this.busy.set(false);}
     if(failed&&!this.destroyed){const warning=this.error();await this.refreshPending();if(!this.destroyed)this.error.set(warning);}
     else if(!this.destroyed&&!this.pending()?.pending)await this.refreshRules();
   }

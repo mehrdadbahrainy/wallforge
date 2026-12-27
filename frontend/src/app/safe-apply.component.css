@@ -6,3 +6,8 @@
 .pending-diff{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
 .pending-diff .rule{overflow-wrap:anywhere;white-space:pre-wrap}
 @media(max-width:700px){.pending-diff{grid-template-columns:minmax(0,1fr)}.firewall-editor{padding:10px}}
+.firewall-dialog{width:min(780px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;border:1px solid var(--border);border-radius:var(--r-md);background:var(--panel);color:var(--text);padding:16px;box-shadow:0 12px 50px #0008}
+.firewall-dialog::backdrop{background:#07111bc9}
+.firewall-dialog .firewall-editor{border:0;padding:0;margin:0}
+.firewall-dialog fieldset{border:0;padding:0;min-width:0;margin:0}
+.firewall-dialog .section-toolbar{align-items:flex-start}
