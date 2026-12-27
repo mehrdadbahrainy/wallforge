@@ -29,6 +29,7 @@ try{
    if(role!=='admin')return reply(403,{});
    const state=()=>pending?{pending:true,changeId:id,actor:'fixture',deadlineUtc:Date.now()/1000+90,before,after}:{pending:false};
    if(path.endsWith('/pending'))return reply(200,state());
+   if(path.endsWith('/history'))return reply(200,{events:Array.from({length:100},(_,i)=>({whenUtc:'2026-01-01T00:00:00Z',event:'confirmed',actor:'fixture',changeId:i.toString(16).padStart(48,'0')}))});
    assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-token');
    if(path.endsWith('/preview')){previews++;return reply(200,{changeId:id,operation:body().operation,before:null,after:body().rule,expiresIn:120,rollbackSeconds:90,protectedPorts:[22,5443],warning:'Verify reachability'});}
    assert.equal(body().changeId,id);
@@ -56,12 +57,13 @@ try{
    const start=performance.now();await openFirewall();
    if(i%3===0){await begin();await finish(i%2===0);}
    await nav('Local users');await page.getByRole('heading',{name:'Local users',exact:true}).waitFor();
+   if(i%3===0){await nav('Activity');await page.getByRole('heading',{name:'Persistent firewall audit'}).waitFor();await page.getByRole('row').filter({hasText:'confirmed'}).last().waitFor();assert.equal(await page.getByRole('row').filter({hasText:'confirmed'}).count(),100);}
    await nav('Overview');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
    if(wave>0)durations.push(performance.now()-start);
   }
   await page.waitForTimeout(100);samples.push(await sample(wave));
  }
- const sorted=durations.slice().sort((a,b)=>a-b);const report={description:'Production Angular in Chromium, authenticated API contract fixtures, two forced GC per sample, 30 lifecycle cycles/wave and 10 Safe Apply workflows/wave; warmup wave excluded',samples,measuredCycles:durations.length,previewCount:previews,applied,confirmed,cancelled,p95Ms:sorted[Math.ceil(sorted.length*.95)-1]};
+ const sorted=durations.slice().sort((a,b)=>a-b);const report={description:'Production Angular in Chromium, authenticated API contract fixtures, two forced GC per sample, 30 lifecycle cycles/wave, 10 Safe Apply workflows and 10 full 100-event audit views/wave; warmup wave excluded',samples,measuredCycles:durations.length,previewCount:previews,applied,confirmed,cancelled,p95Ms:sorted[Math.ceil(sorted.length*.95)-1]};
  await writeFile('safe-apply-browser-report.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));
  const baseline=samples[1];const last=samples.at(-1);
  assert.ok(last.heapBytes-baseline.heapBytes < 2*1024*1024,'Retained JS heap growth exceeded 2 MiB');
@@ -71,6 +73,6 @@ try{
  assert.ok(last.jsEventListeners-baseline.jsEventListeners<20,'Listener retention exceeded 20');
  assert.ok(samples.every(x=>x.intervals===samples[0].intervals),'Component interval leaked on destruction');
  assert.ok(report.p95Ms<1500,'UI navigation/workflow p95 exceeded 1.5s');
- await page.getByRole('button',{name:'Sign out'}).click();role='viewer';await login();await nav('Firewall');await page.getByText(before[0],{exact:true}).waitFor();assert.equal(await page.getByRole('heading',{name:'Firewall Safe Apply'}).count(),0);assert.equal(await page.getByRole('button',{name:'Preview change'}).count(),0);
+ await page.getByRole('button',{name:'Sign out'}).click();role='viewer';await login();await nav('Firewall');await page.getByText(before[0],{exact:true}).waitFor();assert.equal(await page.getByRole('heading',{name:'Firewall Safe Apply'}).count(),0);assert.equal(await page.getByRole('button',{name:'Preview change'}).count(),0);assert.equal(await page.getByRole('button',{name:'Activity',exact:true}).count(),0);
  await page.close();console.log('PASS production-browser Safe Apply behavior, role boundary, lifecycle memory and latency');
 } finally{await browser.close();await new Promise(r=>server.close(r));}

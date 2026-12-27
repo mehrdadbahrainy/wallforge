@@ -1,4 +1,4 @@
-# WallForge — v0.1 security model
+# WallForge — security model: v0.2 Safe Apply and historical v0.1 baseline
 
 **Scope:** a single local Ubuntu host, read-only operations only. The v0.1.0 read-only release is published, but the service is not independently security audited. Untrusted or public network exposure is forbidden for this phase.
 
@@ -7,7 +7,7 @@
 
 This page retains the actual v0.1 read-only model. v0.2 adds a separate root-owned, local-UID-restricted Unix socket agent, durable host-side recovery and administrator mutation endpoints under explicit validation/confirmation. See [v0.2 threat boundaries, recovery ordering, test evidence requirements and residual risks](V0.2.0_VALIDATION.md). The existing narrow sudoers boundary is unchanged. No independent audit is claimed (tracked separately).
 
-## Trust boundaries
+## Historical v0.1 trust boundaries (retained for baseline comparison)
 
 1. Angular web UI: untrusted browser. No privileged direct operations. Never trust client role flags.
 2. ASP.NET Core API: dedicated unprivileged Linux identity `wallforge-api`. Calls a narrowly scoped native PAM verifier over a fixed, argument-exact sudo rule. Only emits HTTP-only session cookies (no JWT/localStorage credentials).
@@ -16,7 +16,7 @@ This page retains the actual v0.1 read-only model. v0.2 adds a separate root-own
 5. UFW inspector: another fixed, no-shell subprocess `sudo -n /usr/bin/timeout --signal=TERM --kill-after=1s 6s /usr/sbin/ufw status numbered`, controlled by exact argument-matched sudoers policy. The role cannot run any other sudo command. The command accepts no browser-provided arguments.
 6. Journald: receives structured audit event names/actors, not passwords. Bounded UI audit buffer is ephemeral.
 
-## Authentication/session invariants
+## Historical v0.1 authentication/session invariants
 
 - No independently stored passwords. PAM is authoritative on login.
 - Root and service account sign-in denied regardless of password.
@@ -27,7 +27,7 @@ This page retains the actual v0.1 read-only model. v0.2 adds a separate root-own
 - Login limited to five attempts per minute per remote IP. Avoid changing reverse-proxy forwarded-header trust without review.
 - No host-state mutation endpoints. Role 'admin' in this release only expands read-only audit visibility.
 
-## Threats and remaining risks
+## Historical v0.1 threats and remaining risks
 
 - The two command-exact sudoers boundaries (PAM verifier and UFW read) still depend on setuid. As a consequence, `NoNewPrivileges` cannot be enabled on the API service. Revisit this as part of the dedicated privileged agent design. Never grant a wildcard sudoers command.
 - User account state after a successful login is not re-authenticated on every request. Group revocation is immediate; password-lock changes require further integration tests and may not terminate an existing session until expiry.

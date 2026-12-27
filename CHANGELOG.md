@@ -11,6 +11,7 @@ Release status, date, exact source and completed CI evidence are authoritative o
 ### Added
 - Admin-only Safe Apply for explicit IPv4/IPv6 inbound TCP/UDP UFW rule create/replace/delete, preview, confirm and timed host-side rollback.
 - Root-owned Unix socket broker, durable snapshot, independent systemd recovery timer and pre-UFW boot recovery.
+- Bounded persistent root-only firewall audit history, admin-only Activity view and audit storage failure protection.
 - Production Angular Chromium lifecycle/GC memory regression, native process-memory and latency tests, and exact package acceptance/release gates.
 
 ### Security
