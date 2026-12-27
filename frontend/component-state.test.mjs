@@ -12,7 +12,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component'];
+const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -31,8 +31,37 @@ try {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
-  const {validRuleSnapshot,validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {validRuleSnapshot,validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber,validCapabilities,protocolOptions,editableRule,ruleDescription}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
   const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
+  const contracts=JSON.parse(await readFile('protocol-capability-fixture.json','utf8'));
+  await test('P0 capability discovery is exact, old backend remains TCP/UDP and mismatch disables expansion',()=>{
+    for(const c of [contracts.qualified,contracts.mismatch,contracts.missingVersion])assert.equal(validCapabilities(c),true);
+    assert.deepEqual(protocolOptions(undefined,4).map(x=>x.protocol),['tcp','udp']);
+    assert.deepEqual(protocolOptions(contracts.mismatch,6).map(x=>x.protocol),['tcp','udp']);
+    assert.deepEqual(protocolOptions(contracts.qualified,6).map(x=>x.protocol),['tcp','udp','any','esp','ah','gre','vrrp']);
+    assert.equal(protocolOptions(contracts.qualified,4).length,9);
+    for(const bad of [{...contracts.qualified,observedUfwVersion:'bad'},{...contracts.qualified,protocols:[...contracts.qualified.protocols,{protocol:'sctp',families:[4,6],selector:'portless',available:true}]},{...contracts.qualified,protocols:contracts.qualified.protocols.map(p=>p.protocol==='igmp'?{...p,families:[4,6]}:p)}])assert.equal(validCapabilities(bad),false);
+  });
+  await test('P0 rule schema rejects unsupported family, non-null portless bounds, Any range and broad control',()=>{
+    const base=ruleRow(1).rule,cap=contracts.qualified;
+    const any={...base,protocol:'any',portStart:18080,portEnd:18080},esp={...base,protocol:'esp',portStart:null,portEnd:null};
+    assert.equal(editableRule(any,cap),true);assert.equal(editableRule(any,undefined),false);
+    assert.equal(validNormalizedRule({...any,portEnd:18081}),false);assert.equal(validNormalizedRule({...esp,portStart:5}),false);
+    assert.equal(editableRule(esp,cap),true);assert.equal(editableRule({...esp,family:6,protocol:'igmp'},cap),false);
+    assert.equal(validNormalizedRule({...esp,protocol:'sctp'}),false);assert.equal(editableRule({...any,portStart:null,portEnd:null},cap),false);
+    assert.match(ruleDescription(esp),/ESP.*No port selector/);assert.match(ruleDescription(any),/Any \(TCP \+ UDP\).*port 18080/);
+    const portlessRow={...ruleRow(1),protocol:'esp',destinationPort:null,sourcePort:null,rule:esp};
+    const snap={...ruleSnapshot([portlessRow]),ruleCapabilities:cap};assert.equal(validRuleSnapshot(snap),true);
+    assert.equal(validRuleSnapshot({...snap,ruleCapabilities:contracts.mismatch}),false);
+    assert.equal(validRuleSnapshot({...snap,rules:[{...portlessRow,manageable:false}],ruleCapabilities:contracts.mismatch}),true);
+    const disabled={...portlessRow,enabled:false,position:null,logicalPosition:1,manageable:false};
+    assert.equal(validRuleSnapshot({...snap,toggleSupported:true,rules:[disabled],ruleCapabilities:contracts.mismatch}),true);
+    const broad={...portlessRow,protocol:'any',destinationPort:'any',protected:true,rule:{...any,portStart:null,portEnd:null}};
+    assert.equal(validRuleSnapshot({...snap,rules:[broad]}),true);
+    assert.equal(rowActionAllowed(broad,'delete',true),false);
+    assert.equal(validRuleSnapshot({...snap,rules:[{...broad,protected:false}]}),false);
+    assert.equal(validRuleSnapshot({...snap,rules:[{...portlessRow,destinationPort:'443'}]}),false);
+  });
   await test('structured rules require unique exact server identity and valid normalized schema',()=>{
     const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), good=ruleSnapshot([r],1,false);
     assert.equal(validRuleSnapshot(good),true);assert.equal(validNormalizedRule({...r.rule,portStart:0}),false);

@@ -20,7 +20,9 @@ try {
  await page.goto(url.href);await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  await page.locator('#loginName').fill('wf-browser-admin');await page.locator('#loginPassword').fill(password);
  await page.getByRole('button',{name:'Sign in'}).click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+ const initialRulesResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/host/firewall/rules'&&r.status()===200);
  await page.getByRole('button',{name:'Firewall',exact:true}).click();await page.getByRole('heading',{name:'Firewall Safe Apply'}).waitFor();
+ const discovered=await (await initialRulesResponse).json();
  await page.getByRole('button',{name:'Add rule'}).click();await page.getByLabel('First port',{exact:true}).fill('18090');await page.getByLabel('Last port',{exact:true}).fill('18090');
  await page.getByRole('button',{name:'Preview change'}).click();const apply=page.getByRole('button',{name:'Apply with rollback'});await apply.waitFor();assert.equal(await apply.isEnabled(),false);
  await page.getByLabel(/understand the risks/).check();await apply.click();await page.getByText(/Confirmation pending/).waitFor();
@@ -31,6 +33,39 @@ try {
  await page.getByRole('button',{name:'Firewall',exact:true}).click();await page.getByText(/Confirmation pending/).waitFor();
  await page.getByRole('button',{name:'Roll back now'}).click();await page.getByRole('button',{name:'Add rule'}).waitFor();await page.getByText('Raw UFW diagnostic (read-only)').click();
  await page.locator('.rule-list').getByText(/18090\/tcp/).waitFor({state:'hidden'});
+ // P0 native integration acceptance only when the exact #65 agent capability is present.
+ // The combined next candidate must set WF_EXPECT_P0=1 so absence cannot silently skip.
+ if(process.env.WF_EXPECT_P0==='1')assert.equal(discovered.ruleCapabilities?.expandedAvailable,true,'Expected exact P0 qualified backend');
+ if(discovered.ruleCapabilities?.expandedAvailable===true){
+   assert.equal(discovered.ruleCapabilities.observedUfwVersion,'0.36.2-6');
+   for(const protocol of ['any','gre']){
+     const dialog=page.getByRole('dialog',{name:'Add rule',exact:true});
+     await page.getByRole('button',{name:'Add rule',exact:true}).click();
+     await dialog.getByLabel('Protocol',{exact:true}).selectOption(protocol);
+     await dialog.getByLabel('Source IP/CIDR').fill('192.0.2.0/24');
+     await dialog.getByLabel('Destination IP/CIDR').fill('198.51.100.0/24');
+     if(protocol==='any'){
+       assert.equal(await dialog.getByLabel('Last port',{exact:true}).count(),0);
+       await dialog.getByLabel('Destination port',{exact:true}).fill('18100');
+     }else assert.equal(await dialog.locator('input[type=number]').count(),0);
+     const review=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/preview')&&r.status()===200);
+     await page.getByRole('button',{name:'Preview change',exact:true}).click();
+     const plan=await (await review).json();
+     assert.equal(plan.after.protocol,protocol);assert.equal(plan.after.family,4);
+     assert.deepEqual([plan.after.portStart,plan.after.portEnd],protocol==='any'?[18100,18100]:[null,null]);
+     const applyP0=page.getByRole('button',{name:'Apply with rollback',exact:true});await applyP0.waitFor();assert.equal(await applyP0.isEnabled(),false);
+     const applying=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200);
+     await page.getByLabel(/understand the risks/).check();await applyP0.click();
+     const applied=await (await applying).json();assert.equal(applied.pending,true);assert.notDeepEqual(applied.before,applied.after);
+     await page.getByText(/Confirmation pending/).waitFor();
+     assert.equal(await page.getByRole('button',{name:'Confirm change',exact:true}).isEnabled(),false);
+     const restoring=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/host/firewall/rules'&&r.status()===200);
+     await page.getByRole('button',{name:'Roll back now',exact:true}).click();
+     const restored=await (await restoring).json();assert.equal(restored.snapshot,discovered.snapshot,'Exact original state restored');
+     await page.getByRole('button',{name:'Add rule',exact:true}).waitFor();
+   }
+   console.log('PASS actual installed native browser P0 Any single destination and portless GRE exact preview, apply and rollback');
+ }else console.log('P0 backend not present in this standalone 0.3.5-derived UI validation; P0 native browser qualification deferred');
  await page.getByRole('button',{name:'Activity',exact:true}).click();
  await page.getByRole('heading',{name:'Persistent firewall audit'}).waitFor();
  await page.getByRole('row').filter({hasText:'wf-browser-admin'}).filter({hasText:'rolled-back'}).waitFor();
