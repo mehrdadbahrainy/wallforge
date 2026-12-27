@@ -1,6 +1,7 @@
 import { Component, OnInit, OnDestroy, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, Subject, takeUntil } from 'rxjs';
+import { ServiceReads, isAgentReadContention } from './service-reads';
 
 interface DurableAudit {whenUtc:string;event:string;actor:string;changeId:string;}
 @Component({selector:'wf-safe-apply-history',standalone:true,template:`
@@ -23,12 +24,12 @@ interface DurableAudit {whenUtc:string;event:string;actor:string;changeId:string
 </section>`})
 export class SafeApplyHistoryComponent implements OnInit,OnDestroy {
   readonly events=signal<DurableAudit[]>([]);readonly error=signal('');readonly busy=signal(false);
-  private destroyed=false;
+  private destroyed=false;private readonly reads=new ServiceReads();private readonly stop=new Subject<void>();
   constructor(private readonly http:HttpClient){}
   ngOnInit():void{void this.refresh();}
-  ngOnDestroy():void{this.destroyed=true;}
+  ngOnDestroy():void{this.destroyed=true;this.stop.next();this.stop.complete();}
   async refresh():Promise<void>{if(this.busy()||this.destroyed)return;this.busy.set(true);
-    try{const response=await firstValueFrom(this.http.get<{events:DurableAudit[]}>('/api/host/firewall/changes/history'));if(!this.destroyed){this.events.set(response.events??[]);this.error.set('');}}
-    catch{if(!this.destroyed){this.events.set([]);this.error.set('Persistent firewall audit unavailable in this environment.');}}
+    try{const response=await firstValueFrom(this.reads.read(()=>this.http.get<{events:DurableAudit[]}>('/api/host/firewall/changes/history')).pipe(takeUntil(this.stop)));if(!this.destroyed){this.events.set(response.events??[]);this.error.set('');}}
+    catch(e){if(!this.destroyed){this.events.set([]);this.error.set(isAgentReadContention(e)?'Firewall audit is temporarily busy. Refresh firewall audit to retry.':'Persistent firewall audit unavailable in this environment.');}}
     finally{this.busy.set(false);}}
 }
