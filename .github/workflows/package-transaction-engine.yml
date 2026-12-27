@@ -1,0 +1,30 @@
+name: Signed APT transaction engine acceptance
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package-engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Real signed APT fixture in an ordinary disposable Ubuntu container
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="wf-apt-engine-${GITHUB_RUN_ID}"
+          docker run -d --name "$name" ubuntu:24.04 sleep infinity
+          trap 'docker rm -f "$name" >/dev/null' EXIT
+          docker exec "$name" apt-get update -qq
+          docker exec "$name" apt-get install -y --no-install-recommends python3
+          docker cp ops/agent/wallforge-apt-transactions.py "$name:/tmp/wallforge-apt-transactions.py"
+          docker cp tests/e2e/apt-transaction-engine.py "$name:/tmp/apt-transaction-engine.py"
+          docker exec -e WALLFORGE_APT_ENGINE_DISPOSABLE=1 "$name" python3 /tmp/apt-transaction-engine.py /tmp/wallforge-apt-transactions.py | tee apt-engine-evidence.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: apt-engine-evidence
+          path: apt-engine-evidence.txt
