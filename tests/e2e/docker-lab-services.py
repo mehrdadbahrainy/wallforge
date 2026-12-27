@@ -41,6 +41,7 @@ assert call(viewer,prefix+'inventory')[0]==403
 code,data=call(admin,prefix+'inventory')
 if expected=='systemd':
     assert pathlib.Path('/proc/1/comm').read_text().strip()=='systemd'
+    assert pathlib.Path('/run/dbus/system_bus_socket').is_socket(), 'Expected local D-Bus socket for unprivileged systemd inspection'
     assert code==200 and data['mode']=='docker-lab' and data['readOnly'] is True
     args=['runuser','-u','wallforge-api','--','/usr/bin/systemctl','list-units','--all','--type=service','--no-legend','--no-pager','--plain']
     local=subprocess.check_output(args,text=True,env={**os.environ,'LC_ALL':'C'})
@@ -52,6 +53,11 @@ if expected=='systemd':
     pkgs={p['package']:p for p in data['catalog']}
     assert pkgs['ufw']['installed']==subprocess.check_output(['dpkg-query','-W','-f=${Version}','ufw'],text=True)
     assert all(not x['job'] for x in pkgs.values())
+    for name,p in pkgs.items():
+        policy=subprocess.check_output(['runuser','-u','wallforge-api','--','/usr/bin/apt-cache','policy',name],text=True,env={**os.environ,'LC_ALL':'C'})
+        candidate=next((line.strip()[11:] for line in policy.splitlines() if line.strip().startswith('Candidate: ')), 'unknown (local APT cache)')
+        assert p['candidate']==candidate,(name,p['candidate'],candidate)
+    assert pkgs['nginx']['candidate'] not in ('(none)','unknown (local APT cache)'), 'Installer-updated Ubuntu package lists should be retained'
     print('PASS actual Docker systemd inventory and package metadata compared to local commands')
 else:
     assert code==503 and 'Docker lab service inventory unavailable' in data['error'],(code,data)

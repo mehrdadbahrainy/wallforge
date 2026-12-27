@@ -5,9 +5,17 @@ set -euo pipefail
 cd "$(dirname "$(realpath "$0")")"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends ca-certificates sudo ufw libpam0g libpam-modules libpam-runtime openssl libicu74 libssl3t64 zlib1g libgssapi-krb5-2
+apt-get install -y --no-install-recommends ca-certificates sudo ufw libpam0g libpam-modules libpam-runtime openssl libicu74 libssl3t64 zlib1g libgssapi-krb5-2 dbus
 apt-get clean
-rm -rf /var/lib/apt/lists/*
+# Retain the current local APT lists for read-only package candidates.
+# The API never refreshes repositories or installs packages.
+# When PID 1 is systemd, make its container-local system bus available to
+# the unprivileged inspector. Never mount the host's D-Bus or private socket.
+if [[ $(cat /proc/1/comm) == systemd && -d /run/systemd/system ]]; then
+  if ! systemctl --no-pager daemon-reload || ! systemctl --no-pager start dbus.socket || [[ ! -S /run/dbus/system_bus_socket ]]; then
+    echo 'Local D-Bus socket unavailable; service inventory may be unavailable. No privileged fallback is installed.' >&2
+  fi
+fi
 install -d -m 0755 /opt/wallforge/api /usr/local/libexec
 cp -a api/. /opt/wallforge/api/
 chown -R root:root /opt/wallforge/api

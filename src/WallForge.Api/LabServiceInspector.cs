@@ -39,7 +39,7 @@ public sealed class LabServiceInspector
         finally { _singleRequest.Release(); }
     }
 
-    private static IResult Unavailable() => Results.Json(new {error = "Docker lab service inventory unavailable. A running local systemd manager and readable package metadata are required; no host or fabricated data is shown."}, statusCode:503);
+    private static IResult Unavailable() => Results.Json(new {error = "Docker lab service inventory unavailable. A running local systemd manager, container-local D-Bus and readable package metadata are required; no host or fabricated data is shown."}, statusCode:503);
 
     internal static ServiceRow[] ParseUnits(string files, string active)
     {
