@@ -184,6 +184,7 @@ jobs:
       - run: node selected-package-metadata-browser.mjs
       - run: node package-transactions-browser.mjs
       - run: node service-journal-browser.mjs
+      - run: node service-action-modal-browser.mjs
       - run: node firewall-table-browser.mjs
       - run: node host-overview-browser.mjs
       - uses: actions/upload-artifact@v4
