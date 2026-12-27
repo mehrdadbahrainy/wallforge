@@ -185,6 +185,7 @@ jobs:
       - run: node package-transactions-browser.mjs
       - run: node service-journal-browser.mjs
       - run: node firewall-table-browser.mjs
+      - run: node firewall-toggle-browser.mjs
       - run: node host-overview-browser.mjs
       - uses: actions/upload-artifact@v4
         with:
@@ -196,6 +197,11 @@ jobs:
           name: structured-firewall-evidence
           path: frontend/firewall-table-evidence/
           if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firewall-toggle-evidence
+          path: frontend/firewall-toggle-evidence/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: package-transaction-ui-evidence

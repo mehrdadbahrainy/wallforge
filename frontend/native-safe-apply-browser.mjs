@@ -25,7 +25,8 @@ try {
  await page.getByRole('button',{name:'Preview change'}).click();const apply=page.getByRole('button',{name:'Apply with rollback'});await apply.waitFor();assert.equal(await apply.isEnabled(),false);
  await page.getByLabel(/understand the risks/).check();await apply.click();await page.getByText(/Confirmation pending/).waitFor();
  assert.equal(await page.getByRole('button',{name:'Confirm change'}).isEnabled(),false);
- // Navigate away and back to force UI restoration from the host-side pending state.
+ // Close only the modal (never commit/rollback), then navigate to test host-side pending restoration.
+ await page.getByRole('button',{name:'Close review',exact:true}).click();await page.getByRole('button',{name:'Review pending change',exact:true}).waitFor();
  await page.getByRole('button',{name:'Overview',exact:true}).click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
  await page.getByRole('button',{name:'Firewall',exact:true}).click();await page.getByText(/Confirmation pending/).waitFor();
  await page.getByRole('button',{name:'Roll back now'}).click();await page.getByRole('button',{name:'Add rule'}).waitFor();await page.getByText('Raw UFW diagnostic (read-only)').click();
