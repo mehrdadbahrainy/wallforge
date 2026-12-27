@@ -66,7 +66,7 @@ for port in (22,5443,5444):admin.preview(rule(port),status=409)
 admin.preview(None,'delete',1,status=409)
 def kernel_rule(port,family,expected):
     r=rule(port,family)
-    result=system('iptables' if family==4 else 'ip6tables','-C','ufw-user-input','-p','tcp',
+    result=system('iptables' if family==4 else 'ip6tables','-C','ufw-user-input' if family==4 else 'ufw6-user-input','-p','tcp',
                   '-s',r['source'],'-d',r['destination'],'--dport',str(port),'-j','ACCEPT',check=False)
     assert result.returncode==(0 if expected else 1),(result.returncode,result.stderr)
 for family in (4,6):
