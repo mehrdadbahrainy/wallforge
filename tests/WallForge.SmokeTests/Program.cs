@@ -16,6 +16,7 @@ void Verify(bool condition, string message)
 
 if (args.Contains("--platform-coverage"))
 {
+    Verify(!DeploymentMode.HasLabAttestation("unused-fixture"), "Windows never accepts a Linux Docker attestation");
     var status = await new UfwInspector().GetStatusAsync(CancellationToken.None);
     Verify(!OperatingSystem.IsLinux() && !status.Available && status.Status == "unsupported", "unsupported operating system returns safe firewall result");
     Verify(!await new PamAuthenticator().AuthenticateAsync("alex", "test-only", CancellationToken.None), "unsupported operating system rejects PAM");
@@ -32,6 +33,24 @@ Verify(!new DeploymentMode(true,true,true,true).CanMutate, "conflicting Docker f
 Verify(!new DeploymentMode(false,false,true,true).CanMutate, "native write lab flag denied");
 
 Verify(DeploymentMode.Detect("1").Name is "docker-lab" or "restricted", "opt-in never selects native mode");
+if (OperatingSystem.IsLinux())
+{
+    var attestationFixture = Path.Combine(Path.GetTempPath(), "wf-marker-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        Verify(!DeploymentMode.HasLabAttestation(attestationFixture),"missing Docker attestation denied");
+        File.WriteAllText(attestationFixture,$"wallforge-docker-writable-v1 {Environment.MachineName}\n");
+        File.SetUnixFileMode(attestationFixture,UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        Verify(!DeploymentMode.HasLabAttestation(attestationFixture),"mutable Docker attestation denied");
+        File.SetUnixFileMode(attestationFixture,UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        Verify(DeploymentMode.HasLabAttestation(attestationFixture),"exact immutable attestation accepted");
+        File.SetUnixFileMode(attestationFixture,UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        File.WriteAllText(attestationFixture,$"wallforge-docker-writable-v1 {Environment.MachineName}\r\n");
+        File.SetUnixFileMode(attestationFixture,UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        Verify(!DeploymentMode.HasLabAttestation(attestationFixture),"CRLF Docker attestation denied");
+    }
+    finally { File.Delete(attestationFixture); }
+}
 var labUnits = LabServiceInspector.ParseUnits("nginx.service enabled enabled\nssh.service disabled enabled\nmalformed\n", "nginx.service loaded active running description\ntransient.service loaded inactive dead description\nmalformed\n");
 Verify(labUnits.Length==3 && labUnits.Any(x=>x.Unit=="nginx.service" && x.Active=="active" && x.Boot=="enabled") && labUnits.Any(x=>x.Unit=="ssh.service" && x.Active=="unknown") && labUnits.Any(x=>x.Unit=="transient.service" && x.Boot=="unknown") && labUnits.All(x=>x.Actions.Length==0), "real unit file/runtime merge, no fabricated state or actions");
 Verify(LabServiceInspector.ParseUnits("", "").Length==0, "valid empty inventory distinct from unavailable");

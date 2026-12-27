@@ -14,8 +14,11 @@ import urllib.request
 
 
 def docker(*args, capture=False, input=None):
-    return subprocess.run(['docker', *args], check=True, text=True, input=input,
-                          stdout=subprocess.PIPE if capture else None).stdout
+    # Binary stdin preserves exact LF and secret bytes on Windows (text=True converts LF to CRLF).
+    result = subprocess.run(['docker', *args], check=True,
+                            input=input.encode('utf-8') if input is not None else None,
+                            stdout=subprocess.PIPE if capture else None)
+    return result.stdout.decode('utf-8') if capture else None
 
 
 def inspect(*args):
