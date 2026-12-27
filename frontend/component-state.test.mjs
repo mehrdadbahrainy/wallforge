@@ -11,7 +11,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads'];
+const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -29,6 +29,22 @@ try {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
+  const { HostOverviewComponent } = await import(pathToFileURL(resolve(cache,'host-overview.component.mjs')).href);
+  await test('overview uses bounded sampling, cancels and clears on expiry',()=>{
+    let requests=0, cancelled=0, listener;
+    globalThis.document={hidden:false, addEventListener:(name,fn)=>listener=fn, removeEventListener:()=>listener=undefined};
+    const overview=new HostOverviewComponent({get:()=>new Observable(subscriber=>{requests++;return ()=>cancelled++;})});
+    overview.ngOnInit(); overview.refresh(); assert.equal(requests,1);
+    document.hidden=true; listener(); assert.equal(cancelled,1);
+    document.hidden=false; listener(); assert.equal(requests,2);
+    overview.ngOnDestroy();assert.equal(cancelled,2);assert.equal(listener,undefined);
+    assert.equal(overview.bytes(null),'Unavailable');assert.equal(overview.bytes(0),'0 B');assert.match(overview.bytes(1024),/1 KiB/);
+    assert.equal(overview.limit('unlimited',null,' cores'),'No explicit limit');
+    assert.equal(overview.duration(90060),'1d 1h 1m');
+    const expired=new HostOverviewComponent({get:()=>throwError(()=>new HttpErrorResponse({status:401}))});
+    expired.refresh();assert.match(expired.error(),/Session expired/);assert.equal(expired.snapshot(),null);
+    delete globalThis.document;
+  });
   const {unitView,runtimeGroup,stateOptions,defaultUnitSort,stateLabel,displayState}=await import(pathToFileURL(resolve(cache,'service-unit-view.mjs')).href);
   const serviceUnits=[
     {unit:'zeta.service',active:'inactive',sub:'dead',boot:'disabled',load:'loaded',actions:[]},

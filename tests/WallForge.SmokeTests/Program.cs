@@ -22,10 +22,12 @@ if (args.Contains("--platform-coverage"))
     Verify(!await new PamAuthenticator().AuthenticateAsync("alex", "test-only", CancellationToken.None), "unsupported operating system rejects PAM");
     Verify(await new SafeApplyClient().RequestAsync(new {op="status"},CancellationToken.None) is IStatusCodeHttpResult {StatusCode:503},"unsupported operating system rejects Safe Apply");
     await AptCatalogueTests.UnsupportedAsync(Verify);
+    await HostOverviewTests.RunAsync(Verify);
     return;
 }
+if(args.Contains("--host-overview-only")){await HostOverviewTests.RunAsync(Verify);return;}
 if(args.Contains("--agent-response-only")){await AgentResponseTests.RunAsync(Verify);await AgentResponseTests.MeasureAllocationAsync(Verify);return;}
-if(!args.Contains("--managed-heap")){await AptCatalogueTests.RunAsync(Verify);await AgentResponseTests.RunAsync(Verify);}
+if(!args.Contains("--managed-heap")){await AptCatalogueTests.RunAsync(Verify);await AgentResponseTests.RunAsync(Verify);await HostOverviewTests.RunAsync(Verify);}
 if(args.Contains("--apt-catalogue-only"))return;
 Verify(new DeploymentMode(true,true).LabReadOnly && !new DeploymentMode(true,true).Native, "explicit Docker lab mode");
 Verify(!new DeploymentMode(true,false).LabReadOnly && !new DeploymentMode(true,false).Native, "Docker without explicit opt-in restricted");
@@ -188,7 +190,7 @@ using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.We
     var health = await client.GetAsync("/api/health");
     Verify(health.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS health endpoint");
     Verify(health.Headers.CacheControl?.NoStore == true, "API health no-store");
-    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history", "/api/host/services/inventory", "/api/host/services/logs?unit=ufw.service" })
+    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/overview", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history", "/api/host/services/inventory", "/api/host/services/logs?unit=ufw.service" })
     {
         var response = await client.GetAsync(route);
         Verify(response.StatusCode == System.Net.HttpStatusCode.Unauthorized, "anonymous rejected: " + route);
@@ -330,6 +332,17 @@ try
         Verify(audit.StatusCode == (name == "alex" ? System.Net.HttpStatusCode.OK : System.Net.HttpStatusCode.Forbidden), "audit role boundary: " + name);
         using var logout = await Send("/api/auth/logout", name, HttpMethod.Post);
         Verify(logout.StatusCode == System.Net.HttpStatusCode.BadRequest, "authenticated logout requires CSRF: " + name);
+    }
+    using var overviewAdmin = await Send("/api/host/overview", "alex");
+    using var overviewViewer = await Send("/api/host/overview", "bob");
+    Verify(overviewAdmin.IsSuccessStatusCode && overviewViewer.IsSuccessStatusCode, "host overview authenticated admin and viewer");
+    if (OperatingSystem.IsLinux())
+    {
+        var sampler = host.Services.GetRequiredService<HostOverviewInspector>();
+        var occupying = sampler.SampleAsync(new DeploymentMode(false,false), CancellationToken.None);
+        using var busyOverview = await Send("/api/host/overview", "alex");
+        Verify((await occupying) is not null && busyOverview.StatusCode == System.Net.HttpStatusCode.TooManyRequests,
+            "overview concurrency bound visible through authenticated route");
     }
     using var viewerHistory = await Send("/api/host/firewall/changes/history", "bob");
     Verify(viewerHistory.StatusCode == System.Net.HttpStatusCode.Forbidden, "viewer cannot read persistent firewall audit");

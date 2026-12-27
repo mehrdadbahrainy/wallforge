@@ -60,6 +60,9 @@
             <article class="tile"><small>Local users</small><h2>{{ inventory()?.users?.length ?? '—' }}</h2><p>Including system accounts</p></article>
             <article class="tile"><small>Account role</small><h2>{{ session()?.role }}</h2><p>Linux group access</p></article>
           </div>
+          @defer (on immediate) {<wf-host-overview />}
+          @placeholder {<p class="state-message" role="status">Loading system information…</p>}
+          @error {<p class="alert" role="alert">System information interface could not be loaded.</p>}
           <div class="notice"><strong>{{session()?.mode==='docker-lab'?'Docker lab — read-only':session()?.mode==='restricted'?'Restricted — read-only':session()?.role==='admin'?'Firewall Safe Apply':'Read-only mode'}}</strong><p>{{session()?.mode==='docker-lab'||session()?.mode==='restricted'?'Native mutation and recovery agents are unavailable here. No host service or firewall changes are supported.':'Firewall changes require administrator approval and timed rollback. Linux users, groups, SSH keys and sudo permissions are read-only.'}}</p></div>
         }
         @if (currentView()==='firewall') {
