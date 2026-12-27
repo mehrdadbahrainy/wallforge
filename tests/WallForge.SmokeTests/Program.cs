@@ -102,9 +102,10 @@ if(args.Contains("--managed-heap"))
         var sorted=times.Order().ToArray();var p95=sorted[(int)Math.Ceiling(sorted.Length*0.95)-1];
         var report=new{description="ASP.NET HTTPS TestServer with 100 synthetic users and 50 groups, 7 waves x 400 requests, first wave warmup, two full compacting GCs after each wave; native guest PSS/private dirty measured separately",measuredRequests=times.Count,p95Ms=p95,samples=samples.Select(x=>new{wave=x.Wave,managedRetainedBytes=x.Retained,managedHeapBytes=x.Heap,privateBytes=x.Private,workingSetBytes=x.Working})};
         var output=JsonSerializer.Serialize(report,new JsonSerializerOptions{WriteIndented=true});Console.WriteLine(output);File.WriteAllText("managed-heap-report.json",output);
-        Verify(samples[^1].Retained-samples[1].Retained<16*1024*1024,"managed retained bytes remain bounded after forced GC");
-        Verify(samples.Skip(1).Take(3).Average(x=>x.Retained)+8*1024*1024>samples.TakeLast(3).Average(x=>x.Retained),"managed retained trend stays within 8 MiB budget");
-        Verify(p95<250,"in-process authenticated API p95 within 250ms budget");
+        Verify(samples[^1].Retained-samples[1].Retained<4*1024*1024,"managed retained bytes remain bounded after forced GC");
+        Verify(samples.Skip(1).Take(3).Average(x=>x.Retained)+2*1024*1024>samples.TakeLast(3).Average(x=>x.Retained),"managed retained trend stays within 2 MiB budget");
+        Verify(samples[^1].Retained < 12*1024*1024,"absolute managed retained memory within 12 MiB budget");
+        Verify(p95<100,"in-process authenticated API p95 within 100ms budget");
     }
     finally{Directory.Delete(dir,true);}return;
 }

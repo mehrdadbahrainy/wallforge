@@ -1,7 +1,7 @@
 name: Stable candidate artifact validation (no publication)
 on:
   push:
-    branches: [main, 'release/**', 'feature/v0.2.0-safe-apply']
+    branches: [main, 'release/**']
   pull_request:
     branches: [main]
   workflow_dispatch:

@@ -10,6 +10,7 @@ import pathlib
 import re
 import secrets
 import ssl
+import socket
 import statistics
 import subprocess
 import time
@@ -115,7 +116,14 @@ def setup_and_validate():
         viewer.preview(rule(),status=403)
         admin.call(PREFIX+'preview',{'operation':'create','index':None,'rule':rule()},status=400,csrf=False)
         for op in ('apply','confirm','rollback'):viewer.change(op,'a'*48,status=403)
-        evidence('anonymous/viewer/CSRF boundaries')
+        direct=system('sudo','-u','wf-safe-view','python3','-c','import socket; s=socket.socket(socket.AF_UNIX); s.connect("/run/wallforge-agent/control.sock")',check=False)
+        assert direct.returncode!=0 and 'PermissionError' in direct.stderr
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as peer:
+            peer.connect('/run/wallforge-agent/control.sock');peer.settimeout(3)
+            assert 'Unauthorized agent peer' in peer.recv(4096).decode()
+        evidence('anonymous/viewer/CSRF and direct socket UID boundaries')
+        system('passwd','-l','wf-safe-admin');admin.preview(rule(),status=409);system('passwd','-u','wf-safe-admin')
+        evidence('root agent rechecks locked local account before write preview')
         admin.preview(rule(22),status=409);admin.preview(rule(5443),status=409)
         admin.preview(dict(rule(),source='198.18.0.2;id'),status=409)
         admin.preview(None,'delete',1,status=409);assert snapshot()==before
@@ -160,6 +168,7 @@ def post_reboot():
     wait_for(lambda:not JOURNAL.exists(),60)
     assert snapshot()==before
     assert '18080' not in system('ufw','status','numbered').stdout
+    assert 'boot-preimage-restored' in system('journalctl','-b','-u','wallforge-boot-recovery.service','--no-pager').stdout
     evidence('native reboot restores durable pending snapshot and SSH remains reachable')
 
 

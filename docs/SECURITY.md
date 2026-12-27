@@ -2,6 +2,11 @@
 
 **Scope:** a single local Ubuntu host, read-only operations only. The v0.1.0 read-only release is published, but the service is not independently security audited. Untrusted or public network exposure is forbidden for this phase.
 
+
+## v0.2 Safe Apply extension
+
+This page retains the actual v0.1 read-only model. v0.2 adds a separate root-owned, local-UID-restricted Unix socket agent, durable host-side recovery and administrator mutation endpoints under explicit validation/confirmation. See [v0.2 threat boundaries, recovery ordering, test evidence requirements and residual risks](V0.2.0_VALIDATION.md). The existing narrow sudoers boundary is unchanged. No independent audit is claimed (tracked separately).
+
 ## Trust boundaries
 
 1. Angular web UI: untrusted browser. No privileged direct operations. Never trust client role flags.

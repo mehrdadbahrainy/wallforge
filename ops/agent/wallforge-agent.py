@@ -183,16 +183,28 @@ class Backend:
                     ports.add(int(match[1]))
         return ports
 
-    def apply(self, operation, rule, index):
-        if operation in ('update', 'delete'):
-            run_fixed('/usr/sbin/ufw', ['--force','delete',str(index)])
-        if operation in ('create', 'update'):
-            port = str(rule['portStart']) if rule['portStart'] == rule['portEnd'] else f"{rule['portStart']}:{rule['portEnd']}"
-            cmd = ['--force']
-            if operation == 'update':
-                cmd.extend(['insert',str(index)])
+    @staticmethod
+    def commands(operation,rule,index):
+        commands=[]
+        if operation in ('update','delete'):
+            commands.append(['--force','delete',str(index)])
+        if operation in ('create','update'):
+            port=str(rule['portStart']) if rule['portStart']==rule['portEnd'] else f"{rule['portStart']}:{rule['portEnd']}"
+            # UFW accepts --force only for operations with an interactive prompt,
+            # notably numbered deletion. Applying it to allow/insert is invalid syntax.
+            cmd=[]
+            if operation=='update':cmd.extend(['insert',str(index)])
             cmd.extend([rule['action'],'in','proto',rule['protocol'],'from',rule['source'],'to',rule['destination'],'port',port])
-            run_fixed('/usr/sbin/ufw', cmd)
+            commands.append(cmd)
+        return commands
+
+    def validate_syntax(self,operation,rule,index):
+        for command in self.commands(operation,rule,index):
+            run_fixed('/usr/sbin/ufw',['--dry-run',*command])
+
+    def apply(self, operation, rule, index):
+        for command in self.commands(operation,rule,index):
+            run_fixed('/usr/sbin/ufw',command)
 
     def restore_files(self,snapshot):
         keys(snapshot, FILES)
@@ -296,6 +308,8 @@ class SafeApply:
                 if i == index or existing is None:
                     continue
                 require(not overlaps(rule,existing), 'Overlapping supported rule detected. Resolve conflict manually.')
+        self.backend.validate_syntax(operation,rule,index)
+        require(self.backend.snapshot()==snapshot and self.backend.status()==lines,'Firewall changed during preflight. Preview again.')
         now = self.clock()
         self.plans = {k:v for k,v in self.plans.items() if v['expires'] > now}
         require(len(self.plans) < 64, 'Too many active previews. Wait and retry.')

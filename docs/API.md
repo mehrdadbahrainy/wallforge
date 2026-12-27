@@ -1,4 +1,4 @@
-# WallForge v0.1.0 HTTP API
+# WallForge HTTP API (v0.1 read-only and v0.2 Safe Apply)
 
 All user-specific routes require a `__Host-wallforge-session` HTTPS-only cookie, Linux PAM authentication, and membership in `wallforge-admin` or `wallforge-viewer`. Membership is rechecked on every request.
 
@@ -13,7 +13,21 @@ All user-specific routes require a `__Host-wallforge-session` HTTPS-only cookie,
 | GET | `/api/host/users` | admin or viewer | Read-only local users and groups |
 | GET | `/api/audit` | admin only | Bounded in-memory activity records |
 
-No user or firewall mutation endpoints exist in this version. `POST /api/host/firewall` and similar requests are unsupported.
+The v0.1.0 release has no write endpoints. v0.2.0 adds the narrow Safe Apply routes below; `POST /api/host/firewall` remains unsupported, and Linux accounts, SSH and sudo stay read-only.
+
+## v0.2.0 Safe Apply API
+
+Every route below is admin-only and rechecks authorization. Every POST requires same-origin HTTPS and identity-bound antiforgery header. The root agent must be installed with native systemd, active UFW and a recoverable management path.
+
+| Method | Path | Payload | Result |
+|---|---|---|---|
+| GET | `/api/host/firewall/changes/pending` | none | `{pending:false}` or pending change ID, actor, epoch-seconds `deadlineUtc`, before/after rule lists |
+| POST | `/api/host/firewall/changes/preview` | `{operation,index,rule}` | actor-bound preview with `changeId`, old/new rule, expiry and protected ports |
+| POST | `/api/host/firewall/changes/apply` | `{changeId}` | pending change, before/after and confirm deadline |
+| POST | `/api/host/firewall/changes/confirm` | `{changeId}` | `{pending:false}` after committing unchanged post-image; initiating actor only |
+| POST | `/api/host/firewall/changes/rollback` | `{changeId}` | `{pending:false}` after restore; any authorized admin |
+
+`operation` is `create`, `update` or `delete`. For create, `index` is null; for update/delete, use current 1-based UFW numbered rule. `rule` is null for delete, otherwise a strict object: integer `family` 4 or 6, `action` `allow`/`deny`/`reject`, `protocol` `tcp`/`udp`, explicit `source`/`destination` IP/CIDRs of the chosen family, integer `portStart`/`portEnd`. Do not send shell text or extra fields. Preview cannot mutate host state; it expires after 120 seconds. Apply first writes an independent durable snapshot and opens a 90-second confirmation window. Check pending after interruptions. 401 unauthenticated/revoked, 403 forbidden, 400 malformed/CSRF, 409 conflict/validation/expired/busy, 503 agent unavailable/interrupted. Never retry applying an uncertain operation blindly: read pending and wait/recover. No externally exposed agent port. See [security boundary and test scope](V0.2.0_VALIDATION.md).
 
 ## Antiforgery flow
 

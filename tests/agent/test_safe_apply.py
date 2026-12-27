@@ -22,6 +22,7 @@ class Backend:
         return [line(i,r) for i,r in enumerate(self.list,1)]
     def snapshot(self):return {'rules':copy.deepcopy(self.list)}
     def protected_ports(self):return {22,2222,5443}
+    def validate_syntax(self,op,r,index):return None
     def apply(self,op,r,index):
         if op=='create':self.list.append(r)
         elif op=='update':self.list[index-1]=r
@@ -101,6 +102,10 @@ class SafeApplyTests(unittest.TestCase):
             with self.subTest(field=field),self.assertRaises(a.Rejected):self.preview(dict(rule(),**{field:value}))
         with self.assertRaises(a.Rejected):self.preview(dict(rule(),unknown='any'))
         cid,_=self.apply(rule(18080,6));self.change('confirm',cid);self.assertEqual(self.backend.list[-1],rule(18080,6))
+    def test_ufw_argv_exactly_scoped(self):
+        self.assertEqual(a.Backend.commands('create',rule(),None),[['allow','in','proto','tcp','from','0.0.0.0/0','to','0.0.0.0/0','port','18080']])
+        self.assertEqual(a.Backend.commands('delete',None,2),[['--force','delete','2']])
+        self.assertEqual(a.Backend.commands('update',rule(18081),2),[['--force','delete','2'],['insert','2','allow','in','proto','tcp','from','0.0.0.0/0','to','0.0.0.0/0','port','18081']])
     def test_parser(self):
         self.assertEqual(a.parse_rule('[ 2] 192.0.2.10 8000:8002/tcp   ALLOW IN   198.51.100.0/24'),dict(rule(8000),destination='192.0.2.10/32',source='198.51.100.0/24',portEnd=8002))
         self.assertIsNone(a.parse_rule('[ 1] OpenSSH    ALLOW IN   Anywhere'))

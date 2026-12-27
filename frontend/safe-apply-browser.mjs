@@ -64,12 +64,13 @@ try{
  const sorted=durations.slice().sort((a,b)=>a-b);const report={description:'Production Angular in Chromium, authenticated API contract fixtures, two forced GC per sample, 30 lifecycle cycles/wave and 10 Safe Apply workflows/wave; warmup wave excluded',samples,measuredCycles:durations.length,previewCount:previews,applied,confirmed,cancelled,p95Ms:sorted[Math.ceil(sorted.length*.95)-1]};
  await writeFile('safe-apply-browser-report.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));
  const baseline=samples[1];const last=samples.at(-1);
- assert.ok(last.heapBytes-baseline.heapBytes < 8*1024*1024,'Retained JS heap growth exceeded 8 MiB');
- assert.ok(last.nodes-baseline.nodes < 100,'DOM node retention exceeded 100');
+ assert.ok(last.heapBytes-baseline.heapBytes < 2*1024*1024,'Retained JS heap growth exceeded 2 MiB');
+ assert.ok(last.heapBytes < 12*1024*1024,'Absolute retained JS heap exceeds 12 MiB');
+ assert.ok(last.nodes-baseline.nodes < 40,'DOM node retention exceeded 40');
  assert.ok(last.documents-baseline.documents <= 1,'Detached document retention');
- assert.ok(last.jsEventListeners-baseline.jsEventListeners<50,'Listener retention exceeded 50');
+ assert.ok(last.jsEventListeners-baseline.jsEventListeners<20,'Listener retention exceeded 20');
  assert.ok(samples.every(x=>x.intervals===samples[0].intervals),'Component interval leaked on destruction');
- assert.ok(report.p95Ms<3500,'UI navigation/workflow p95 exceeded 3.5s');
+ assert.ok(report.p95Ms<1500,'UI navigation/workflow p95 exceeded 1.5s');
  await page.getByRole('button',{name:'Sign out'}).click();role='viewer';await login();await nav('Firewall');await page.getByText(before[0],{exact:true}).waitFor();assert.equal(await page.getByRole('heading',{name:'Firewall Safe Apply'}).count(),0);assert.equal(await page.getByRole('button',{name:'Preview change'}).count(),0);
  await page.close();console.log('PASS production-browser Safe Apply behavior, role boundary, lifecycle memory and latency');
 } finally{await browser.close();await new Promise(r=>server.close(r));}

@@ -1,7 +1,7 @@
 name: Stable readiness
 on:
   push:
-    branches: [main, test/stable-readiness, 'release/**', 'feature/v0.2.0-safe-apply']
+    branches: [main, test/stable-readiness, 'release/**']
   pull_request:
     branches: [main]
 permissions:
