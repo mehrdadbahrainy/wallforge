@@ -182,6 +182,12 @@ jobs:
       - run: node apt-catalogue-browser.mjs
       - run: node selected-package-metadata-browser.mjs
       - run: node package-transactions-browser.mjs
+      - run: node service-journal-browser.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: journal-ux-evidence
+          path: frontend/journal-ux-evidence/
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: package-transaction-ui-evidence

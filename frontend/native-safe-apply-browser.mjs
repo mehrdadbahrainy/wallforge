@@ -37,12 +37,14 @@ try {
  await page.getByRole('row').filter({hasText:'wallforge-api.service'}).waitFor();
  await page.getByRole('row').filter({hasText:'openssh-server'}).waitFor();
  await page.getByRole('row').filter({hasText:'openssh-server'}).getByRole('button',{name:'Logs'}).click();
- await page.getByRole('heading',{name:'Recent journal: ssh.service'}).waitFor();
+ await page.getByRole('dialog',{name:'Recent journal: ssh.service'}).waitFor();
+ await page.getByRole('dialog').locator('.journal-entry').first().or(page.getByRole('dialog').getByText('No journal entries reported for this unit.',{exact:true})).waitFor();
+ await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
  console.log('PASS actual installed service inventory, package catalogue and journal UI');
  await page.getByRole('button',{name:'Sign out'}).click();await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  console.log('PASS actual installed native production browser login, preview, apply, pending recovery and explicit rollback');
  await page.close();
 } catch(error) {
- console.error('Native UI diagnosis:',page?.url(),(await page?.locator('body').innerText().catch(()=>'unavailable'))?.replaceAll(password,'[redacted]').slice(0,2000));
+ console.error('Native UI diagnosis:',page?.url(),(await page?.locator('body').evaluate(body=>{const clone=body.cloneNode(true);clone.querySelectorAll('.journal-dialog').forEach(x=>x.remove());return clone.textContent;}).catch(()=>'unavailable'))?.replaceAll(password,'[redacted]').slice(0,2000));
  throw error;
 } finally {await browser.close();}

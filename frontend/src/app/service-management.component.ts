@@ -1,14 +1,14 @@
-import { Component, OnInit, OnDestroy, ViewEncapsulation, input, signal, computed, inject } from '@angular/core';
+import { Component, OnInit, OnDestroy, ViewEncapsulation, input, signal, computed, inject, ViewChild, ElementRef } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom, Subject, takeUntil } from 'rxjs';
 import { ServiceReads } from './service-reads';
+import { JournalEntry, filterJournal, isJournalUnit, journalTimeZone, parseJournal } from './service-journal-view';
 import { AptCatalogueComponent } from './apt-catalogue.component';
 import { PackageTransactionsComponent } from './package-transactions.component';
 
 import { ServiceUnit, UnitSortKey, UnitSort, defaultUnitSort, stateOptions, unitView, displayState, runtimeGroup } from './service-unit-view';
 interface ServicePackage {package:string;unit:string;installed:string;candidate:string;job:string[];metadataState?:'ready'|'retryable'|'unavailable';}
-interface ServiceLog {timestamp:string;message:string;}
 @Component({selector:'wf-service-management',standalone:true,providers:[ServiceReads],imports:[FormsModule,AptCatalogueComponent,PackageTransactionsComponent],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
 <section class="panel">
   <div class="section-toolbar">
@@ -36,7 +36,7 @@ interface ServiceLog {timestamp:string;message:string;}
           @else if(p.metadataState==='unavailable'){<p class="muted text-small" role="status">Package metadata unavailable. Inspect local APT.</p>}</td>
         @if(!readOnly()){<td>{{p.job.join(' / ')}}</td><td><div class="action-group">
           @if(canInstall(p)){@if(legacyInstall(p)){<button type="button" class="button outline compact" [disabled]="busy()||transactions.transactionBlocked()" (click)="choose(p.package,'install')">{{p.package==='ufw'?'Install UFW':'Install OpenSSH Server'}}</button><span class="text-small muted">Fixed initial install only</span>}@else {<button type="button" class="button outline compact" [disabled]="busy()||transactions.transactionBlocked()" (click)="transactions.previewInstall(p.package)">Preview install</button>}}
-          <button type="button" class="button outline compact" [disabled]="busy()" (click)="loadLogs(p.unit)">Logs</button>
+          @if(isJournalUnit(p.unit)){<button type="button" class="button outline compact" [disabled]="busy()" [attr.aria-label]="'Logs: '+p.unit" (click)="openJournal(p.unit,$event)">Logs</button>}
         </div></td>}</tr>
       } @empty {<tr><td class="empty-state" [attr.colspan]="readOnly()?3:5">No selected package records reported.</td></tr>}
       </tbody></table>
@@ -96,20 +96,37 @@ interface ServiceLog {timestamp:string;message:string;}
       <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()||transactions.isRunning()||transactions.readInProgress()||(s.action==='install'&&transactions.transactionBlocked())">{{s.action==='install'?'Confirm initial installation':'Apply service operation'}}</button><button type="button" class="button outline" (click)="selection.set(null)">Cancel</button></div>
     </div>
   }
-  @if(logUnit()){
-    <h3>Recent journal: {{logUnit()}}</h3>
-    <p class="muted">Last 50 bounded log entries, selected units only; sensitive content may remain. Do not copy externally.</p>
-    <div class="journal">@for(l of logs();track $index){<article class="journal-entry"><time>{{l.timestamp}}</time><pre>{{l.message}}</pre></article>} @empty {<p class="state-message">No journal entries reported for this unit.</p>}</div>
-  }
 </section>
+<dialog #journalDialog class="journal-dialog" aria-labelledby="service-journal-title" aria-describedby="service-journal-description" (cancel)="cancelJournal($event)" (close)="journalClosed()" (keydown)="journalKeydown($event)">
+  <div class="journal-dialog-header">
+    <div><h2 id="service-journal-title">Recent journal: <span class="mono">{{logUnit()}}</span></h2><p id="service-journal-description" class="muted text-small">Up to 50 recent entries from this selected service. Sensitive content may remain; review locally. Times shown in {{journalZone}}.</p></div>
+    <button #journalClose type="button" class="button outline" (click)="closeJournal()" autofocus>Close</button>
+  </div>
+  <div class="journal-dialog-body" tabindex="0" role="region" aria-label="Journal entries">
+    @if(logLoading()){<p role="status" class="state-message">Reading service journal…</p>}
+    @else if(logError()){<p role="alert" class="alert">{{logError()}}</p><button type="button" class="button outline" (click)="refreshJournal()">Retry journal</button>}
+    @else if(logs().length===0){<p class="state-message" role="status">No journal entries reported for this unit.</p><button type="button" class="button outline" (click)="refreshJournal()">Refresh journal</button>}
+    @else {
+      <div class="journal-dialog-tools">
+        <div class="filter-field"><label for="journal-filter">Filter loaded messages</label><input id="journal-filter" type="search" [ngModel]="logFilter()" (ngModelChange)="logFilter.set($event)" maxlength="128" placeholder="Search these entries"></div>
+        <button type="button" class="button outline" (click)="refreshJournal()">Refresh journal</button>
+      </div>
+      <p class="muted text-small" role="status">Showing {{filteredLogs().length}} of {{logs().length}} entries</p>
+      <div class="journal">@for(l of filteredLogs();track $index){<article class="journal-entry"><time [attr.datetime]="l.dateTime">{{l.displayTime}}</time><pre>{{l.message}}</pre></article>} @empty {<p class="state-message">No loaded messages match this filter.</p>}</div>
+    }
+  </div>
+</dialog>
 <wf-package-transactions #transactions [token]="token()" [deploymentMode]="deploymentMode()" [writeAllowed]="!readOnly()" [externalBusy]="legacyInstallPending()||legacyInstallRunning()" (operationFinished)="refresh()" />
 <wf-apt-catalogue [deploymentMode]="deploymentMode()" [transactionBlocked]="transactions.transactionBlocked()" (previewInstall)="transactions.previewInstall($event)" />`})
 export class ServiceManagementComponent implements OnInit,OnDestroy {
-  readonly token=input.required<string>();readonly deploymentMode=input("native");readonly loaded=signal(false);readonly loading=signal(false);readonly responseReadOnly=signal(false);readonly units=signal<ServiceUnit[]>([]);readonly packages=signal<ServicePackage[]>([]);readonly logs=signal<ServiceLog[]>([]);readonly logUnit=signal('');readonly filter=signal('');readonly error=signal('');readonly message=signal('');readonly busy=signal(false);readonly legacyInstallPending=signal(false);readonly acknowledged=signal(false);readonly selection=signal<{unit:string;action:string}|null>(null);
-  private destroyed=false;private readonly destroyed$=new Subject<void>();private readonly reads=inject(ServiceReads);
+  readonly token=input.required<string>();readonly deploymentMode=input("native");readonly loaded=signal(false);readonly loading=signal(false);readonly responseReadOnly=signal(false);readonly units=signal<ServiceUnit[]>([]);readonly packages=signal<ServicePackage[]>([]);readonly logs=signal<JournalEntry[]>([]);readonly logUnit=signal('');readonly logLoading=signal(false);readonly logError=signal('');readonly logFilter=signal('');readonly filteredLogs=computed(()=>filterJournal(this.logs(),this.logFilter()));readonly journalZone=journalTimeZone;readonly isJournalUnit=isJournalUnit;readonly filter=signal('');readonly error=signal('');readonly message=signal('');readonly busy=signal(false);readonly legacyInstallPending=signal(false);readonly acknowledged=signal(false);readonly selection=signal<{unit:string;action:string}|null>(null);
+  private destroyed=false;private journalTrigger?:HTMLElement;private logGeneration=0;private readonly logCancelled$=new Subject<void>();
+  @ViewChild('journalDialog') private journalDialog?:ElementRef<HTMLDialogElement>;
+  @ViewChild('journalClose') private journalClose?:ElementRef<HTMLButtonElement>;
+  private readonly destroyed$=new Subject<void>();private readonly reads=inject(ServiceReads);
   constructor(private readonly http:HttpClient){}
   ngOnInit():void{void this.refresh();}
-  ngOnDestroy():void{this.destroyed=true;this.destroyed$.next();this.destroyed$.complete();}
+  ngOnDestroy():void{this.destroyed=true;this.closeJournal();this.logCancelled$.complete();this.destroyed$.next();this.destroyed$.complete();}
   readOnly():boolean{return (!["native","docker-writable-lab"].includes(this.deploymentMode()))||this.responseReadOnly();}
   readonly runtimeFilter=signal('');readonly loadFilter=signal('');readonly bootFilter=signal('');
   readonly sort=signal<UnitSort>(defaultUnitSort);
@@ -125,9 +142,9 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
   async refresh():Promise<void>{
     if(this.busy()||this.destroyed)return;
     this.busy.set(true);this.loading.set(true);this.loaded.set(false);this.error.set('');this.message.set('');
-    this.units.set([]);this.packages.set([]);this.logs.set([]);this.logUnit.set('');this.selection.set(null);
+    this.units.set([]);this.packages.set([]);this.selection.set(null);
     try{const data=await firstValueFrom(this.reads.read(()=>this.http.get<{units:ServiceUnit[];catalog:ServicePackage[];readOnly?:boolean}>('/api/host/services/inventory')).pipe(takeUntil(this.destroyed$)));
-      if(!this.destroyed){this.units.set(data.units);this.packages.set(data.catalog);this.responseReadOnly.set(data.readOnly===true);this.legacyInstallPending.set(false);this.loaded.set(true);}
+      if(!this.destroyed){this.units.set(data.units);this.packages.set(data.catalog);this.responseReadOnly.set(data.readOnly===true);if(this.readOnly())this.closeJournal();this.legacyInstallPending.set(false);this.loaded.set(true);}
     }catch(e){this.showError(e);}finally{this.busy.set(false);this.loading.set(false);}
   }
   legacyInstall(p:ServicePackage):boolean{return ['ufw','openssh-server'].includes(p.package);}
@@ -135,5 +152,38 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
   canInstall(p:ServicePackage):boolean{return (p.metadataState==='ready'||(!this.legacyInstall(p)&&p.metadataState===undefined))&&p.installed==='(none)'&&p.candidate!=='(none)'&&p.candidate!=='unknown'&&p.candidate!==''&&!this.legacyInstallPending()&&!this.legacyInstallRunning();}
   choose(unit:string,action:string):void{if(this.readOnly()||!this.loaded()||(action==='install'&&!this.packages().some(p=>p.package===unit&&this.legacyInstall(p)&&p.metadataState==='ready'&&this.canInstall(p))))return;this.selection.set({unit,action});this.acknowledged.set(false);}
   async apply():Promise<void>{const s=this.selection();if(!s||!this.acknowledged()||this.reads.reading()||this.busy()||this.readOnly()||!this.loaded()||(s.action==='install'&&!this.packages().some(p=>p.package===s.unit&&this.legacyInstall(p)&&p.metadataState==='ready'&&this.canInstall(p))))return;this.busy.set(true);if(s.action==='install')this.legacyInstallPending.set(true);this.error.set('');this.message.set('');try{await firstValueFrom(this.http.post('/api/host/services/action',{...s,acknowledged:true},{headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));if(!this.destroyed){this.selection.set(null);this.message.set('Operation accepted. Verify resulting service or package state.');}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
-  async loadLogs(unit:string):Promise<void>{if(this.busy()||this.destroyed||this.readOnly()||!this.loaded())return;this.busy.set(true);this.error.set('');this.logs.set([]);this.logUnit.set('');try{const result=await firstValueFrom(this.reads.read(()=>this.http.get<{entries:ServiceLog[]}>('/api/host/services/logs',{params:{unit}})).pipe(takeUntil(this.destroyed$)));if(!this.destroyed){this.logs.set(result.entries);this.logUnit.set(unit);}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
+  openJournal(unit:string,event:Event):void{
+    if(this.busy()||this.destroyed||this.readOnly()||!this.loaded()||!isJournalUnit(unit))return;
+    const dialog=this.journalDialog?.nativeElement;if(!dialog||dialog.open)return;
+    this.journalTrigger=event.currentTarget instanceof HTMLElement?event.currentTarget:undefined;
+    this.logUnit.set(unit);this.logFilter.set('');this.logs.set([]);this.logError.set('');this.logLoading.set(true);
+    dialog.showModal();this.journalClose?.nativeElement.focus();void this.refreshJournal();
+  }
+  journalKeydown(event:KeyboardEvent):void{
+    const dialog=this.journalDialog?.nativeElement;if(event.key!=='Tab'||!dialog?.open)return;
+    const focusable=Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),[tabindex="0"]')).filter(e=>e.getClientRects().length>0);
+    if(!focusable.length)return;
+    const active=document.activeElement,first=focusable[0],last=focusable[focusable.length-1];
+    if(event.shiftKey&&active===first||!event.shiftKey&&active===last||!dialog.contains(active)){
+      event.preventDefault();(event.shiftKey?last:first).focus();
+    }
+  }
+  cancelJournal(event:Event):void{event.preventDefault();this.closeJournal();}
+  closeJournal():void{const dialog=this.journalDialog?.nativeElement;if(dialog?.open)dialog.close();this.journalClosed();}
+  journalClosed():void{
+    if(this.journalDialog?.nativeElement.open)return;
+    this.logGeneration++;this.logCancelled$.next();this.logs.set([]);this.logUnit.set('');this.logLoading.set(false);this.logError.set('');this.logFilter.set('');
+    const trigger=this.journalTrigger;this.journalTrigger=undefined;
+    if(!this.destroyed&&trigger){if(trigger.isConnected)trigger.focus({preventScroll:true});else document.getElementById('service-inventory-heading')?.focus();}
+  }
+  async refreshJournal():Promise<void>{
+    const unit=this.logUnit();if(this.destroyed||this.readOnly()||!isJournalUnit(unit)||!this.journalDialog?.nativeElement.open)return;
+    const generation=++this.logGeneration;this.logCancelled$.next();this.logLoading.set(true);this.logError.set('');this.logs.set([]);
+    const current=()=>!this.destroyed&&this.logGeneration===generation&&this.journalDialog?.nativeElement.open===true&&!this.readOnly();
+    try{
+      const result=await firstValueFrom(this.reads.read(()=>this.http.get<unknown>('/api/host/services/logs',{params:{unit}})).pipe(takeUntil(this.logCancelled$),takeUntil(this.destroyed$)));
+      if(!current())return;const entries=parseJournal(result);if(entries===null){this.logError.set('Invalid or incomplete journal response. Retry journal.');return;}this.logs.set(entries);
+    }catch(e){if(current())this.logError.set(e instanceof HttpErrorResponse&&typeof e.error?.error==='string'?e.error.error:'Service journal unavailable. Retry journal.');}
+    finally{if(current())this.logLoading.set(false);}
+  }
 }

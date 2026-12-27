@@ -11,7 +11,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads'];
+const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -94,6 +94,9 @@ try {
     await new Promise(r=>setTimeout(r,25));a.unsubscribe();b.unsubscribe();await new Promise(r=>setTimeout(r,350));assert.equal(attempts,1);assert.equal(second,0);assert.equal(queue.reading(),false);
     assert.equal(await firstValueFrom(queue.read(()=>of('fresh'))),'fresh');assert.equal(queue.reading(),false);
   });
+  const {journalTime,parseJournal,filterJournal,isJournalUnit}=await import(pathToFileURL(resolve(cache,'service-journal-view.mjs')).href);
+  await test('journal microsecond UTC instant and explicit offset are readable; malformed time unavailable',()=>{const t=journalTime('1798380000123456');assert.equal(t.dateTime,new Date(1798380000123).toISOString());assert.notEqual(t.displayTime,'1798380000123456');assert.equal(journalTime('2026-12-27T14:00:00Z').dateTime,'2026-12-27T14:00:00.000Z');assert.deepEqual(journalTime('bad'),{displayTime:'Time unavailable',dateTime:null});assert.equal(journalTime('99999999999999999999').dateTime,null);});
+  await test('journal bound, malformed state, exact selected units and local filter',()=>{assert.equal(isJournalUnit('ssh.service'),true);assert.equal(isJournalUnit('ssh.socket'),false);assert.equal(isJournalUnit('nginx.service;id'),false);assert.deepEqual(parseJournal({entries:[]}),[]);assert.equal(parseJournal({entries:Array(51).fill({timestamp:'1',message:'a'})}),null);assert.equal(parseJournal({entries:[{timestamp:123,message:'x'}]}),null);const entries=parseJournal({entries:[{timestamp:'1',message:'Started Nginx'},{timestamp:'bad',message:'Stopped'}]});assert.equal(filterJournal(entries,' NGINX ').length,1);assert.equal(entries.length,2);});
   function fixture(status) {
     const http = {
       get: () => of({ token: 'test-only-token' }),

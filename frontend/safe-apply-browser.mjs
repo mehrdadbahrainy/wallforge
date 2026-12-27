@@ -66,7 +66,7 @@ try{
   for(let i=0;i<30;i++){
    const start=performance.now();await openFirewall();
    if(i%3===0){await begin();await finish(i%2===0);}
-   if(i%3===0){await nav('Services');await page.getByRole('row').filter({hasText:'nginx.service'}).waitFor();await page.getByRole('button',{name:'Logs',exact:true}).click();await page.getByText('Fixture journal entry 49',{exact:true}).waitFor();}
+   if(i%3===0){await nav('Services');await page.getByRole('row').filter({hasText:'nginx.service'}).waitFor();await page.getByRole('button',{name:/^Logs:/}).click();await page.getByText('Fixture journal entry 49',{exact:true}).waitFor();await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();}
    await nav('Local users');await page.getByRole('heading',{name:'Local users',exact:true}).waitFor();
    if(i%3===0){await nav('Activity');await page.getByRole('heading',{name:'Persistent firewall audit'}).waitFor();await page.getByRole('row').filter({hasText:'confirmed'}).last().waitFor();assert.equal(await page.getByRole('row').filter({hasText:'confirmed'}).count(),100);}
    await nav('Overview');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
@@ -98,7 +98,7 @@ try{
  await page.waitForFunction(()=>document.querySelector('main.content').scrollTop>350);
  const labScrolled=await labGeometry();assert.deepEqual(labScrolled.header,labInitial.header);assert.deepEqual(labScrolled.nav,labInitial.nav);assert.equal(labScrolled.documentScroll,0);
 
- assert.equal(await page.getByRole('button',{name:'Install',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Logs',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Install',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:/^Logs:/}).count(),0);
  await page.getByLabel('Filter services').fill('does-not-exist');await page.getByText('No services match the filter.',{exact:true}).waitFor();
  labInventory='unavailable';await page.getByRole('button',{name:'Refresh services'}).click();await page.getByText('Docker lab service inventory unavailable.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('table').count(),0);await page.getByText('No service information is available. Refresh to retry.',{exact:true}).waitFor();

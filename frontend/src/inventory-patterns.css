@@ -37,3 +37,18 @@ th[aria-sort] .sort-heading [aria-hidden=true]{color:var(--accent)}
 }
 @media(max-width:900px){.unit-filter-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.unit-filter-fields .filter-field:is(:first-child,:last-child){grid-column:1/-1}}
 @media(max-width:700px){.filter-toolbar{align-items:stretch}.filter-field{width:100%}.package-details summary .text-small{float:none;display:block;padding-left:16px}}
+
+/* Selected journal is a native modal top-layer panel, not below the units table. */
+.journal-dialog{box-sizing:border-box;width:min(760px,calc(100vw - 24px));max-width:100%;max-height:min(82dvh,760px);margin:auto;padding:0;overflow:hidden;background:var(--panel);color:var(--text);border:1px solid var(--control);border-radius:var(--r-md);box-shadow:0 12px 40px rgb(0 0 0 / .45)}
+.journal-dialog:not([open]){display:none}
+.journal-dialog[open]{display:flex;flex-direction:column}
+.journal-dialog::backdrop{background:rgb(0 0 0 / .55)}
+.journal-dialog-header{display:flex;flex:0 0 auto;align-items:flex-start;justify-content:space-between;gap:12px;padding:20px;border-bottom:1px solid var(--border)}
+.journal-dialog-header h2{margin-bottom:8px;font-size:1.15rem;overflow-wrap:anywhere}
+.journal-dialog-header p{margin:0}
+.journal-dialog-body{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:20px}
+.journal-dialog-tools{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.journal-dialog-tools .filter-field{flex:1;min-width:min(180px,100%)}
+.journal-dialog-tools input{width:100%;min-width:0}
+.journal-dialog-body .journal{margin-top:0}
+@media (max-width:600px){.journal-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}.journal-dialog-header,.journal-dialog-body{padding:12px}.journal-dialog-header .button{flex:none}.journal-dialog-header h2{font-size:1rem}.journal-dialog-tools{gap:8px}}

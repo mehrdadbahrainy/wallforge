@@ -1,5 +1,10 @@
 # Changelog
 
+## [Development — selected journal UX, unpublished]
+
+### Fixed
+- [#45](https://github.com/mehrdadbahrainy/wallforge/issues/45): selected Logs opens an immediately visible accessible native modal with correct service title, bounded 50 entries, human-readable local time and timezone, local text filter, explicit loading/empty/error/retry, wrap, keyboard focus/Escape/close and cancelled stale reads. Existing role/mode and selected-unit authorization remain unchanged; current local 0.3.3 artifact not modified.
+
 ## [Unreleased — experimental local 0.3.3 stabilization]
 
 ### Fixed
