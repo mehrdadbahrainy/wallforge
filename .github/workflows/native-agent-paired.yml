@@ -1,0 +1,143 @@
+name: Same-VM agent response paired diagnostic (no product changes)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-agent-paired.yml'
+      - 'tests/paired-diagnostics/**'
+permissions:
+  contents: read
+jobs:
+  package:
+    name: ${{ matrix.arm }} exact package
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: baseline
+            commit: bd338cd7b8fa7bb4f73a5353f2374e786792f307
+          - arm: fix
+            commit: 4ea969072c7344708caf23a7f290ef01e850db5e
+    env:
+      EXPECTED_SOURCE: ${{ matrix.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.commit }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build candidate once
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          test "$(python3 ops/check-version.py)" = "0.3.1"
+          dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -o preview/api
+          (cd frontend && npm ci --no-audit --no-fund && npm run build)
+          mkdir -p preview/api/wwwroot
+          cp -a frontend/dist/wallforge/browser/. preview/api/wwwroot/
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc libpam0g-dev
+          gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          cp ops/pam.d/wallforge preview/pam-wallforge
+          cp ops/sudoers.d/wallforge preview/sudoers-wallforge
+          cp ops/local-preview/install.sh preview/install.sh
+          cp ops/ubuntu/install.sh preview/install-ubuntu.sh
+          cp ops/docker-writable/install.sh preview/install-docker-writable.sh
+          cp ops/docker-writable/launch.py preview/launch-docker-writable.py
+          cp tests/e2e/docker-writable-acceptance.py tests/e2e/safe-apply-native.py preview/
+          bash -n preview/install-docker-writable.sh
+          cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
+          cp ops/agent/wallforge-agent.py ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
+          cp VERSION preview/VERSION.txt
+          bash -n preview/install-ubuntu.sh
+          bash -n preview/install.sh
+          test -x preview/api/WallForge.Api
+          test -f preview/api/wwwroot/index.html
+          printf '%s\n' "$EXPECTED_SOURCE" > preview/SOURCE_COMMIT.txt
+          tar -czf wallforge-v0.3.1-linux-x64.tar.gz -C preview .
+          sha256sum wallforge-v0.3.1-linux-x64.tar.gz > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paired-${{ matrix.arm }}-exact
+          path: |
+            wallforge-v0.3.1-linux-x64.tar.gz
+            SHA256SUMS.txt
+          if-no-files-found: error
+  paired:
+    name: Same runner, same disposable VM balanced ABBA BAAB
+    runs-on: ubuntu-24.04
+    needs: package
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: paired-baseline-exact
+          path: baseline
+      - uses: actions/download-artifact@v4
+        with:
+          name: paired-fix-exact
+          path: fix
+      - name: Verify identical source dependencies/assets and run paired native trial
+        run: |
+          set -euo pipefail
+          (cd baseline && sha256sum -c SHA256SUMS.txt)
+          (cd fix && sha256sum -c SHA256SUMS.txt)
+          sudo snap install multipass
+          sudo snap start multipass.multipassd
+          ready=0
+          for i in $(seq 1 60); do
+            if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list; then ready=1; break; fi
+            sleep 5
+          done
+          test "$ready" = 1
+          sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
+          m() { sudo multipass exec wf-native -- "$@"; }
+          m cloud-init status --wait
+          for arm in baseline fix; do
+            sudo multipass transfer "$arm/wallforge-v0.3.1-linux-x64.tar.gz" "wf-native:/tmp/wf-paired-$arm.tar.gz"
+            sudo multipass transfer "$arm/SHA256SUMS.txt" "wf-native:/tmp/wf-paired-$arm.SHA256SUMS.txt"
+            # Both archive digests were independently verified on the runner; verify exact transferred bytes again.
+            expected=$(awk '{print $1}' "$arm/SHA256SUMS.txt")
+            test "$(m sha256sum "/tmp/wf-paired-$arm.tar.gz" | awk '{print $1}')" = "$expected"
+            m mkdir "/tmp/wf-paired-$arm"
+            m tar -xzf "/tmp/wf-paired-$arm.tar.gz" -C "/tmp/wf-paired-$arm"
+          done
+          test "$(m cat /tmp/wf-paired-baseline/SOURCE_COMMIT.txt)" = bd338cd7b8fa7bb4f73a5353f2374e786792f307
+          test "$(m cat /tmp/wf-paired-fix/SOURCE_COMMIT.txt)" = 4ea969072c7344708caf23a7f290ef01e850db5e
+          # Seed once using the official exact baseline native installer. No apt/install operations during trial swaps.
+          m sudo bash /tmp/wf-paired-baseline/install-ubuntu.sh
+          m sudo apt-get install -y --no-install-recommends nginx python3 util-linux
+          m sudo systemctl start nginx.service
+          m sudo systemctl stop nginx.service
+          m sudo systemctl start nginx.service
+          m sudo systemctl restart nginx.service
+          m sudo systemctl stop nginx.service
+          sudo multipass transfer tests/paired-diagnostics/paired-native-agent-response.py wf-native:/var/tmp/paired-native-agent-response.py
+          sudo multipass transfer tests/paired-diagnostics/workload.py wf-native:/var/tmp/workload.py
+          m cp /tmp/wf-paired-baseline/safe-apply-native.py /var/tmp/safe-apply-native.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/paired-native-agent-response.py
+      - name: Preserve paired evidence, including strict failures
+        if: always()
+        run: |
+          mkdir -p evidence
+          cp baseline/SHA256SUMS.txt evidence/baseline-SHA256SUMS.txt 2>/dev/null || true
+          cp fix/SHA256SUMS.txt evidence/fix-SHA256SUMS.txt 2>/dev/null || true
+          if sudo multipass list | grep -q '^wf-native '; then
+            sudo multipass exec wf-native -- sudo cat /var/tmp/wf17-evidence/native-memory.jsonl > evidence/paired-native-memory.jsonl || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-agent-paired-evidence
+          path: evidence/
+          if-no-files-found: warn
+      - name: Destroy only disposable comparison VM
+        if: always()
+        run: |
+          if sudo multipass list | grep -q '^wf-native '; then sudo multipass delete --purge wf-native; fi

@@ -76,4 +76,4 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 - [Release notes](docs/RELEASE_NOTES_v0.1.0.md), [test report](docs/TEST_REPORT_v0.1.0.md), [CI status](docs/CI_STATUS_v0.1.0.md), [release checklist](docs/RELEASE_CHECKLIST_v0.1.0.md)
 - [Roadmap](docs/ROADMAP.md) and [release reconciliation](docs/RELEASE_RECONCILIATION_2026-12-27.md)
 
-Historical RC1 and RC2 Docker laboratory guides are kept separately; use the stable native guide for new installations. Previous release assets and tags are unchanged.
+[Docker lab read-only inventory (development candidate, #10)](docs/DOCKER_LAB_READONLY.md) documents the candidate-only compatibility scope. Historical RC1 and RC2 Docker laboratory guides are kept separately; use the stable native guide for new installations. Previous release assets and tags are unchanged.

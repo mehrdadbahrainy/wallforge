@@ -178,6 +178,12 @@ jobs:
       - run: npm install --no-save --package-lock=false playwright@1.58.2
       - run: npx playwright install --with-deps chromium
       - run: node browser-readiness.mjs
+      - run: node visual-system-browser.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-visual-system-evidence
+          path: frontend/visual-review-evidence/
+          if-no-files-found: error
   combined-api-coverage:
     runs-on: ubuntu-24.04
     needs: [api-coverage, api-platform-coverage]

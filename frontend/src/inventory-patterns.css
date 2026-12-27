@@ -1,0 +1,27 @@
+/* Optional, reusable inventory patterns. Loaded only with the noncritical
+   inventory presentation; core design tokens and controls remain global. */
+.filter-toolbar{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+.filter-summary{color:var(--muted);font-size:.85rem}
+.filter-control svg{flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.journal{display:grid;gap:8px}
+.journal-entry{background:var(--field);padding:11px 13px;border:1px solid var(--border);border-radius:var(--r-sm);min-width:0}
+.journal{margin-top:12px}
+.journal-entry time{display:block;color:var(--subtle);font:.78rem var(--mono);margin-bottom:5px;overflow-wrap:anywhere}
+.journal-entry pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);font:.84rem/1.5 var(--mono)}
+.package-details{margin:16px 0;border:1px solid var(--border);border-radius:var(--r-sm);padding:12px}
+.package-details summary{cursor:pointer;color:var(--text);font-weight:700}
+.package-details summary .text-small{font-weight:500;float:right}
+.package-details[open] summary{margin-bottom:8px}
+.service-inventory{min-width:0}
+.filter-toolbar{align-items:flex-end;flex-wrap:wrap;margin:16px 0 12px}
+.filter-toolbar h3{margin:0}
+.filter-field{display:grid;gap:4px;width:min(100%,350px);min-width:0}
+.filter-control{position:relative;display:flex;align-items:center;min-width:0;gap:8px}
+.filter-control svg{position:absolute;left:12px;top:13px;width:18px;height:18px;color:var(--subtle);pointer-events:none}
+.filter-control input{padding-left:39px;flex:1}
+.filter-control input::-webkit-search-cancel-button{display:none}
+@media(min-width:1101px){
+ .service-inventory .filter-toolbar{position:sticky;top:0;z-index:2;background:var(--panel);height:var(--inventory-toolbar);margin-bottom:0;padding:8px 0;flex-wrap:nowrap}
+ .service-inventory .sticky-table th{top:var(--inventory-toolbar)}
+}
+@media(max-width:700px){.filter-toolbar{align-items:stretch}.filter-field{width:100%}.package-details summary .text-small{float:none;display:block;padding-left:16px}}
