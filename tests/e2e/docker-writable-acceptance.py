@@ -154,6 +154,41 @@ for family in (4,6):
         admin.change('rollback',cid);typed_kernel(False);assert snapshot()==before and native.DISABLED.read_bytes()==saved
         typed_row('rule-discard');assert snapshot()==before and not native.DISABLED.exists()
 evidence('actual isolated Docker typed IPv4/IPv6 source/destination selector kernel matches, protected/any/source-only refused, exact dual lifecycle rollback')
+# P2A host direction/explicit interface; kernel scope only here. Native
+# guest supplies independent packet topology. Dedicated lab interface only.
+scopes=caps['directionSelectors']
+assert scopes['available'] and scopes['interfaceAvailable'] and not scopes['routeAvailable']
+assert 'eth0' in {x['name'] for x in scopes['interfaces']}
+for family in (4,6):
+    for proto in ('tcp','udp'):
+        incoming=dict(rule(family=family),protocol=proto,direction='in',interface='eth0')
+        outgoing=dict(incoming,action='deny',source=incoming['destination'],destination=incoming['source'],
+                      direction='out',portStart=None,portEnd=None,sourcePorts=[[25000,25009]],destinationPorts=[[18140,18140]])
+        for bad in (dict(incoming,interface='eth0+'),dict(incoming,direction='route'),
+                    dict(outgoing,sourcePorts=[]),dict(outgoing,sourcePorts=[[22,22]]),dict(outgoing,destinationPorts=[[5443,5443]])):
+            admin.preview(bad,status=409)
+        for r in (incoming,outgoing):
+            def scoped_kernel(expected):
+                direction=r['direction'];args=['iptables' if family==4 else 'ip6tables','-C',
+                    ('ufw' if family==4 else 'ufw6')+'-user-'+('input' if direction=='in' else 'output'),
+                    '-i' if direction=='in' else '-o','eth0','-p',proto,'-s',r['source'],'-d',r['destination']]
+                if direction=='in':args+=['--dport','18080','-j','ACCEPT']
+                else:args+=['-m','multiport','--dports','18140','-m','multiport','--sports','25000:25009','-j','DROP']
+                result=system(*args,check=False);assert result.returncode==(0 if expected else 1),(args,result.returncode,result.stderr)
+            def scoped_row(op,commit=True):
+                inv=admin.call('/api/host/firewall/rules');row=next(x for x in inv['rules'] if x['rule']==r)
+                preview=admin.call(native.PREFIX+'preview',dict(operation=op,index=row['position'],rule=None,snapshot=inv['snapshot'],identity=row['identity']))
+                assert preview['interfaceBindings']['eth0']>0
+                cid=preview['changeId'];admin.change('apply',cid)
+                if commit:admin.change('confirm',cid)
+                return cid
+            changes('create',r);scoped_kernel(True)
+            scoped_row('rule-disable');scoped_kernel(False)
+            saved=native.DISABLED.read_bytes();assert snapshot()==before
+            cid=scoped_row('rule-enable',False);scoped_kernel(True)
+            admin.change('rollback',cid);scoped_kernel(False);assert snapshot()==before and native.DISABLED.read_bytes()==saved
+            scoped_row('rule-discard');assert snapshot()==before and not native.DISABLED.exists()
+evidence('actual isolated Docker host INPUT/OUTPUT interface kernel scope and exact desired dual lifecycle, protected both ports and unsupported route refused')
 for family in (4,6):
     kernel_rule(18080,family,False)
     changes('create',rule(family=family));kernel_rule(18080,family,True)

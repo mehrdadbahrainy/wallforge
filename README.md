@@ -15,6 +15,8 @@ WallForge is an early-stage, open-source web application for **safe Ubuntu firew
 > Not independently security audited. Use a recoverable Ubuntu host and trusted access only. The API listens on loopback HTTPS; never expose it directly on the Internet.
 
 ## Unreleased UFW development
+P2A [host input/output and exact existing interface selectors](docs/UFW_CAPABILITIES.md) (#75) is a separate backend draft after P1. Outbound requires both bounded TCP/UDP port sets excluding management/SSH, no route/forwarding configuration or default-policy changes; interface identity revalidated through confirmation. Route/FORWARD is separate planned P2B, not yet available. UI/Windows qualification separate.
+
 P1 [typed source/destination numeric TCP/UDP selector sets](docs/UFW_CAPABILITIES.md) (#70) is a separate backend draft after P0. Existing public release and deployed candidates are unchanged. Expanded selectors require the qualified UFW package, preserve management/SSH protection and Safe Apply recovery; P1 UI and installed Windows tests are separate. No arbitrary rule strings, named services, interface/route or framework mutation.
 
 ## Architecture

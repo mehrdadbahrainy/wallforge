@@ -133,7 +133,32 @@ def selector_text(ports):
     return ','.join(str(a) if a==b else f'{a}:{b}' for a,b in ports) or 'any'
 
 
+def rule_direction(rule):
+    return rule.get('direction','in')
+
+
+def rule_interface(rule):
+    return rule.get('interface')
+
+
+def scoped_rule(rule):
+    return rule is not None and (rule_direction(rule)!='in' or rule_interface(rule) is not None)
+
+
+def valid_interface(value):
+    return isinstance(value,str) and value!='lo' and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,14}',value) is not None
+
+
 def affects_protected(rule,protected):
+    # Outbound packets may be management replies (local source port) or
+    # management requests (remote destination port). Never infer a safe
+    # management client network or depend on conntrack/default policy.
+    if rule_direction(rule)=='out':
+        if rule['protocol'] not in ('tcp','udp'):return bool(protected)
+        for side in ('source','destination'):
+            ports=selector_ports(rule,side)
+            if not ports or any(a<=port<=b for a,b in ports for port in protected):return bool(protected)
+        return False
     if rule['protocol'] in PORTLESS_PROTOCOLS:return False
     dest=selector_ports(rule,'destination')
     if not dest:return bool(protected)
@@ -146,13 +171,13 @@ def port_display(rule,side='destination'):
 
 
 def expanded_rule(rule):
-    return rule is not None and ('sourcePorts' in rule or rule['protocol'] not in ('tcp','udp') or rule['portStart'] is None)
+    return rule is not None and (scoped_rule(rule) or 'sourcePorts' in rule or rule['protocol'] not in ('tcp','udp') or rule['portStart'] is None)
 
 
-def rule_capabilities(version):
+def rule_capabilities(version,interfaces=None):
     enabled=version==QUALIFIED_UFW_VERSION
     return dict(qualifiedUfwVersion=QUALIFIED_UFW_VERSION,observedUfwVersion=version,
-        expandedAvailable=enabled,portSelectors=dict(available=enabled,protocols=['tcp','udp'],maxUnitsPerSelector=15,rangeUnits=2,sourceOptional=True,destinationRequired=True,numericOnly=True),actions=['allow','deny','reject'],direction='in',
+        expandedAvailable=enabled,directionSelectors=dict(available=enabled,directions=['in','out'],outboundRequiresBothPorts=True,routeAvailable=False,interfaceAvailable=enabled and interfaces is not None,interfaces=[dict(name=n,index=i) for n,i in sorted((interfaces or {}).items())]),portSelectors=dict(available=enabled,protocols=['tcp','udp'],maxUnitsPerSelector=15,rangeUnits=2,sourceOptional=True,destinationRequired=True,numericOnly=True),actions=['allow','deny','reject'],direction='in',
         protocols=[dict(protocol=proto,families=[4,6],selector='destination-single-or-range',available=True)
                    for proto in ('tcp','udp')]+
                   [dict(protocol='any',families=[4,6],selector='destination-single-tcp-udp',available=enabled)]+
@@ -165,7 +190,15 @@ def normalized_rule(data, protected):
     legacy=('family','action','protocol','source','destination','portStart','portEnd')
     require(isinstance(data,dict),'Invalid request fields.')
     extended='sourcePorts' in data or 'destinationPorts' in data
-    keys(data,legacy+('sourcePorts','destinationPorts') if extended else legacy)
+    scoped='direction' in data or 'interface' in data
+    fields=legacy+ (('sourcePorts','destinationPorts') if extended else ())+(('direction','interface') if scoped else ())
+    keys(data,fields)
+    if scoped:
+        require(data['direction'] in ('in','out'),'Unsupported host rule direction.')
+        require(data['interface'] is None or valid_interface(data['interface']),'Invalid or unsupported interface.')
+        if data['direction']=='in' and data['interface'] is None:
+            data={k:v for k,v in data.items() if k not in ('direction','interface')}
+            scoped=False
     family = data['family']
     require(type(family) is int and family in (4, 6), 'Choose IPv4 or IPv6.')
     require(data['action'] in ('allow', 'deny', 'reject'), 'Unsupported action.')
@@ -181,7 +214,7 @@ def normalized_rule(data, protected):
         # Preserve version-1 records and canonical legacy identity where the
         # exact old schema already represents the selector.
         if not source_ports and len(destination_ports)<=1:
-            data={k:v for k,v in data.items() if k in legacy}
+            data={k:v for k,v in data.items() if k in legacy or k in ('direction','interface')}
             data['portStart'],data['portEnd']=destination_ports[0] if destination_ports else (None,None)
         else:
             data=dict(data,sourcePorts=source_ports,destinationPorts=destination_ports)
@@ -238,9 +271,22 @@ def projection_matches(line,rule):
     Normalize explicit addresses; names, comments, interfaces and other
     presentation variants are intentionally not editable in this phase.
     """
-    match=re.fullmatch(r'\[\s*\d+\]\s+(.+?)\s+(ALLOW|DENY|REJECT) IN\s{2,}(.+)',line)
-    if not match or match[2].lower()!=rule['action']:return False
-    dest,source=match[1],match[3]
+    match=re.fullmatch(r'\[\s*\d+\]\s+(.+?)\s+(ALLOW|DENY|REJECT) (IN|OUT)\s{2,}(.+)',line)
+    if not match or match[2].lower()!=rule['action'] or match[3].lower()!=rule_direction(rule):return False
+    dest,source=match[1],match[4]
+    direction,iface=rule_direction(rule),rule_interface(rule)
+    if direction=='out':
+        suffix=re.search(r'\s+\(out\)$',source)
+        if suffix is None:return False
+        source=source[:suffix.start()]
+    if iface is not None:
+        token=' on '+iface
+        if direction=='in':
+            if not dest.endswith(token):return False
+            dest=dest[:-len(token)]
+        else:
+            if not source.endswith(token):return False
+            source=source[:-len(token)]
     family,proto=rule['family'],rule['protocol']
     wildcard='0.0.0.0/0' if family==4 else '::/0'
     both_any=rule['source']==rule['destination']==wildcard
@@ -279,7 +325,7 @@ def expected_rule_bodies(rule,dport,dst,src):
     The tuple is authoritative only if every persisted kernel command matches.
     """
     proto,action=rule['protocol'],rule['action']
-    chain='ufw6-user-input' if rule['family']==6 else 'ufw-user-input'
+    chain=('ufw6' if rule['family']==6 else 'ufw')+'-user-'+('output' if rule_direction(rule)=='out' else 'input')
     dest,source=selector_ports(rule,'destination'),selector_ports(rule,'source')
     actual_protocols=('tcp','udp') if proto=='any' and dest else (None if proto=='any' else proto,)
     # UFW uses multiport for BOTH sides if either side is a range/list.
@@ -287,6 +333,8 @@ def expected_rule_bodies(rule,dport,dst,src):
     bodies=[]
     for protocol in actual_protocols:
         expected=['-A',chain]
+        iface=rule_interface(rule)
+        if iface is not None:expected+=['-o' if rule_direction(rule)=='out' else '-i',iface]
         if protocol is not None:expected+=['-p',protocol]
         if multi:
             if dest:expected+=['-m','multiport','--dports',dport]
@@ -303,8 +351,12 @@ def expected_rule_bodies(rule,dport,dst,src):
 
 def tuple_candidate(family,entry,body):
     fields=entry.split()
-    if len(fields) not in (6,7) or (len(fields)==7 and fields[-1]!='in'):return None
+    if len(fields) not in (6,7):return None
     action,proto,dport,dst,sport,src=fields[:6]
+    scope=fields[6] if len(fields)==7 else 'in'
+    direction,sep,iface=scope.partition('_')
+    if direction not in ('in','out') or (sep and not valid_interface(iface)):return None
+    if not sep:iface=None
     def parse_ports(value):
         if value=='any':return []
         require(re.fullmatch(r'[0-9]+(?::[0-9]+)?(?:,[0-9]+(?::[0-9]+)?)*',value) is not None
@@ -318,6 +370,7 @@ def tuple_candidate(family,entry,body):
     try:
         dest,source=parse_ports(dport),parse_ports(sport)
         data=dict(family=family,action=action,protocol=proto,source=src,destination=dst,portStart=None,portEnd=None)
+        if direction!='in' or iface is not None:data.update(direction=direction,interface=iface)
         if source or len(dest)>1:
             data.update(sourcePorts=source,destinationPorts=dest)
         elif dest:data['portStart'],data['portEnd']=dest[0]
@@ -400,6 +453,7 @@ def structured_rows(snapshot,lines,protected,entries):
         output.append(dict(position=index,identity=identity,
             family={4:'ipv4',6:'ipv6'}.get(family,'unknown'),
             action=rule['action'] if rule else None,protocol=rule['protocol'] if rule else None,
+            direction=rule_direction(rule) if rule else None,interface=rule_interface(rule) if rule else None,
             source=rule['source'] if rule else None,destination=rule['destination'] if rule else None,
             sourcePort=port_display(rule,'source'),destinationPort=port,enabled=True,
             manageable=rule is not None,protected=protected_rule,rule=rule,
@@ -409,7 +463,9 @@ def structured_rows(snapshot,lines,protected,entries):
     return dict(snapshot=digest,rules=output,toggleSupported=False)
 
 def overlaps(a,b):
-    if a['family']!=b['family']:return False
+    if a['family']!=b['family'] or rule_direction(a)!=rule_direction(b):return False
+    ai,bi=rule_interface(a),rule_interface(b)
+    if ai is not None and bi is not None and ai!=bi:return False
     def protocols(rule):
         if rule['protocol']=='any':
             return None if not selector_ports(rule,'destination') else {'tcp','udp'}
@@ -555,6 +611,21 @@ class Backend:
         try:return run_fixed('/usr/bin/dpkg-query',['-W','-f=${Version}','ufw'],timeout=5).strip()
         except (Rejected,OSError,UnicodeError):return None
 
+    def rule_interfaces(self):
+        try:
+            values=socket.if_nameindex()
+            require(len(values)<=256,'Too many network interfaces.')
+            result={name:index for index,name in values if valid_interface(name) and type(index) is int and index>0}
+            return result
+        except (OSError,Rejected):return None
+
+    def interface_bindings(self,*rules):
+        names={rule_interface(r) for r in rules if r is not None and rule_interface(r) is not None}
+        if not names:return {}
+        interfaces=self.rule_interfaces()
+        require(interfaces is not None and all(n in interfaces for n in names),'Specific interface unavailable. Refresh inventory.')
+        return {n:interfaces[n] for n in sorted(names)}
+
     def verify_protocol(self,rule):
         if expanded_rule(rule):
             require(self.rule_version()==QUALIFIED_UFW_VERSION,
@@ -567,6 +638,9 @@ class Backend:
             commands.append(['--force','delete',str(index)])
         if operation in ('create','update','insert'):
             rule=normalized_rule(rule,set())
+            if rule_direction(rule)=='out':
+                require(rule['protocol'] in ('tcp','udp') and all(selector_ports(rule,side) for side in ('source','destination')),
+                        'Outbound requires explicit TCP/UDP and both bounded port selectors.')
             require(selector_ports(rule,'destination') or rule['protocol'] in PORTLESS_PROTOCOLS,
                     'Broad portless TCP/UDP/any rules are protected in WallForge.')
             port=port_display(rule)
@@ -574,7 +648,9 @@ class Backend:
             # notably numbered deletion. Applying it to allow/insert is invalid syntax.
             cmd=[]
             if operation=='insert' or (operation=='update' and not append_on_replace):cmd.extend(['insert',str(index)])
-            cmd.extend([rule['action'],'in','proto',rule['protocol'],'from',rule['source']])
+            cmd.extend([rule['action'],rule_direction(rule)])
+            if rule_interface(rule) is not None:cmd.extend(['on',rule_interface(rule)])
+            cmd.extend(['proto',rule['protocol'],'from',rule['source']])
             if selector_ports(rule,'source'):cmd.extend(['port',port_display(rule,'source')])
             cmd.extend(['to',rule['destination']])
             if selector_ports(rule,'destination'):cmd.extend(['port',port])
@@ -613,7 +689,7 @@ class Backend:
                 output=run_fixed('/usr/sbin/ufw',['--dry-run',*command])
                 require(dry_run_matches(output,rule),'Expanded UFW dry-run selector changed before apply.')
             run_fixed('/usr/sbin/ufw',command)
-            if rule is not None and 'sourcePorts' in rule and command[0]!='--force':
+            if rule is not None and (scoped_rule(rule) or 'sourcePorts' in rule) and command[0]!='--force':
                 self.verify_live_selector(rule)
 
     def verify_live_selector(self,rule):
@@ -1026,13 +1102,22 @@ class SafeApply:
     def inventory_for(self,snapshot,lines,entries,protected,raw):
         data=structured_rows(snapshot,lines,protected,entries)
         version=self.backend.rule_version()
-        data['ruleCapabilities']=rule_capabilities(version)
+        interfaces=self.backend.rule_interfaces()
+        data['ruleCapabilities']=rule_capabilities(version,interfaces)
         data['snapshot']=self.state_fingerprint(snapshot,lines,raw)
         # Named profiles can collapse tuple count. Preserve explicit read-only
         # inventory, but not toggle controls, when no existing state depends on mapping.
         if raw is None and any(e[0] not in (4,6) for e in entries):
             return data
         logical=self.logical_rows(snapshot,lines,entries,raw)
+        # Bind row inventory snapshot to relevant named links without changing
+        # the historical durable desired-file fingerprint or unrelated links.
+        names=sorted({rule_interface(item['rule']) for item in logical
+                      if item['rule'] is not None and rule_interface(item['rule']) is not None})
+        if names:
+            relevant={name:(interfaces or {}).get(name) for name in names}
+            data['snapshot']=hashlib.sha256(json.dumps([data['snapshot'],relevant],
+                sort_keys=True,separators=(',',':')).encode()).hexdigest()
         rows=[]
         for pos,item in enumerate(logical,1):
             if item['enabled']:
@@ -1042,12 +1127,16 @@ class SafeApply:
                 r=item['rule'];p=affects_protected(r,protected)
                 port=port_display(r)
                 row=dict(position=None,identity=hashlib.sha256((data['snapshot']+item['id']).encode()).hexdigest(),
-                    family='ipv4' if r['family']==4 else 'ipv6',action=r['action'],protocol=r['protocol'],
+                    family='ipv4' if r['family']==4 else 'ipv6',action=r['action'],protocol=r['protocol'],direction=rule_direction(r),interface=rule_interface(r),
                     source=r['source'],destination=r['destination'],sourcePort=port_display(r,'source'),destinationPort=port,
                     enabled=False,manageable=True,protected=p,rule=r,
                     reason='Management/SSH ports are protected.' if p else None,raw=None)
+            if row['rule'] is not None and rule_direction(row['rule'])=='out' and row['protected']:
+                row['reason']='Outbound requires explicit TCP/UDP and both bounded selectors excluding management/SSH ports.'
             if expanded_rule(row['rule']) and version!=QUALIFIED_UFW_VERSION:
                 row.update(manageable=False,reason='Expanded protocol not qualified for installed UFW version.')
+            if row['rule'] is not None and rule_interface(row['rule']) is not None and (interfaces is None or rule_interface(row['rule']) not in interfaces):
+                row.update(manageable=False,reason='Specific interface unavailable. Use local console.')
             row['logicalPosition']=pos
             rows.append(row)
         data.update(rules=rows,toggleSupported=True)
@@ -1149,7 +1238,9 @@ class SafeApply:
                             'Unverified same-family rule may overlap or have an unsafe generic selector. Use local console.')
                 else:
                     require(not overlaps(rule,existing['rule']),'Overlapping supported rule detected. Resolve conflict manually.')
+        bindings=self.backend.interface_bindings(rule,selected['rule'] if selected else None)
         if backend_op is not None:self.backend.validate_syntax(backend_op,rule,backend_index,lines)
+        require(self.backend.interface_bindings(rule,selected['rule'] if selected else None)==bindings,'Network interface changed during preflight. Preview again.')
         require(self.backend.snapshot()==snapshot and self.backend.status()==lines and self.disabled_preimage()==raw,
                 'Firewall changed during preflight. Preview again.')
         now=self.clock();self.plans={k:v for k,v in self.plans.items() if v['expires']>now}
@@ -1160,12 +1251,12 @@ class SafeApply:
         transition=dict(before=desired[0],after=desired[1])
         self.plans[change_id]=dict(actor=actor,operation=operation,index=backend_index,rule=rule,backendOp=backend_op,desiredTransition=transition,
              originalRule=selected['rule'] if selected else None,logicalPosition=(pos+1) if pos is not None else None,expected=[r['rule'] for r in logical if r['enabled']],
-             expectedFamilies=[r['family'] for r in logical if r['enabled']],disabled=self.disabled_records(logical),
+             expectedFamilies=[r['family'] for r in logical if r['enabled']],disabled=self.disabled_records(logical),interfaceBindings=bindings,
              expires=now+PREVIEW_SECONDS,fingerprint=self.state_fingerprint(snapshot,lines,raw))
         before=lines[index-1] if index else ('Disabled rule (not enforced by UFW)' if selected else None)
         return dict(changeId=change_id,operation=operation,before=before,after=rule,
                     selectedRule=selected['rule'] if selected else None,logicalPosition=(pos+1) if pos is not None else None,
-                    desiredTransition=transition,expiresIn=PREVIEW_SECONDS,rollbackSeconds=ROLLBACK_SECONDS,protectedPorts=sorted(protected),
+                    desiredTransition=transition,interfaceBindings=bindings,expiresIn=PREVIEW_SECONDS,rollbackSeconds=ROLLBACK_SECONDS,protectedPorts=sorted(protected),
                     warning='Verify external reachability before confirmation; out-of-band access required. Disabling a deny/reject or enabling an allow can open traffic. Disabled rules are not active until explicitly enabled. Do not edit UFW outside WallForge during a transaction.')
 
     def preview_toggle(self,actor,operation):
@@ -1216,15 +1307,21 @@ class SafeApply:
             normalized_rule(plan['originalRule'],protected);self.backend.verify_protocol(plan['originalRule'])
         if rule is not None:
             normalized_rule(rule,protected);self.backend.verify_protocol(rule)
+        require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
+                'Network interface changed since preview. Preview again.')
         require(self.backend.snapshot()==snapshot and self.backend.status()==before and self.disabled_preimage()==raw,
                 'Firewall changed immediately before apply. Preview again.')
         pending=dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
              deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,disabledBefore=raw,before=before,after=None,protectedPorts=sorted(protected),
-             operation=operation,selectedRule=plan['originalRule'],resultRule=rule,logicalPosition=plan['logicalPosition'],desiredTransition=plan['desiredTransition'])
+             operation=operation,selectedRule=plan['originalRule'],resultRule=rule,logicalPosition=plan['logicalPosition'],desiredTransition=plan['desiredTransition'],interfaceBindings=plan['interfaceBindings'])
         self.save(pending)
         try:
             self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,originalRule=plan['originalRule'],logicalPosition=plan['logicalPosition'],before=before)
+            require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
+                    'Network interface changed before mutation; rolling back.')
             if plan['backendOp'] is not None:self.backend.apply(plan['backendOp'],rule,index,before)
+            require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
+                    'Network interface changed during mutation; rolling back.')
             after=self.backend.status();after_snapshot=self.backend.snapshot()
             after_entries=self.backend.entries(after_snapshot,after)
             require([e[0] for e in after_entries]==plan['expectedFamilies'] and [e[1] for e in after_entries]==plan['expected'],
@@ -1252,7 +1349,7 @@ class SafeApply:
         if not pending:
             return {'pending':False}
         result={key:pending[key] for key in ('changeId','actor','deadlineUtc','before','after')} | {'pending':True}
-        for field in ('protectedPorts','operation','selectedRule','resultRule','logicalPosition','desiredTransition'):
+        for field in ('protectedPorts','operation','selectedRule','resultRule','logicalPosition','desiredTransition','interfaceBindings'):
             if field in pending:result[field]=pending[field]
         return result
 
@@ -1261,6 +1358,14 @@ class SafeApply:
         require(pending and pending['changeId']==change_id and pending['actor']==actor, 'No matching pending change for this administrator.')
         require(pending.get('afterFingerprint') and pending['deadline'] > self.clock() and pending['boot']==self.boot(), 'Confirmation window expired.')
         try:
+            if pending.get('interfaceBindings') or any(scoped_rule(pending.get(key)) for key in ('selectedRule','resultRule')):
+                selected,result=pending.get('selectedRule'),pending.get('resultRule')
+                require(self.backend.interface_bindings(selected,result)==pending.get('interfaceBindings',{}),
+                        'Network interface changed during confirmation.')
+                protected=self.backend.protected_ports()
+                for r in (selected,result):
+                    if scoped_rule(r):
+                        normalized_rule(r,protected);self.backend.verify_protocol(r)
             actual = fingerprint(self.backend.toggle_snapshot(),[self.backend.state()]) if pending.get('kind')=='toggle' else self.state_fingerprint(self.backend.snapshot(),self.backend.status(),self.disabled_preimage())
         except (Rejected,OSError,ValueError):
             self.recover(force=True)

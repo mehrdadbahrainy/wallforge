@@ -380,6 +380,171 @@ assert s.recv(64)==b'wf-typed-ports'
         for proc in servers:proc.terminate();proc.wait(timeout=10)
 
 
+def host_direction_acceptance(admin,baseline):
+    # Disposable native guest only. No global forwarding, default route,
+    # sysctl or management interface changes; extra veth only for wrong-link
+    # and index-drift tests. Peer namespace from network_setup remains isolated.
+    import select
+    system('ip','link','add','wf-other','type','veth','peer','name','wf-other-peer')
+    system('ip','link','set','wf-other','up')
+    system('ip','link','set','wf-other-peer','up')
+    servers=[]
+    peers=[(4,socket.AF_INET,'198.18.0.1','198.18.0.2'),(6,socket.AF_INET6,'2001:db8:31::1','2001:db8:31::2')]
+    udp_server="""import socket,sys
+s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM)
+s.bind((sys.argv[2],int(sys.argv[3])))
+print('ready',flush=True)
+while True:
+    data,address=s.recvfrom(1024)
+    s.sendto(data,address)
+"""
+    udp_client="""import socket,sys
+s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM)
+s.bind((sys.argv[2],int(sys.argv[3])))
+s.settimeout(2)
+s.sendto(b'wf-direction',(sys.argv[4],int(sys.argv[5])))
+assert s.recv(64)==b'wf-direction'
+"""
+    def packet(f,proto,direction,src,dst):
+        _,af,host,peer=next(x for x in peers if x[0]==f)
+        prefix=['ip','netns','exec','wf-peer'] if direction=='in' else []
+        local,target=(peer,host) if direction=='in' else (host,peer)
+        if proto=='tcp':
+            url=f'http://{target if f==4 else "["+target+"]"}:{dst}/'
+            args=['curl','--noproxy','*','--max-time','2','--interface',local,'--local-port',str(src),'-fsS',url]
+        else:args=['python3','-c',udp_client,str(af),local,str(src),target,str(dst)]
+        return system(*prefix,*args,check=False).returncode==0
+    def locate(r):
+        inv=admin.call('/api/host/firewall/rules')
+        return inv,next(x for x in inv['rules'] if x['rule']==r)
+    def row_change(r,op,commit=True,new=None):
+        inv,row=locate(r)
+        p=admin.call(PREFIX+'preview',dict(operation=op,index=row['position'],rule=new,snapshot=inv['snapshot'],identity=row['identity']))
+        cid=p['changeId'];admin.change('apply',cid)
+        if commit:admin.change('confirm',cid)
+        return cid
+    def kernel(r,expected):
+        f=r['family'];direction=r['direction'];iface=r['interface']
+        args=['iptables' if f==4 else 'ip6tables','-C',('ufw' if f==4 else 'ufw6')+'-user-'+('input' if direction=='in' else 'output')]
+        if iface:args+=['-i' if direction=='in' else '-o',iface]
+        args+=['-p',r['protocol'],'-s',r['source'],'-d',r['destination']]
+        if 'sourcePorts' in r:
+            def ports(side):return ','.join(str(a) if a==b else f'{a}:{b}' for a,b in r[side+'Ports'])
+            args+=['-m','multiport','--dports',ports('destination'),'-m','multiport','--sports',ports('source')]
+        elif r['portStart'] is not None:args+=['--dport',str(r['portStart'])]
+        args+=['-j',{'allow':'ACCEPT','deny':'DROP','reject':'REJECT'}[r['action']]]
+        if r['action']=='reject' and r['protocol']=='tcp':args+=['--reject-with','tcp-reset']
+        result=system(*args,check=False);assert result.returncode==(0 if expected else 1),(args,result.returncode,result.stderr)
+    def recreate_other():
+        old=int(system('cat','/sys/class/net/wf-other/ifindex').stdout)
+        system('ip','link','del','wf-other')
+        system('ip','link','add','wf-other','type','veth','peer','name','wf-other-peer')
+        system('ip','link','set','wf-other','up');system('ip','link','set','wf-other-peer','up')
+        new=int(system('cat','/sys/class/net/wf-other/ifindex').stdout);assert old!=new
+    try:
+        cap=admin.call('/api/host/firewall/rules')['ruleCapabilities']['directionSelectors']
+        assert cap['available'] and cap['interfaceAvailable'] and not cap['routeAvailable']
+        assert cap['directions']==['in','out'] and cap['outboundRequiresBothPorts']
+        names={x['name']:x['index'] for x in cap['interfaces']}
+        assert {'wf-veth','wf-other'}<=set(names) and 'lo' not in names
+        wrong=dict(rule(),direction='in',interface='wf-other')
+        out_bad=dict(rule(),direction='out',interface='wf-veth',portStart=None,portEnd=None,
+                     sourcePorts=[[25000,25009]],destinationPorts=[[18140,18141]])
+        for r in (dict(wrong,interface='lo'),dict(wrong,interface='wf-veth+'),dict(wrong,interface='wf-veth:1'),
+                  dict(wrong,interface='not-present'),dict(wrong,direction='route'),
+                  dict(wrong,portStart=22,portEnd=22),
+                  dict(out_bad,sourcePorts=[]),dict(out_bad,destinationPorts=[]),
+                  dict(out_bad,sourcePorts=[[22,22]]),dict(out_bad,destinationPorts=[[5443,5443]]),
+                  dict(out_bad,protocol='any')):
+            admin.preview(r,status=409)
+        # Reused interface name with changed kernel ifindex cannot authorize old preview.
+        p=admin.preview(wrong);assert p['interfaceBindings']['wf-other']==names['wf-other'];recreate_other()
+        admin.change('apply',p['changeId'],status=409);assert snapshot()==baseline and not JOURNAL.exists()
+        cid=begin(admin,wrong);assert admin.pending()['interfaceBindings']['wf-other']!=names['wf-other']
+        recreate_other();admin.change('confirm',cid,status=409);assert snapshot()==baseline and not JOURNAL.exists()
+        evidence('host scope rejects unqualified interfaces, route, both management port directions and stale reused ifindex at apply/confirm')
+        for f,af,host,peer in peers:
+            # Positive TCP/UDP listeners on peer for OUTPUT; extra host UDP
+            # listener for INPUT interface packet checks.
+            for port in (18140,18141):
+                proc=subprocess.Popen(['ip','netns','exec','wf-peer','python3','-m','http.server',str(port),'--bind',peer],
+                                      stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
+                servers.append(proc)
+                udp=subprocess.Popen(['ip','netns','exec','wf-peer','python3','-u','-c',udp_server,str(af),peer,str(port)],
+                                     stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                servers.append(udp);ready,_,_=select.select([udp.stdout],[],[],5)
+                assert ready and udp.stdout.readline().strip()=='ready','peer UDP fixture readiness'
+            udp=subprocess.Popen(['python3','-u','-c',udp_server,str(af),host,'18080'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            servers.append(udp);ready,_,_=select.select([udp.stdout],[],[],5)
+            assert ready and udp.stdout.readline().strip()=='ready','host UDP fixture readiness'
+        time.sleep(1)
+        for f,af,host,peer in peers:
+            for proto in ('tcp','udp'):
+                assert packet(f,proto,'out',25000,18140) and packet(f,proto,'out',25011,18141)
+                assert not packet(f,proto,'in',25100,18080)
+                wrong=dict(rule(family=f),protocol=proto,direction='in',interface='wf-other')
+                right=dict(wrong,interface='wf-veth')
+                cid=begin(admin,wrong);kernel(wrong,True)
+                assert not packet(f,proto,'in',25101,18080)
+                admin.change('confirm',cid)
+                cid=row_change(wrong,'update',False,right);kernel(right,True);kernel(wrong,False)
+                assert packet(f,proto,'in',25102,18080)
+                admin.change('rollback',cid);kernel(wrong,True)
+                assert not packet(f,proto,'in',25103,18080)
+                row_change(wrong,'update',True,right)
+                inv,row=locate(right);assert row['direction']=='in' and row['interface']=='wf-veth' and row['manageable']
+                admin.preview(dict(rule(family=f),protocol=proto),status=409)
+                out=dict(family=f,action='deny',protocol=proto,source=right['destination'],destination=right['source'],
+                         portStart=None,portEnd=None,sourcePorts=[[25000,25009]],destinationPorts=[[18140,18140]],direction='out',interface='wf-veth')
+                cid=begin(admin,out);kernel(out,True)
+                assert not packet(f,proto,'out',25001,18140)
+                assert packet(f,proto,'out',25010,18140) and packet(f,proto,'out',25002,18141)
+                assert packet(f,proto,'in',25104,18080)
+                admin.change('confirm',cid)
+                out_any=dict(out,interface=None)
+                row_change(out,'update',True,out_any);kernel(out_any,True);kernel(out,False)
+                assert not packet(f,proto,'out',25003,18140)
+                row_change(out_any,'update',True,out)
+                row_change(out,'rule-disable');kernel(out,False)
+                saved=DISABLED.read_bytes();state=snapshot()
+                assert packet(f,proto,'out',25004,18140)
+                cid=row_change(out,'rule-enable',False);kernel(out,True)
+                assert not packet(f,proto,'out',25005,18140)
+                admin.change('rollback',cid);assert snapshot()==state and DISABLED.read_bytes()==saved
+                if f==4 and proto=='tcp':
+                    cid=row_change(out,'rule-enable',False);kernel(out,True)
+                    assert not packet(f,proto,'out',25007,18140)
+                    try:
+                        system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
+                        assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
+                        wait_for(lambda:not JOURNAL.exists(),125)
+                        assert snapshot()==state and DISABLED.read_bytes()==saved
+                        kernel(out,False)
+                        assert packet(f,proto,'out',25008,18140)
+                    finally:
+                        system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+                    wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
+                    def direction_ready():
+                        code,data=admin.call('/api/host/firewall/rules',status=(200,503))
+                        if code==503:
+                            assert data.get('error')=='Safe Apply agent unavailable or response interrupted. Reconnect and check pending change; unconfirmed changes roll back.',data
+                            return False
+                        return True
+                    wait_for(direction_ready,30)
+                    evidence('independent host timer restored exact scoped OUTPUT dual preimage and actual outbound reachability with API/agent stopped')
+                row_change(out,'rule-enable');kernel(out,True)
+                row_change(out,'rule-disable');row_change(out,'rule-discard')
+                assert not DISABLED.exists() and packet(f,proto,'out',25006,18140)
+                row_change(right,'delete');assert snapshot()==baseline
+            # Scope on P0 portless is incoming only; kernel check, not tunnel traffic claim.
+            gre=dict(rule(family=f),protocol='gre',portStart=None,portEnd=None,direction='in',interface='wf-veth')
+            cid=begin(admin,gre);kernel(gre,True);admin.change('rollback',cid);kernel(gre,False);assert snapshot()==baseline
+        evidence('actual IPv4/IPv6 TCP/UDP INPUT interface negative/wrong-link/positive and OUTPUT deny scoped/any-interface, adjacent source/destination positive, direction independence, exact kernel, dual lifecycle/order/rollback and inbound GRE kernel')
+    finally:
+        for proc in servers:proc.terminate();proc.wait(timeout=10)
+        system('ip','link','del','wf-other',check=False)
+
+
 def setup_and_validate():
     assert os.geteuid()==0 and os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1', 'Only use in isolated CI guest.'
     processes=network_setup()
@@ -458,6 +623,7 @@ def setup_and_validate():
         fmt=__import__('importlib.util',fromlist=['module_from_spec']).module_from_spec(spec);spec.loader.exec_module(fmt);fmt.validate()
         expanded_protocol_acceptance(admin,before)
         typed_ports_acceptance(admin,before)
+        host_direction_acceptance(admin,before)
         # Exact two-part state and actual reachability for independent IPv4/IPv6 rules.
         for f in (4,6):
             for port in (18080,18081):
@@ -521,27 +687,31 @@ def setup_and_validate():
         fresh=Client();fresh.login('wf-reboot-admin','admin')
         cid=begin(fresh,rule());fresh.change('confirm',cid)
         fresh.row_change('rule-disable',18080);assert not probe() and snapshot()==before
-        # Retain legacy and extended desired rows together, then reboot
-        # while an extended re-enable is pending: original exact bytes and
-        # both records must return before UFW starts.
+        # Retain legacy, typed P1, and scoped P2 desired rows together.
+        # Reboot while a scoped OUTPUT re-enable is pending: all exact
+        # records must return before UFW starts, no automatic insertion.
         typed=dict(rule(),portStart=None,portEnd=None,sourcePorts=[[23200,23209]],destinationPorts=[[18082,18082],[18083,18083]])
-        cid=begin(fresh,typed);fresh.change('confirm',cid)
-        def typed_reboot_op(op,commit=True):
+        scoped=dict(typed,action='deny',source=typed['destination'],destination=typed['source'],direction='out',interface=None)
+        def new_reboot_op(target,op,commit=True):
             inv=fresh.call('/api/host/firewall/rules')
-            row=next(x for x in inv['rules'] if x['rule']==typed)
+            row=next(x for x in inv['rules'] if x['rule']==target)
             plan=fresh.call(PREFIX+'preview',dict(operation=op,index=row['position'],rule=None,snapshot=inv['snapshot'],identity=row['identity']))
             cid=plan['changeId'];fresh.change('apply',cid)
             if commit:fresh.change('confirm',cid)
-        typed_reboot_op('rule-disable')
+        for target in (typed,scoped):
+            cid=begin(fresh,target);fresh.change('confirm',cid);new_reboot_op(target,'rule-disable')
         assert snapshot()==before
         saved=hashlib.sha256(DISABLED.read_bytes()).hexdigest()
         pathlib.Path('/var/tmp/wf-safe-disabled-reboot.sha256').write_text(saved)
         pathlib.Path('/var/tmp/wf-safe-typed-reboot.json').write_text(json.dumps(typed))
-        typed_reboot_op('rule-enable',False)
-        assert system('ip','netns','exec','wf-peer','curl','--noproxy','*','--max-time','2','--local-port','23201','-fsS','http://198.18.0.1:18082/',check=False).returncode==0
+        pathlib.Path('/var/tmp/wf-safe-scoped-reboot.json').write_text(json.dumps(scoped))
+        new_reboot_op(scoped,'rule-enable',False)
+        args=['iptables','-C','ufw-user-output','-p','tcp','-m','multiport','--dports','18082,18083','-m','multiport','--sports','23200:23209',
+              '-s',scoped['source'],'-d',scoped['destination'],'-j','DROP']
+        assert system(*args,check=False).returncode==0
         assert DISABLED.exists() and not probe()
         pathlib.Path('/var/tmp/wf-safe-reboot-baseline.json').write_text(json.dumps(before))
-        assert JOURNAL.exists();evidence('durable pending typed re-enable with mixed legacy/extended disabled state preimage ready for reboot test')
+        assert JOURNAL.exists();evidence('durable pending scoped OUTPUT re-enable with mixed legacy/P1/P2 disabled state preimage ready for reboot test')
 
     finally:
         for proc in processes:proc.terminate();proc.wait(timeout=10)
@@ -568,15 +738,17 @@ def post_reboot():
     cid=c.row_change('rule-discard',18080,confirm=False)
     pending=c.pending();assert pending['operation']=='rule-discard' and pending['selectedRule']==rule() and pending['desiredTransition']=={'before':'disabled','after':'absent'} and pending['before']==pending['after']
     c.change('confirm',cid);assert DISABLED.exists() and snapshot()==before
-    typed=json.loads(pathlib.Path('/var/tmp/wf-safe-typed-reboot.json').read_text())
-    inv=c.call('/api/host/firewall/rules')
-    row=next(x for x in inv['rules'] if x['rule']==typed)
-    assert not row['enabled'] and row['position'] is None
-    plan=c.call(PREFIX+'preview',dict(operation='rule-discard',index=None,rule=None,snapshot=inv['snapshot'],identity=row['identity']))
-    cid=plan['changeId'];c.change('apply',cid)
-    pending=c.pending();assert pending['selectedRule']==typed and pending['before']==pending['after']
-    c.change('confirm',cid);assert not DISABLED.exists() and snapshot()==before
-    evidence('native reboot restores byte-exact mixed legacy/extended disabled state without reinserting confirmed disabled rules; explicit discard unchanged active UFW')
+    for kind in ('typed','scoped'):
+        target=json.loads(pathlib.Path('/var/tmp/wf-safe-'+kind+'-reboot.json').read_text())
+        inv=c.call('/api/host/firewall/rules')
+        row=next(x for x in inv['rules'] if x['rule']==target)
+        assert not row['enabled'] and row['position'] is None
+        plan=c.call(PREFIX+'preview',dict(operation='rule-discard',index=None,rule=None,snapshot=inv['snapshot'],identity=row['identity']))
+        cid=plan['changeId'];c.change('apply',cid)
+        pending=c.pending();assert pending['selectedRule']==target and pending['before']==pending['after']
+        c.change('confirm',cid);assert snapshot()==before
+    assert not DISABLED.exists()
+    evidence('native reboot restores byte-exact mixed legacy/P1/P2 disabled state without reinserting confirmed disabled rules; explicit discard unchanged active UFW')
 
 
 

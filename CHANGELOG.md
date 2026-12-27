@@ -3,6 +3,7 @@
 ## [Unreleased — experimental local 0.3.3 stabilization]
 
 ### Added
+- Separate unreleased P2A #75 backend draft: typed host IN/OUT and current exact interface scope, both outbound TCP/UDP port selectors protected, relevant ifindex snapshot/preview/apply/confirm binding, exact input/output kernel check and dual recovery. Route/FORWARD phase separate; no topology/sysctl/default-policy changes or public release.
 - Separate unreleased P1 #70 backend draft: bounded explicit TCP/UDP source/destination numeric port sets, canonical old-schema compatibility, exact generated body/live check, protected destination and semantic overlap checks; no named services, generic any multiport or public release. UI/Windows qualification separate.
 - Unreleased separate P0 #61 typed UFW native protocol model, version-gated portless selectors and any single destination port (TCP+UDP only). Reject unsafe any+range/list before dry-run/apply; no full CLI/framework support or public release claim.
 - Unreleased firewall development (#47): authoritative structured inventory and snapshot-bound row update/delete. Individual per-rule toggle is a separate unqualified lifecycle draft (#48): explicitly reviewed persistent disabled desired state, dual-preimage recovery and re-enabled order; no automatic insertion or public release. Public v0.3.0 unchanged.
