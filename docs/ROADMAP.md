@@ -67,13 +67,13 @@ Our guiding rule is **security before feature count**. Each version has an expli
 
 ### Local v0.3.3 experimental stabilization (unpublished)
 - Scope #41 actual transient read coordination in Services and #17 measured #37 allocation-path candidate based on #39 same-VM paired evidence. Preserve current package/service capabilities, role and safety limits, no mutation replay.
-- Exact #43 0.3.3 passed installed Windows and current native/comparative qualification locally; maintain as historical baseline. The next 0.3.4 requires separately authorized fresh acceptance; [qualification checklist](LOCAL_CANDIDATE_0.3.3.md). No new module features or public release, no change to 0.4.0 roadmap.
+- Exact #43 0.3.3 passed installed Windows and current native/comparative qualification locally; maintain as historical baseline. The next 0.3.4 passed separately authorized fresh local acceptance; [qualification checklist](LOCAL_CANDIDATE_0.3.3.md). No new module features or public release, no change to 0.4.0 roadmap.
 
-### Local v0.3.4 integrated usability candidate (unpublished, not yet installed)
+### Local v0.3.4 integrated usability candidate (locally accepted, unpublished)
 - [#45](https://github.com/mehrdadbahrainy/wallforge/issues/45) visible selected-service journal, readable local time, bounded safe read and accessibility.
 - [#46](https://github.com/mehrdadbahrainy/wallforge/issues/46) authoritative structured firewall rule UX and compact safe pending review, coordinated server contracts #47/#48, separate qualification. Owner 50-rule workflow feedback; do not guess rule identity/family or fake a toggle.
 
-- Session identity/expiry and authenticated Overview host OS/resources, preserve explicit boundaries. Independently validate all new functionality and existing rollback/package/role/resource gates. Current 0.3.3 remains unchanged; no public release.
+- Session identity/expiry and authenticated Overview host OS/resources, preserve explicit boundaries. Independently validate all new functionality and existing rollback/package/role/resource gates. Actual local 0.3.4 accepted; previous local-only 0.3.3 removed after verification/owner direction; independent operational gates remain open. No public release.
 
 ### v0.4.0 — Linux account administration
 **Added**
