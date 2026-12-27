@@ -31,6 +31,8 @@ class Backend:
     def entries(self,snapshot,lines):return [(rule['family'],rule,rule) for rule in snapshot['rules']]
     def protected_ports(self):return {22,2222,5443}
     def rule_version(self):return a.QUALIFIED_UFW_VERSION
+    def rule_interfaces(self):return {'eth0':2,'wf-other':3}
+    def interface_bindings(self,*rules):return a.Backend.interface_bindings(self,*rules)
     def verify_protocol(self,r):
         if a.expanded_rule(r):a.require(self.rule_version()==a.QUALIFIED_UFW_VERSION,'Expanded protocol not qualified for installed UFW version.')
     def validate_syntax(self,op,r,index,before):return None
@@ -191,6 +193,81 @@ class SafeApplyTests(unittest.TestCase):
         with self.assertRaises(a.Rejected):self.preview(rule())
         with self.assertRaises(a.Rejected):self.preview(dict(rule(),protocol='udp'))
         self.assertEqual(self.backend.list[-1],r)
+    def test_host_direction_interface_and_management_protection(self):
+        incoming=dict(rule(),direction='in',interface='eth0')
+        outgoing=dict(rule(),direction='out',interface='eth0',portStart=None,portEnd=None,
+                      sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]])
+        self.assertEqual(a.normalized_rule(dict(rule(),direction='in',interface=None),{22}),rule())
+        self.assertEqual(a.Backend.commands('create',incoming,None),
+                         [['allow','in','on','eth0','proto','tcp','from','0.0.0.0/0','to','0.0.0.0/0','port','18080']])
+        self.assertEqual(a.Backend.commands('create',outgoing,None),
+                         [['allow','out','on','eth0','proto','tcp','from','0.0.0.0/0','port','23000:23002','to','0.0.0.0/0','port','18080']])
+        for bad in (dict(incoming,interface='lo'),dict(incoming,interface='eth0+'),dict(incoming,interface='eth0:0'),
+                    dict(incoming,interface='!eth0'),dict(incoming,interface='e'*16),dict(incoming,interface='absent'),
+                    dict(incoming,direction='route'),dict(incoming,portStart=22,portEnd=22),
+                    dict(rule(),direction='out',interface=None),dict(outgoing,sourcePorts=[]),
+                    dict(outgoing,destinationPorts=[]),dict(outgoing,sourcePorts=[[21,23]]),
+                    dict(outgoing,destinationPorts=[[5442,5444]]),dict(outgoing,protocol='any'),
+                    dict(rule(),direction='out',interface='eth0',protocol='gre',portStart=None,portEnd=None)):
+            with self.subTest(bad=bad),self.assertRaises(a.Rejected):self.preview(bad)
+        self.assertFalse(a.overlaps(incoming,outgoing))
+        self.assertFalse(a.overlaps(incoming,dict(incoming,interface='wf-other')))
+        self.assertTrue(a.overlaps(incoming,rule()))
+        self.assertTrue(a.overlaps(outgoing,dict(outgoing,interface=None)))
+        self.backend.rule_version=lambda:'0.36.2-7'
+        with self.assertRaises(a.Rejected):self.preview(incoming)
+        self.backend.rule_version=lambda:a.QUALIFIED_UFW_VERSION
+        cid,_=self.apply(outgoing);self.change('confirm',cid)
+        cid,_=self.apply(incoming);self.change('rollback',cid)
+        inventory=self.agent.rule_inventory()
+        row=next(x for x in inventory['rules'] if x['rule']==outgoing)
+        self.assertEqual((row['direction'],row['interface']),('out','eth0'))
+        self.backend.rule_interfaces=lambda:{}
+        row=next(x for x in self.agent.rule_inventory()['rules'] if x['rule']==outgoing)
+        self.assertFalse(row['manageable'])
+    def test_interface_binding_preflight_apply_confirm_and_kernel(self):
+        r=dict(rule(),direction='in',interface='eth0')
+        p=self.preview(r);cid=p['changeId'];self.assertEqual(p['interfaceBindings'],{'eth0':2})
+        self.backend.rule_interfaces=lambda:{'eth0':5}
+        with self.assertRaises(a.Rejected):self.change('apply',cid)
+        self.assertEqual(self.backend.list,[rule(22)]);self.assertIsNone(self.agent.pending())
+        cid,pending=self.apply(r);self.assertEqual(pending['interfaceBindings'],{'eth0':5})
+        self.backend.rule_interfaces=lambda:{'eth0':6}
+        with self.assertRaises(a.Rejected):self.change('confirm',cid)
+        self.assertEqual(self.backend.list,[rule(22)]);self.assertIsNone(self.agent.pending())
+        cid,_=self.apply(r);self.change('confirm',cid)
+        inv=self.agent.rule_inventory();row=next(x for x in inv['rules'] if x['rule']==r)
+        self.backend.rule_interfaces=lambda:{'eth0':7}
+        self.assertNotEqual(self.agent.rule_inventory()['snapshot'],inv['snapshot'])
+        with self.assertRaises(a.Rejected):
+            self.agent.preview('alice',dict(operation='delete',index=row['position'],rule=None,snapshot=inv['snapshot'],identity=row['identity']))
+        self.assertIn(r,self.backend.list)
+        with mock.patch.object(a.socket,'if_nameindex',return_value=[(1,'lo'),(2,'eth0'),(3,'eth0:0'),(4,'eth0+'),(5,'wf-bridge')]):
+            self.assertEqual(a.Backend().rule_interfaces(),{'eth0':2,'wf-bridge':5})
+        with mock.patch.object(a.socket,'if_nameindex',side_effect=OSError()):
+            self.assertIsNone(a.Backend().rule_interfaces())
+        r=dict(rule(),direction='out',interface='eth0',portStart=None,portEnd=None,
+               sourcePorts=[[23000,23000]],destinationPorts=[[18080,18080]])
+        good='### RULES ###\n### tuple ### allow tcp 18080 0.0.0.0/0 23000 0.0.0.0/0 out_eth0\n-A ufw-user-output -o eth0 -p tcp --dport 18080 --sport 23000 -j ACCEPT\n### END RULES ###\n'
+        self.assertTrue(a.dry_run_matches(good,r));self.assertFalse(a.dry_run_matches(good.replace('user-output','user-input'),r))
+        with mock.patch.object(a,'run_fixed',side_effect=[good,'Rules updated','']) as run:
+            a.Backend().apply('create',r,None,[])
+            self.assertEqual(run.call_args_list[-1],mock.call('/usr/sbin/iptables',['-C','ufw-user-output','-o','eth0','-p','tcp','--dport','18080','--sport','23000','-j','ACCEPT'],timeout=5))
+    def test_scope_preview_same_observation_and_confirm_unscoped_replacement(self):
+        r=dict(rule(),direction='in',interface='eth0')
+        answers=iter([{'eth0':2},{'eth0':3}])
+        self.backend.rule_interfaces=lambda:next(answers)
+        with self.assertRaises(a.Rejected):self.preview(r)
+        self.assertEqual(self.backend.list,[rule(22)])
+        self.backend.rule_interfaces=lambda:{'eth0':4}
+        cid,_=self.apply(r);self.change('confirm',cid)
+        inv=self.agent.rule_inventory();row=next(x for x in inv['rules'] if x['rule']==r)
+        p=self.agent.preview('alice',dict(operation='update',index=row['position'],rule=rule(18081),snapshot=inv['snapshot'],identity=row['identity']))
+        cid=p['changeId'];self.change('apply',cid)
+        self.backend.protected_ports=lambda:{22,2222,5443,18081}
+        with self.assertRaises(a.Rejected):self.change('confirm',cid)
+        self.assertIn(r,self.backend.list);self.assertNotIn(rule(18081),self.backend.list)
+        self.assertIsNone(self.agent.pending())
     def test_typed_selector_bounds_protection_and_legacy_normalization(self):
         def typed(src,dst,**kw):
             return dict(rule(),portStart=None,portEnd=None,sourcePorts=src,destinationPorts=dst,**kw)

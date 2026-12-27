@@ -12,7 +12,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-port-input','firewall-rule-inventory'];
+const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-port-input','firewall-rule-inventory','firewall-snapshot-details.component'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -31,8 +31,8 @@ try {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
-  const {validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber,protocolOptions,editableRule,ruleDescription,validPortSet,sameRule,samePortSelectors}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
-  const {validRuleSnapshot,validCapabilities}=await import(pathToFileURL(resolve(cache,'firewall-rule-inventory.mjs')).href);
+  const {validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber,protocolOptions,editableRule,ruleDescription,validPortSet,sameRule,samePortSelectors,sameScope,validBindings}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {validRuleSnapshot,validCapabilities,previewBindingsMatch}=await import(pathToFileURL(resolve(cache,'firewall-rule-inventory.mjs')).href);
   const {parsePortSelector}=await import(pathToFileURL(resolve(cache,'firewall-port-input.mjs')).href);
   const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
   const contracts=JSON.parse(await readFile('protocol-capability-fixture.json','utf8'));
@@ -94,6 +94,31 @@ try {
     const pending={operation:'rule-enable',selectedRule:r,resultRule:r,logicalPosition:2,desiredTransition:{before:'disabled',after:'active'}};
     assert.equal(validLifecycle(pending),true);assert.equal(validLifecycle({...pending,resultRule:changed}),false);assert.equal(validLifecycle({...pending,resultRule:bad}),false);
     assert.equal(validLifecycle({operation:'create',resultRule:p1.authoritativeRows[2].rule}),false);
+  });
+  const p2=JSON.parse(await readFile('direction-capability-fixture.json','utf8'));
+  await test('P2A exact capability and scope gates reject route, unavailable or invented interfaces',()=>{
+    for(const c of Object.values(p2))assert.equal(validCapabilities(c),true);
+    for(const patch of [{routeAvailable:true},{outboundRequiresBothPorts:false},{directions:['in','out','route']},{interfaces:[{name:'lo',index:1}]},{interfaces:[{name:'eth0',index:2},{name:'eth1',index:2}]},{interfaces:[{name:'eth0',index:2},{name:'eth0',index:3}]}])assert.equal(validCapabilities({...p2.qualified,directionSelectors:{...p2.qualified.directionSelectors,...patch}}),false);
+    const base=ruleRow(1).rule,scoped={...base,direction:'in',interface:'eth0'},out={...base,direction:'out',interface:'wf-test',portStart:null,portEnd:null,sourcePorts:[[20001,20001]],destinationPorts:[[20002,20002]]};
+    assert.equal(editableRule(scoped,p2.qualified),true);assert.equal(editableRule(scoped,p2.mismatch),false);assert.equal(editableRule(scoped,p2.noInterfaces),false);
+    assert.equal(editableRule({...scoped,interface:'other'},p2.qualified),false);assert.equal(validNormalizedRule({...scoped,interface:'lo'}),false);assert.equal(validNormalizedRule({...base,direction:'in',interface:null}),false);assert.equal(validNormalizedRule({...base,direction:'out'}),false);
+    assert.equal(editableRule(out,p2.qualified),true);assert.equal(editableRule({...base,direction:'out',interface:null},p2.qualified),false);
+    assert.equal(editableRule({...out,sourcePorts:[]},p2.qualified),false);assert.equal(editableRule({...out,protocol:'any'},p2.qualified),false);
+    assert.equal(sameScope(scoped,base),false);assert.equal(sameRule(scoped,{...scoped,interface:'wf-test'}),false);
+    const row={...ruleRow(1),direction:'out',interface:'wf-test',sourcePort:'20001',destinationPort:'20002',rule:out};
+    const snap={...ruleSnapshot([row]),ruleCapabilities:p2.qualified};assert.equal(validRuleSnapshot(snap),true);
+    assert.equal(validRuleSnapshot({...snap,rules:[{...row,direction:'in'}]}),false);assert.equal(validRuleSnapshot({...snap,rules:[{...row,interface:'eth0'}]}),false);
+    assert.deepEqual(filterRules([row],'','','','','out','wf-test'),[row]);assert.deepEqual(filterRules([row],'','','','','in',''),[]);
+  });
+  await test('P2A exact preview bindings include selected and resulting links; pending protected outbound cannot confirm',()=>{
+    const base=ruleRow(1).rule,selected={...base,direction:'in',interface:'eth0'},out={...base,direction:'out',interface:'wf-test',portStart:null,portEnd:null,sourcePorts:[[20001,20001]],destinationPorts:[[20002,20002]]};
+    const p={operation:'update',selectedRule:selected,resultRule:out,protectedPorts:[22,5443],interfaceBindings:{eth0:2,'wf-test':7}};
+    assert.equal(validLifecycle(p),true);assert.equal(previewBindingsMatch(p,p2.qualified,selected),true);
+    assert.equal(previewBindingsMatch({...p,interfaceBindings:{eth0:9,'wf-test':7}},p2.qualified,selected),false);
+    assert.equal(previewBindingsMatch({...p,selectedRule:{...selected,interface:'wf-test'},interfaceBindings:{'wf-test':7}},p2.qualified,selected),false);
+    for(const b of [undefined,null,{}, {eth0:2}, {eth0:2,'wf-test':0},{eth0:2,'wf-test':7,extra:9}])assert.equal(validBindings({...p,interfaceBindings:b}),false);
+    assert.equal(validLifecycle({...p,protectedPorts:[22,20001]}),false);assert.equal(validLifecycle({...p,protectedPorts:[22,20002]}),false);assert.equal(validLifecycle({...p,protectedPorts:[]}),false);
+    assert.equal(validLifecycle({...p,protectedPorts:undefined}),false);assert.equal(validLifecycle({...p,resultRule:{...out,sourcePorts:[]}}),false);
   });
   await test('structured rules require unique exact server identity and valid normalized schema',()=>{
     const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), good=ruleSnapshot([r],1,false);

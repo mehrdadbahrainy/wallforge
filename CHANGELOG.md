@@ -1,6 +1,10 @@
 # Changelog
 
-## [Development — unpublished experimental 0.3.7 P1 selectors]
+## [Development — unpublished experimental 0.3.8 P2A host direction and interface]
+
+- Integrated typed host inbound/outbound and exact existing interface (#75). Qualify UFW version and actual ifindex through inventory/preview/apply/confirm, typed selectors and exact generated user-input/user-output body/kernel. Outbound explicit TCP/UDP both bounded source/destination and both protected ports; broad/unknown/route unsupported, old inbound any-interface canonical, exact dual recovery. Mandatory installed native P0/P1/P2A browser, bounded read-only GET after rendered pending (no POST replay), original strict resource/role/package/reboot gates. Prior accepted 0.3.7 unchanged during independent qualification. No production/public claim. [Scope and gates](docs/LOCAL_CANDIDATE_0.3.8.md).
+
+## [Locally and natively verified — unpublished experimental 0.3.7 P1 selectors]
 
 - Integrated explicit TCP/UDP numeric source and destination port interval sets (#70): source optional, destination required, max15 units each (single=1, range=2); strict canonical typed rows, modal preview and lifecycle, management protection, version discovery, no Any multiport or source-only mutation. Mandatory native P0/P1 browser qualification, previous safe recovery and signed package gates retained. Prior locally accepted 0.3.6 stays unchanged during independent qualification. No public/production claim. [Scope and gates](docs/LOCAL_CANDIDATE_0.3.7.md).
 

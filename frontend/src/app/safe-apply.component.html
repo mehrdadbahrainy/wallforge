@@ -18,7 +18,7 @@
       <div class="section-toolbar"><h3 id="firewall-dialog-title" #pendingHeading tabindex="-1">Confirmation pending · {{remaining()}} seconds remaining</h3><button type="button" class="button outline" (click)="hidePending()" [disabled]="busy()">Close review</button></div>
       <p>Changeset <span class="mono">{{pending()?.changeId}}</span> by {{pending()?.actor}}. Verify connection before confirming.</p>
       @if(pending();as p){@if(isLifecycle(p.operation)){<p role="status"><strong>{{operationLabel(p.operation)}} · order #{{p.logicalPosition}}</strong> · {{p.desiredTransition?.before}} → {{p.desiredTransition?.after}} @if(p.selectedRule;as r){@if(validLifecycle(p)){· {{ruleDescription(r)}}}}</p>@if(p.operation==='delete'){<p>This rule was removed provisionally. Confirm deletion only after verifying connectivity, or roll back now.</p>}@if(p.operation==='rule-discard'){<p>Discard removes only the saved disabled rule; active UFW rules are unchanged.</p>}@if(!validLifecycle(p)){<p role="alert">Pending lifecycle details could not be verified. Confirmation is disabled; check status or roll back.</p>}}@else if(p.operation==='create'||p.operation==='update'){@if(validLifecycle(p)&&p.resultRule){<p role="status"><strong>{{operationLabel(p.operation)}}</strong> · {{ruleDescription(p.resultRule)}}</p>}@else{<p role="alert">Pending rule details could not be verified. Check status or roll back.</p>}}}
-      <p class="text-small">Protected ports at apply: {{pending()?.protectedPorts?.join(', ')||'Unavailable in this pending journal; review exact snapshots.'}}</p>
+      <p class="text-small">Protected ports at apply: {{pending()?.protectedPorts?.join(', ')||'Unavailable in this pending journal; review exact snapshots.'}}{{validLifecycle(pending()!)?bindingsText(pending()!):''}}</p>
       <div role="status" class="muted text-small">Host snapshot: {{pending()?.before?.length??0}} rules before → {{pending()?.after?.length??0}} after. {{pendingChanges().added.length}} textual additions / {{pendingChanges().removed.length}} removals.</div>
       @if(!available()){<p role="alert">Current pending status could not be verified. Check pending change before confirming.</p>}
       @if(remaining()===0){<p role="status">Confirmation window expired. Check pending change to verify actual rollback status.</p>}
@@ -27,7 +27,9 @@
         @if(pending()?.actor===actor()){<button type="button" class="button primary" (click)="confirm()" [disabled]="busy()||!verified()||remaining()===0||!available()||!validLifecycle(pending()!)">{{pending()?.operation==='delete'?'Confirm deletion':'Confirm change'}}</button>}
         <button type="button" class="button outline" (click)="rollback()" [disabled]="busy()">Roll back now</button><button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()">Check pending change</button>
       </div>
-      <details class="pending-snapshot"><summary>Review changes and exact before/after snapshots</summary><p class="text-small muted">Textual changes exclude displayed numbering only; rule order can matter. Full exact snapshots follow.</p><div class="pending-diff"><div><h4>Removed text</h4>@for(line of pendingChanges().removed;track $index){<div class="rule">{{line}}</div>}@empty{<p class="muted">None</p>}</div><div><h4>Added text</h4>@for(line of pendingChanges().added;track $index){<div class="rule">{{line}}</div>}@empty{<p class="muted">None</p>}</div></div><div class="pending-diff"><div><h4>Before (exact)</h4>@for(line of pending()?.before??[];track $index){<div class="rule">{{line}}</div>}</div><div><h4>After (exact)</h4>@for(line of pending()?.after??[];track $index){<div class="rule">{{line}}</div>}</div></div></details>
+      @defer(on immediate){<wf-firewall-snapshot-details [before]="pending()?.before??[]" [after]="pending()?.after??[]"/>}
+      @placeholder{<p class="muted text-small">Loading exact snapshot details…</p>}
+      @error{<p role="alert">Snapshot details could not load; check pending change or roll back.</p>}
     </div>
 }@else if(editorOpen()){
       <div class="firewall-editor">
@@ -46,7 +48,7 @@
         @if(isLifecycle(plan.operation)){<p><strong>Order #{{plan.logicalPosition}} · {{plan.desiredTransition?.before}} → {{plan.desiredTransition?.after}}</strong> @if(plan.selectedRule;as r){· {{ruleDescription(r)}}}</p>@if(plan.operation==='delete'){<p>Deleting this exact rule removes its active enforcement. Other rule ordering or default policy may change effective access. Until you confirm, rollback can restore it.</p>}@if(plan.operation==='rule-discard'){<p>Discard removes only the saved disabled rule; active UFW rules are unchanged.</p>}}
         @if(plan.before){<p>Before (host): {{plan.before}}</p>}
         @if(plan.after;as r){<p>After: {{ruleDescription(r)}}</p>}
-        <p>Protected ports: {{plan.protectedPorts.join(', ')}}. {{plan.warning}}</p>
+        <p>Protected ports: {{plan.protectedPorts.join(', ')}}. {{plan.warning}}{{bindingsText(plan)}}</p>
         <p role="status">Preview expires in {{previewRemaining()}} seconds. Rollback window: {{plan.rollbackSeconds}} seconds.</p>
         @if(previewRemaining()===0){<p class="alert">Preview expired. Request a new preview before applying.</p>}
         <label class="checkline"><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)" [disabled]="previewRemaining()===0"> I understand the risks and have out-of-band access. @if(operation==='delete'){I agree to remove this exact rule.}</label>

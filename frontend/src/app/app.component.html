@@ -29,7 +29,7 @@
         <input id="loginPassword" type="password" name="password" autocomplete="current-password" required [ngModel]="loginPassword()" (ngModelChange)="loginPassword.set($event)">
         <button class="button primary" type="submit" [disabled]="busy()"> {{ busy() ? 'Verifying…' : 'Sign in' }}</button>
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
-        <p class="hint">v0.3.7 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
+        <p class="hint">v0.3.8 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
       </form>
     </main>
   } @else if (!lifecycle.verified()) {
@@ -52,7 +52,7 @@
           <button aria-label="Services" [attr.aria-current]="currentView()==='services' ? 'page' : null" [class.selected]="currentView()==='services'" (click)="go('services')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#services"/></svg> <span>Services</span></button>
           <button aria-label="Activity" [attr.aria-current]="currentView()==='activity' ? 'page' : null" [class.selected]="currentView()==='activity'" (click)="go('activity')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#activity"/></svg> <span>Activity</span></button>
         }
-        <p class="nav-note">v0.3.7 — local candidate</p>
+        <p class="nav-note">v0.3.8 — local candidate</p>
       </nav>
       <main #mainContent class="content" tabindex="0" aria-labelledby="page-title">
         <div class="content-inner">
@@ -99,7 +99,7 @@
             @error {<p class="alert" role="alert">Firewall audit interface could not be loaded. Refresh the page to retry.</p>}
           }
         }
-        <footer>WallForge v0.3.7 — local candidate · Open source · Safety-first server management</footer>
+        <footer>WallForge v0.3.8 — local candidate · Open source · Safety-first server management</footer>
         </div>
       </main>
     </div>
