@@ -1,6 +1,6 @@
 # WallForge v0.1.0 — native Ubuntu installation
 
-The latest stable release is [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0), published 2026-12-05 UTC (6 December Tehran). Release source `8bb2bcb967862976676439cd8edf02fa158d9dcd`. The native Ubuntu 24.04 x86_64 installer is read-only and uses a systemd service bound to localhost. It is not independently security audited; do not expose it directly on the Internet. v0.2.0 is a separate development milestone.
+This version-specific read-only guide applies to released [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0), published 2026-12-05 UTC (6 December Tehran). Release source `8bb2bcb967862976676439cd8edf02fa158d9dcd`. The native Ubuntu 24.04 x86_64 installer is read-only and uses a systemd service bound to localhost. It is not independently security audited; do not expose it directly on the Internet. For [v0.2.0 Safe Apply installation](INSTALL_v0.2.0.en.md), first confirm its publication in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest). This v0.1.0 guide remains available for the immutable previous package.
 
 ## Requirements and installation
 Ubuntu 24.04 LTS x86_64, systemd as PID 1 (not Docker), sudo and Internet access for apt packages, a local non-system account with password. No .NET SDK or Node.js required. First use a recoverable VM with console access. Download the installer bundle, not GitHub source archives.

@@ -4,7 +4,9 @@ All notable changes to WallForge will be documented here.
 
 This project follows [Semantic Versioning](https://semver.org/) and a versioned [roadmap](docs/ROADMAP.md). Use the categories **Added**, **Changed**, **Fixed**, **Security**, **Breaking**, and **Known issues** where relevant.
 
-## [0.2.0] — candidate, publication requires exact-main acceptance
+## [0.2.0] — Safe Apply
+
+Release status, date, exact source and completed CI evidence are authoritative on the [v0.2.0 GitHub release](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.2.0) (unavailable until the publication gate passes).
 
 ### Added
 - Admin-only Safe Apply for explicit IPv4/IPv6 inbound TCP/UDP UFW rule create/replace/delete, preview, confirm and timed host-side rollback.
@@ -15,7 +17,7 @@ This project follows [Semantic Versioning](https://semver.org/) and a versioned 
 - Reject protected management ports, unsupported rule changes, overlapping rules, stale previews and unauthorized operations; preserve previous tags and packages.
 - Native installation or upgrade requires recoverable host, active UFW for mutations and verified checksums. No independent security audit.
 
-See [scope and verification](docs/V0.2.0_VALIDATION.md). Actual release provenance and results will be published only after CI passes.
+See [scope and verification](docs/V0.2.0_VALIDATION.md). Actual release provenance and gate results are attached on the release page after CI passes.
 
 ## [0.1.0] - 2026-12-05 UTC
 

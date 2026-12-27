@@ -421,19 +421,27 @@ class SafeApply:
             raise Rejected('Unsupported agent operation.')
 
 
-def authorize_actor(actor):
+def local_record(path,name):
+    with pathlib.Path(path).open(encoding='utf-8') as stream:
+        for line in stream:
+            if line.startswith(name+':'):
+                return line.rstrip('\n').split(':')
+    return None
+
+
+def authorize_actor(actor, passwd_path='/etc/passwd', group_path='/etc/group', shadow_path='/etc/shadow'):
     require(isinstance(actor,str) and len(actor)<=32 and re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}\$?',actor), 'Invalid administrator identity.')
-    try:
-        account = pwd.getpwnam(actor)
-        groups = os.getgrouplist(actor, account.pw_gid)
-        admin = grp.getgrnam('wallforge-admin').gr_gid
-    except KeyError as exc:
-        raise Rejected('Administrator is not authorized.') from exc
-    require(1000 <= account.pw_uid != 65534 and admin in groups, 'Administrator is not authorized.')
-    # The unprivileged API does not read shadow; privileged mutations re-check the local account state.
-    # Never emit or retain the password hash.
-    record = next((line.split(':') for line in pathlib.Path('/etc/shadow').read_text().splitlines() if line.startswith(actor+':')), None)
+    # Match the API's explicit local files, not unrelated NSS/LDAP identities.
+    account=local_record(passwd_path,actor)
+    admin=local_record(group_path,'wallforge-admin')
+    require(account is not None and len(account)==7 and admin is not None and len(admin)==4,'Administrator is not authorized.')
+    uid,gid,admin_gid=int(account[2]),int(account[3]),int(admin[2])
+    require(1000<=uid!=65534 and (gid==admin_gid or actor in admin[3].split(',')), 'Administrator is not authorized.')
+    # The unprivileged API does not read shadow; privileged mutations re-check local account state.
+    # Only the matching entry is retained briefly; never emit/persist password hash.
+    record=local_record(shadow_path,actor)
     require(record is not None and len(record)>=8 and record[1] and record[1][0] not in '!*', 'Administrator account is locked or unavailable.')
+    record[1]=''
     today=int(time.time()//86400)
     require(not record[7] or int(record[7])<0 or int(record[7])>today, 'Administrator account is expired.')
     require(not record[2] or int(record[2])!=0, 'Administrator password change required.')

@@ -3,6 +3,7 @@ import pathlib
 import tempfile
 import unittest
 import copy
+import time
 
 spec=importlib.util.spec_from_file_location('agent',pathlib.Path(__file__).parents[2]/'ops/agent/wallforge-agent.py')
 a=importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
@@ -118,6 +119,20 @@ class SafeApplyTests(unittest.TestCase):
         self.assertEqual(a.parse_rule('[ 1] 18080/tcp (v6)   ALLOW IN   Anywhere (v6)'),rule(18080,6))
         self.assertEqual(a.parse_rule('[ 1] 2001:db8::1 18080/tcp   ALLOW IN   2001:db8::2'),dict(rule(18080,6),destination='2001:db8::1/128',source='2001:db8::2/128'))
         self.assertEqual(a.parse_rule('[ 1] 2001:db8:aa:bb:cc:dd:ee:ff 18080/tcp ALLOW IN   2001:db8::2'),dict(rule(18080,6),destination='2001:db8:aa:bb:cc:dd:ee:ff/128',source='2001:db8::2/128'))
+    def test_actual_local_role_and_shadow_boundary(self):
+        root=pathlib.Path(self.temp.name);passwd=root/'passwd';group=root/'group';shadow=root/'shadow';today=int(time.time()//86400)
+        passwd.write_text('alice:x:1001:1001::/home/alice:/bin/bash\nbob:x:1002:1002::/home/bob:/bin/bash\nroot:x:0:0::/root:/bin/bash\n')
+        group.write_text('wallforge-admin:x:1988:alice\n')
+        shadow.write_text(f'alice:$6$fixture:{today}:0:99999:7:::\nbob:$6$fixture:{today}:0:99999:7:::\n')
+        a.authorize_actor('alice',passwd,group,shadow)
+        for user in ('bob','root','missing','bad;argument'):
+            with self.assertRaises(a.Rejected):a.authorize_actor(user,passwd,group,shadow)
+        shadow.write_text(f'alice:!$6$fixture:{today}:0:99999:7:::\n')
+        with self.assertRaises(a.Rejected):a.authorize_actor('alice',passwd,group,shadow)
+        shadow.write_text(f'alice:$6$fixture:{today}:0:99999:7::{today}:\n')
+        with self.assertRaises(a.Rejected):a.authorize_actor('alice',passwd,group,shadow)
+        shadow.write_text(f'alice:$6$fixture:{today-10}:0:2:7:::\n')
+        with self.assertRaises(a.Rejected):a.authorize_actor('alice',passwd,group,shadow)
     def test_json_duplicate_keys(self):
         with self.assertRaises(a.Rejected):a.strict_json('{"op":"apply","op":"confirm"}')
     def test_lock_and_atomic_snapshot(self):

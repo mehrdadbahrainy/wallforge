@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall and local Linux access management**.
 
 
-> v0.2.0 development adds Safe Apply. See [v0.2.0 English guide](docs/INSTALL_v0.2.0.en.md), [راهنمای فارسی](docs/INSTALL_v0.2.0.fa.md), and [verification/security boundaries](docs/V0.2.0_VALIDATION.md). The latest **published** version remains the one listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); v0.2.0 requires the exact-main CI and native package gates.
+> v0.2.0 source adds Safe Apply. See [v0.2.0 English guide](docs/INSTALL_v0.2.0.en.md), [راهنمای فارسی](docs/INSTALL_v0.2.0.fa.md), and [verification/security boundaries](docs/V0.2.0_VALIDATION.md). The latest **published** version remains the one listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); v0.2.0 requires the exact-main CI and native package gates.
 
 ## v0.1.0 stable read-only foundation
 
@@ -41,7 +41,7 @@ Local Linux accounts authenticate to WallForge through PAM; there is **no second
 | 1.1.0 | Firewall backend expansion | nftables backend after parity/security review |
 | 1.2.0 | Multi-host operations | Authenticated agent connectivity, per-host policies and health |
 
-The release list is authoritative for publication; v0.2.0 Safe Apply is the next implemented milestone and requires exact-main acceptance before stable publication. Later versions are **targets, not shipped features**. The complete acceptance criteria and order of work are in [ROADMAP.md](docs/ROADMAP.md).
+The release list is authoritative for publication; v0.2.0 Safe Apply requires exact-main acceptance before stable publication. Actual release provenance and completed gate links are attached to the GitHub release. Later versions are **targets, not shipped features**. The complete acceptance criteria and order of work are in [ROADMAP.md](docs/ROADMAP.md).
 
 ## Security priorities
 
@@ -62,7 +62,7 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 
 **وال‌فورج** یک پروژه متن‌باز برای مدیریت امن فایروال اوبونتو و دسترسی کاربران محلی لینوکس است.
 
-**وضعیت فعلی: نسخه پایدار فقط‌خواندنی [0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) برای نصب بومی Ubuntu 24.04 منتشر شده است.** [راهنمای نصب فارسی](docs/INSTALL.fa.md) را بخوانید؛ این نسخه ممیزی مستقل امنیتی نشده و نباید مستقیما در اینترنت عمومی قرار گیرد.
+**نسخه پایه فقط‌خواندنی [0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) برای نصب بومی Ubuntu 24.04 منتشر شده است.** [راهنمای نصب فارسی](docs/INSTALL.fa.md) را بخوانید؛ این نسخه ممیزی مستقل امنیتی نشده و نباید مستقیما در اینترنت عمومی قرار گیرد.
 
 - رابط کاربری: Angular و TypeScript
 - API: ASP.NET Core

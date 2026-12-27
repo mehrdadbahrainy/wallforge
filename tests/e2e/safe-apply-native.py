@@ -91,20 +91,38 @@ def network_setup():
     system('ip','netns','add','wf-peer')
     system('ip','link','add','wf-veth','type','veth','peer','name','wf-peer-veth')
     system('ip','link','set','wf-peer-veth','netns','wf-peer')
-    for addr in ('198.18.0.1/24','2001:db8:31::1/64'):system('ip','addr','add',addr,'dev','wf-veth')
-    for addr in ('198.18.0.2/24','2001:db8:31::2/64'):system('ip','-n','wf-peer','addr','add',addr,'dev','wf-peer-veth')
+    # Avoid IPv6 tentative-address/DAD race: listeners must be proven alive before
+    # any deny test, otherwise a closed port could masquerade as firewall enforcement.
+    system('ip','addr','add','198.18.0.1/24','dev','wf-veth')
+    system('ip','-6','addr','add','2001:db8:31::1/64','dev','wf-veth','nodad')
+    system('ip','-n','wf-peer','addr','add','198.18.0.2/24','dev','wf-peer-veth')
+    system('ip','-n','wf-peer','-6','addr','add','2001:db8:31::2/64','dev','wf-peer-veth','nodad')
     system('ip','link','set','wf-veth','up');system('ip','-n','wf-peer','link','set','wf-peer-veth','up');system('ip','-n','wf-peer','link','set','lo','up')
+    assert 'Status: inactive' in system('ufw','status').stdout,'Disposable guest should start with UFW inactive.'
+    content=pathlib.Path('/tmp/wf-safe-probe');content.mkdir(exist_ok=True);(content/'index.html').write_text('WallForge isolated test listener')
+    processes=[subprocess.Popen(['python3','-m','http.server',str(port),'--bind',address,'--directory',str(content)],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
+               for port,address in [(18080,'198.18.0.1'),(18081,'198.18.0.1'),(18080,'2001:db8:31::1'),(18081,'2001:db8:31::1')]]
+    time.sleep(2)
+    for proc in processes:
+        assert proc.poll() is None, proc.stderr.read()
+    for family in (4,6):
+        for port in (18080,18081):
+            assert probe(family,port,expected=True),(family,port)
+    evidence('positive IPv4/IPv6 listeners and peer connectivity before enabling UFW')
     system('ufw','allow','22/tcp')  # Disposable VM's existing Multipass SSH route only.
     system('ufw','default','deny','incoming');system('ufw','default','allow','outgoing');system('ufw','--force','enable')
-    processes=[subprocess.Popen(['python3','-m','http.server',str(port),'--bind',address],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-               for port,address in [(18080,'198.18.0.1'),(18081,'198.18.0.1'),(18080,'2001:db8:31::1'),(18081,'2001:db8:31::1')]]
-    time.sleep(3)
     return processes
 
 
-def probe(family=4,port=18080):
+def probe(family=4,port=18080,expected=None):
     host='198.18.0.1' if family==4 else '[2001:db8:31::1]'
-    return system('ip','netns','exec','wf-peer','curl','--noproxy','*','--max-time','2','-fsS',f'http://{host}:{port}/',check=False).returncode==0
+    result=system('ip','netns','exec','wf-peer','curl','--noproxy','*','--max-time','2','-fsS',f'http://{host}:{port}/',check=False)
+    ok=result.returncode==0
+    if expected is not None and ok!=expected:
+        print(json.dumps({'probeFamily':family,'port':port,'expected':expected,'exit':result.returncode,'stderr':result.stderr,
+                          'listeners':system('ss','-ltnp').stdout,'hostAddress':system('ip','addr','show','wf-veth').stdout,
+                          'peerAddress':system('ip','-n','wf-peer','addr','show','wf-peer-veth').stdout}),flush=True)
+    return ok
 
 
 def setup_and_validate():
@@ -138,20 +156,20 @@ def setup_and_validate():
         assert sorted(x[0] for x in results)==[200,409],results
         pending=admin.pending();assert pending['pending'];[admin,second][next(i for i,x in enumerate(results) if x[0]==409)].change('rollback',pending['changeId']);assert snapshot()==before
         evidence('concurrent administrators contend safely; exactly one pending, another admin can roll back')
-        cid=begin(admin,rule());assert probe() and not probe(6)
+        cid=begin(admin,rule());assert probe(expected=True) and not probe(6)
         assert admin.pending()['changeId']==cid;admin.preview(rule(18081),status=409)
         admin.change('confirm',cid);assert not JOURNAL.exists() and probe();evidence('IPv4 create, one pending change, explicit confirmation')
         idx=next(i for i,line in enumerate(admin.rules(),1) if '18080/tcp' in line and '(v6)' not in line)
         plan=admin.preview(rule(18081),'update',idx);admin.change('apply',plan['changeId'])
-        assert not probe() and probe(port=18081);admin.change('rollback',plan['changeId']);assert probe() and not probe(port=18081)
+        assert not probe() and probe(port=18081,expected=True);admin.change('rollback',plan['changeId']);assert probe() and not probe(port=18081)
         evidence('real IPv4 update and explicit rollback')
         plan=admin.preview(None,'delete',idx);admin.change('apply',plan['changeId']);assert not probe();admin.change('confirm',plan['changeId']);assert snapshot()==before
         evidence('real IPv4 delete and confirm; original rule files restored')
-        cid=begin(admin,rule(family=6));assert probe(6) and not probe();admin.change('rollback',cid);assert not probe(6) and snapshot()==before
+        cid=begin(admin,rule(family=6));assert probe(6,expected=True) and not probe();admin.change('rollback',cid);assert not probe(6) and snapshot()==before
         evidence('IPv6 create and rollback; independent IPv4 unchanged')
         cid=begin(admin,rule(family=6));admin.change('confirm',cid)
         idx6=next(i for i,line in enumerate(admin.rules(),1) if '18080/tcp' in line and '2001:db8:31::' in line)
-        plan=admin.preview(rule(18081,6),'update',idx6);admin.change('apply',plan['changeId']);assert probe(6,18081) and not probe(6);admin.change('confirm',plan['changeId'])
+        plan=admin.preview(rule(18081,6),'update',idx6);admin.change('apply',plan['changeId']);assert probe(6,18081,expected=True) and not probe(6);admin.change('confirm',plan['changeId'])
         idx6=next(i for i,line in enumerate(admin.rules(),1) if '18081/tcp' in line and '2001:db8:31::' in line)
         plan=admin.preview(None,'delete',idx6);admin.change('apply',plan['changeId']);assert not probe(6,18081);admin.change('confirm',plan['changeId'])
         assert snapshot()==before;evidence('real IPv6 replace and delete confirmed')
