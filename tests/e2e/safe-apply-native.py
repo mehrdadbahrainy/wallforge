@@ -469,7 +469,7 @@ assert s.recv(64)==b'wf-direction'
         new=int(system('cat','/sys/class/net/wf-other/ifindex').stdout);assert old!=new
     try:
         cap=admin.call('/api/host/firewall/rules')['ruleCapabilities']['directionSelectors']
-        assert cap['available'] and cap['interfaceAvailable'] and not cap['routeAvailable']
+        assert cap['available'] and cap['interfaceAvailable']
         assert cap['directions']==['in','out'] and cap['outboundRequiresBothPorts']
         names={x['name']:x['index'] for x in cap['interfaces']}
         assert {'wf-veth','wf-other'}<=set(names) and 'lo' not in names
@@ -588,9 +588,285 @@ assert s.recv(64)==b'wf-direction'
         system('ip','link','del','wf-other',check=False)
 
 
+def routed_forwarding_acceptance(admin,baseline):
+    # This fixture runs ONLY inside the disposable native VM. The product
+    # never writes forwarding sysctls or route tables. Save/restore explicit
+    # forwarding values and verify host default routes stay unchanged.
+    import select
+    ing,eg='wf-route-in','wf-route-out'
+    srcns,dstns='wf-route-src','wf-route-dst'
+    sx,dx='wf-route-s','wf-route-d'
+    peers=[(4,socket.AF_INET,'198.18.40.2','198.18.41.2','198.18.40.1','198.18.41.1',24),
+           (6,socket.AF_INET6,'2001:db8:40::2','2001:db8:41::2','2001:db8:40::1','2001:db8:41::1',64)]
+    default_routes=[system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]
+    def syskey(f,name=None):
+        return ('net.ipv4.ip_forward' if f==4 else 'net.ipv6.conf.all.forwarding') if name is None else f'net.ipv{f}.conf.{name}.forwarding'
+    def readkey(key):return system('sysctl','-n',key).stdout.strip()
+    def writekey(key,value):system('sysctl','-w',f'{key}={value}')
+    # Preserve preexisting per-interface forwarding values as well, because
+    # Linux global forwarding switch can update interface defaults.
+    preserved={}
+    for f in (4,6):
+        preserved[syskey(f)]=readkey(syskey(f))
+        for path in pathlib.Path(f'/proc/sys/net/ipv{f}/conf').iterdir():
+            key=syskey(f,path.name)
+            if key not in preserved:
+                preserved[key]=readkey(key)
+    servers=[]
+    udp_server="""import socket,sys
+s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM)
+s.bind((sys.argv[2],int(sys.argv[3])))
+print('ready',flush=True)
+while True:
+    data,address=s.recvfrom(1024)
+    s.sendto(data,address)
+"""
+    udp_client="""import socket,sys
+s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM)
+s.bind((sys.argv[2],int(sys.argv[3])))
+s.settimeout(2)
+s.sendto(b'wf-route',(sys.argv[4],int(sys.argv[5])))
+assert s.recv(64)==b'wf-route'
+"""
+    def routed(f,proto,ingress=ing,egress=eg):
+        _,_,source,destination,*_=next(x for x in peers if x[0]==f)
+        shift=1000 if f==6 else 0
+        prefix=32 if f==4 else 128
+        return dict(family=f,action='allow',protocol=proto,source=f'{source}/{prefix}',destination=f'{destination}/{prefix}',
+                    portStart=None,portEnd=None,sourcePorts=[[30000+shift,30029+shift],[30035+shift,30035+shift]],
+                    destinationPorts=[[18200,18200],[18202,18202]],direction='route',interface=None,inputInterface=ingress,outputInterface=egress)
+    def packet(f,proto,src,dst):
+        _,af,source,destination,*_=next(x for x in peers if x[0]==f)
+        src+=1000 if f==6 else 0
+        if proto=='tcp':
+            url=f'http://{destination if f==4 else "["+destination+"]"}:{dst}/'
+            args=['curl','--noproxy','*','--max-time','2','--interface',source,'--local-port',str(src),'-fsS',url]
+        else:args=['python3','-c',udp_client,str(af),source,str(src),destination,str(dst)]
+        result=system('ip','netns','exec',srcns,*args,check=False)
+        if result.returncode:
+            assert not any(token in result.stderr.lower() for token in ('bind failed','failed to bind','could not bind','address already in use')),(f,proto,src,dst,result.returncode,result.stderr)
+            assert (proto=='tcp' and result.returncode in (7,28)) or (proto=='udp' and ('TimeoutError' in result.stderr or 'ConnectionRefusedError' in result.stderr)),(f,proto,src,dst,result.returncode,result.stderr)
+        print(json.dumps(dict(routeProbeFamily=f,protocol=proto,sourcePort=src,destinationPort=dst,exit=result.returncode,stderr=result.stderr[:240])),flush=True)
+        return result.returncode==0
+    def locate(r):
+        inv=admin.call('/api/host/firewall/rules')
+        return inv,next(x for x in inv['rules'] if x['rule']==r)
+    def row_change(r,op,commit=True,new=None):
+        inv,row=locate(r)
+        p=admin.call(PREFIX+'preview',dict(operation=op,index=row['position'],rule=new,snapshot=inv['snapshot'],identity=row['identity']))
+        if r.get('direction')=='route' or (new is not None and new.get('direction')=='route'):
+            assert p['routeBindings'] and {ing,eg}<=set(p['interfaceBindings'])
+        cid=p['changeId'];admin.change('apply',cid)
+        if commit:admin.change('confirm',cid)
+        return cid
+    def kernel(r,expected):
+        f=r['family']
+        def ports(side):return ','.join(str(a) if a==b else f'{a}:{b}' for a,b in r[side+'Ports'])
+        args=['iptables' if f==4 else 'ip6tables','-C',('ufw' if f==4 else 'ufw6')+'-user-forward',
+              '-i',r['inputInterface'],'-o',r['outputInterface'],'-p',r['protocol'],'-m','multiport','--dports',ports('destination'),
+              '-m','multiport','--sports',ports('source'),'-s',r['source'],'-d',r['destination'],'-j',{'allow':'ACCEPT','deny':'DROP','reject':'REJECT'}[r['action']]]
+        if r['action']=='reject' and r['protocol']=='tcp':args+=['--reject-with','tcp-reset']
+        result=system(*args,check=False);assert result.returncode==(0 if expected else 1),(args,result.returncode,result.stderr)
+    try:
+        for ns in (srcns,dstns):system('ip','netns','add',ns)
+        for link,peer,ns in ((ing,sx,srcns),(eg,dx,dstns)):
+            system('ip','link','add',link,'type','veth','peer','name',peer)
+            system('ip','link','set',peer,'netns',ns)
+            system('ip','link','set',link,'up')
+            system('ip','-n',ns,'link','set',peer,'up');system('ip','-n',ns,'link','set','lo','up')
+        for f,af,source,destination,srcgw,dstgw,prefix in peers:
+            flag=['-6'] if f==6 else []
+            nodad=['nodad'] if f==6 else []
+            for link,addr in ((ing,srcgw),(eg,dstgw)):
+                system('ip',*flag,'addr','add',f'{addr}/{prefix}','dev',link,*nodad)
+            for ns,peer,addr in ((srcns,sx,source),(dstns,dx,destination)):
+                system('ip','-n',ns,*flag,'addr','add',f'{addr}/{prefix}','dev',peer,*nodad)
+            # Static peer routes only; never change the host default route.
+            srcnet='198.18.40.0/24' if f==4 else '2001:db8:40::/64'
+            dstnet='198.18.41.0/24' if f==4 else '2001:db8:41::/64'
+            system('ip','-n',srcns,*flag,'route','add',dstnet,'via',srcgw)
+            system('ip','-n',dstns,*flag,'route','add',srcnet,'via',dstgw)
+            # A paused per-link forwarding flag must block preview; both
+            # global/per-link values are explicitly fixture-controlled.
+            writekey(syskey(f,ing),0)
+            admin.preview(routed(f,'tcp'),status=409)
+            assert readkey(syskey(f,ing))=='0' and snapshot()==baseline and not JOURNAL.exists()
+            writekey(syskey(f),1)
+            writekey(syskey(f,ing),1);writekey(syskey(f,eg),1)
+            for port in (18200,18201,18202):
+                proc=subprocess.Popen(['ip','netns','exec',dstns,'python3','-m','http.server',str(port),'--bind',destination],
+                                      stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True);servers.append(proc)
+                udp=subprocess.Popen(['ip','netns','exec',dstns,'python3','-u','-c',udp_server,str(af),destination,str(port)],
+                                     stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(udp)
+                ready,_,_=select.select([udp.stdout],[],[],5)
+                assert ready and udp.stdout.readline().strip()=='ready','routed UDP fixture readiness'
+        assert [system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]==default_routes
+        time.sleep(1)
+        caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
+        assert caps['routeSelectors']['available'] and caps['directionSelectors']['routeAvailable']
+        assert all(x['forwarding']=='enabled' and x['available'] for x in caps['routeSelectors']['families'])
+        assert caps['routeSelectors']['reloadPolicyQualified'] and caps['routeSelectors']['configuredDefaultPolicy']=='drop'
+        # Root fixture temporarily changes config bytes, not live settings.
+        # Preview must fail before any UFW reload or forwarding write.
+        for path,extra in ((pathlib.Path('/etc/ufw/sysctl.conf'),b'\nnet/ipv4/ip_forward=1\n'),
+                           (pathlib.Path('/etc/ufw/before.rules'),b'\n# route fixture custom framework marker\n')):
+            original=path.read_bytes()
+            try:
+                path.write_bytes(original+extra)
+                observed=admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']
+                assert not observed['available'] and not observed['reloadPolicyQualified']
+                admin.preview(routed(4,'tcp'),status=409)
+                assert snapshot()==baseline and not JOURNAL.exists() and readkey(syskey(4))=='1'
+            finally:path.write_bytes(original)
+        # Unknown same-family user scope is opaque and blocks expanded route.
+        system('ufw','allow','in','proto','tcp','from','198.18.0.2','to','0.0.0.0/0','port','18093','comment','route-unknown')
+        admin.preview(routed(4,'tcp'),status=409)
+        index=next(i for i,line in enumerate(admin.rules(),1) if 'route-unknown' in line)
+        system('ufw','--force','delete',str(index));assert snapshot()==baseline
+        for bad in (dict(routed(4,'tcp'),sourcePorts=[]),dict(routed(4,'tcp'),destinationPorts=[[22,22]]),
+                    dict(routed(4,'tcp'),sourcePorts=[[5443,5443]]),dict(routed(4,'tcp'),protocol='any'),
+                    dict(routed(4,'tcp'),source='0.0.0.0/0'),dict(routed(4,'tcp'),destination='198.18.40.0/24'),
+                    dict(routed(4,'tcp'),outputInterface=ing),dict(routed(4,'tcp'),outputInterface='wf-absent')):
+            admin.preview(bad,status=409)
+        # Forwarding drift before apply and during confirmation. No agent
+        # writes sysctl: it rejects or restores exact rule/state preimage.
+        r=routed(4,'tcp');p=admin.preview(r)
+        writekey(syskey(4,ing),0);admin.change('apply',p['changeId'],status=409)
+        assert snapshot()==baseline and not JOURNAL.exists() and readkey(syskey(4,ing))=='0'
+        writekey(syskey(4,ing),1);cid=begin(admin,r)
+        writekey(syskey(4,ing),0);admin.change('confirm',cid,status=409)
+        assert snapshot()==baseline and not JOURNAL.exists() and readkey(syskey(4,ing))=='0'
+        writekey(syskey(4,ing),1)
+        # Simulate unsupported external root edit while a route is pending.
+        # Durable files restored but no live reload with unqualified policy;
+        # verify actual kernel still has rule and retained journal, then restore
+        # exact external config and explicitly retry safe recovery.
+        cid=begin(admin,r);kernel(r,True)
+        policy_path=pathlib.Path('/etc/ufw/sysctl.conf');policy_bytes=policy_path.read_bytes()
+        try:
+            policy_path.write_bytes(policy_bytes+b'\n# external pending reload policy edit\n')
+            error=admin.change('rollback',cid,status=409)
+            assert 'live rollback unverified' in error['error']
+            assert snapshot()==baseline and JOURNAL.exists()
+            kernel(r,True)
+        finally:policy_path.write_bytes(policy_bytes)
+        admin.change('rollback',cid);kernel(r,False);assert snapshot()==baseline and not JOURNAL.exists()
+        evidence('routed preview/apply/confirm require existing global+both link forwarding, qualified stock reload/framework and known scope; external policy drift preserves journal and does not claim live rollback; exact recovery after policy restore')
+        for f,af,source,destination,*_ in peers:
+            for proto in ('tcp','udp'):
+                assert not packet(f,proto,30000,18200)
+                wrong=routed(f,proto,eg,ing);right=routed(f,proto)
+                cid=begin(admin,wrong);kernel(wrong,True)
+                assert not packet(f,proto,30001,18200)
+                admin.change('confirm',cid)
+                tail=rule(18090,f);cid=begin(admin,tail);admin.change('confirm',cid)
+                cid=row_change(wrong,'update',False,right);kernel(right,True);kernel(wrong,False)
+                assert packet(f,proto,30002,18200) and packet(f,proto,30035,18202)
+                assert not packet(f,proto,30034,18200) and not packet(f,proto,30003,18201)
+                admin.change('rollback',cid);kernel(wrong,True)
+                assert not packet(f,proto,30004,18200)
+                row_change(wrong,'update',True,right)
+                inv,row=locate(right)
+                assert row['direction']=='route' and row['inputInterface']==ing and row['outputInterface']==eg and row['manageable']
+                assert row['position']<locate(tail)[1]['position']
+                admin.preview(dict(right,sourcePorts=[[30005+(1000 if f==6 else 0),30006+(1000 if f==6 else 0)]]),status=409)
+                admin.preview(None,'disable',status=409)  # global cannot bypass route gate
+                denied=dict(right,action='deny');rejected=dict(right,action='reject')
+                row_change(right,'update',True,denied);kernel(denied,True);kernel(right,False)
+                assert not packet(f,proto,30016,18200)
+                row_change(denied,'update',True,rejected);kernel(rejected,True);kernel(denied,False)
+                assert not packet(f,proto,30017,18200)
+                row_change(rejected,'update',True,right);kernel(right,True);kernel(rejected,False)
+                assert packet(f,proto,30018,18200)
+                inv,row=locate(right)
+                # Actual pair absence/forwarding off is read-only, not false availability.
+                writekey(syskey(f,ing),0)
+                assert not locate(right)[1]['manageable'];admin.preview(None,'delete',row['position'],status=409)
+                writekey(syskey(f,ing),1)
+                row_change(right,'rule-disable');kernel(right,False)
+                state=snapshot();saved=DISABLED.read_bytes()
+                assert not packet(f,proto,30005,18200)
+                cid=row_change(right,'rule-enable',False);kernel(right,True)
+                assert packet(f,proto,30006,18200)
+                admin.change('rollback',cid);assert snapshot()==state and DISABLED.read_bytes()==saved
+                if f==4 and proto=='tcp':
+                    cid=row_change(right,'rule-enable',False);kernel(right,True);assert packet(f,proto,30007,18200)
+                    try:
+                        system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
+                        assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
+                        wait_for(lambda:not JOURNAL.exists(),125)
+                        assert snapshot()==state and DISABLED.read_bytes()==saved
+                        kernel(right,False);assert not packet(f,proto,30008,18200)
+                    finally:system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+                    wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
+                    def route_ready():
+                        code,data=admin.call('/api/host/firewall/rules',status=(200,503))
+                        if code==503:
+                            assert data.get('error')=='Safe Apply agent unavailable or response interrupted. Reconnect and check pending change; unconfirmed changes roll back.',data
+                            return False
+                        return True
+                    wait_for(route_ready,30)
+                    evidence('independent host timer restored routed dual preimage and transit blocked again with API/agent stopped')
+                row_change(right,'rule-enable');kernel(right,True)
+                assert locate(right)[1]['position']<locate(tail)[1]['position']
+                row_change(right,'rule-disable');row_change(right,'rule-discard')
+                row_change(tail,'delete');assert snapshot()==baseline and not DISABLED.exists()
+        evidence('actual IPv4/IPv6 TCP/UDP FORWARD transit wrong-link/positive and adjacent negatives; protected/unknown/overlap, actual allow/deny/reject replacement, exact route kernel/non-tail/order/dual rollback/discard and no host default-route change')
+    finally:
+        for proc in servers:proc.terminate();proc.wait(timeout=10)
+        for ns in (srcns,dstns):system('ip','netns','del',ns,check=False)
+        for link in (ing,eg):system('ip','link','del',link,check=False)
+        # Restore globals first (which may set per-link/default flags), then
+        # each preexisting interface/default forwarding observation.
+        for f in (4,6):writekey(syskey(f),preserved[syskey(f)])
+        for key,value in preserved.items():
+            if key not in (syskey(4),syskey(6)):writekey(key,value)
+        assert all(readkey(k)==v for k,v in preserved.items()),'Fixture forwarding restore differs'
+        assert [system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]==default_routes
+    assert snapshot()==baseline and not DISABLED.exists()
+
+
+BOOT_ROUTE_LINKS=(('wf-boot-in','wf-boot-ip'),('wf-boot-out','wf-boot-op'))
+BOOT_ROUTE_FORWARD=pathlib.Path('/var/tmp/wf-safe-route-boot-forward.json')
+
+
+def prepare_boot_route_fixture():
+    # Disposable VM only. Preserve all preexisting IPv4 forwarding flags.
+    previous={'net.ipv4.ip_forward':system('sysctl','-n','net.ipv4.ip_forward').stdout.strip()}
+    for path in pathlib.Path('/proc/sys/net/ipv4/conf').iterdir():
+        key=f'net.ipv4.conf.{path.name}.forwarding'
+        previous[key]=system('sysctl','-n',key).stdout.strip()
+    BOOT_ROUTE_FORWARD.write_text(json.dumps(previous))
+    enable_boot_route_fixture()
+
+
+def enable_boot_route_fixture():
+    for name,peer in BOOT_ROUTE_LINKS:
+        system('ip','link','add',name,'type','veth','peer','name',peer)
+        system('ip','link','set',name,'up');system('ip','link','set',peer,'up')
+    system('sysctl','-w','net.ipv4.ip_forward=1')
+    for name,_ in BOOT_ROUTE_LINKS:system('sysctl','-w',f'net.ipv4.conf.{name}.forwarding=1')
+
+
+def restore_boot_route_fixture():
+    for name,_ in BOOT_ROUTE_LINKS:system('ip','link','del',name,check=False)
+    previous=json.loads(BOOT_ROUTE_FORWARD.read_text())
+    system('sysctl','-w','net.ipv4.ip_forward='+previous['net.ipv4.ip_forward'])
+    for key,value in previous.items():
+        if key=='net.ipv4.ip_forward':continue
+        # wf-veth belongs to an earlier transient test network and does not
+        # survive reboot. Restore only preexisting links that still exist.
+        if key.startswith('net.ipv4.conf.'):
+            name=key[len('net.ipv4.conf.'):-len('.forwarding')]
+            if not (pathlib.Path('/proc/sys/net/ipv4/conf')/name).exists():continue
+        system('sysctl','-w',key+'='+value)
+    assert system('sysctl','-n','net.ipv4.ip_forward').stdout.strip()==previous['net.ipv4.ip_forward']
+
+
+
 def setup_and_validate():
     assert os.geteuid()==0 and os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1', 'Only use in isolated CI guest.'
-    processes=network_setup()
+    processes=network_setup();retain_boot_route=False
     try:
         before=snapshot();assert not probe() and not probe(6);evidence('real IPv4 and IPv6 ingress blocked initially')
         admin=Client();admin.login('wf-safe-admin','admin');viewer=Client();viewer.login('wf-safe-view','viewer')
@@ -667,6 +943,7 @@ def setup_and_validate():
         expanded_protocol_acceptance(admin,before)
         typed_ports_acceptance(admin,before)
         host_direction_acceptance(admin,before)
+        routed_forwarding_acceptance(admin,before)
         # Exact two-part state and actual reachability for independent IPv4/IPv6 rules.
         for f in (4,6):
             for port in (18080,18081):
@@ -731,7 +1008,7 @@ def setup_and_validate():
         cid=begin(fresh,rule());fresh.change('confirm',cid)
         fresh.row_change('rule-disable',18080);assert not probe() and snapshot()==before
         # Retain legacy, typed P1, and scoped P2 desired rows together.
-        # Reboot while a scoped OUTPUT re-enable is pending: all exact
+        # Reboot while routed FORWARD re-enable is pending: all exact
         # records must return before UFW starts, no automatic insertion.
         typed=dict(rule(),portStart=None,portEnd=None,sourcePorts=[[23200,23209]],destinationPorts=[[18082,18082],[18083,18083]])
         scoped=dict(typed,action='deny',source=typed['destination'],destination=typed['source'],direction='out',interface=None)
@@ -743,20 +1020,28 @@ def setup_and_validate():
             if commit:fresh.change('confirm',cid)
         for target in (typed,scoped):
             cid=begin(fresh,target);fresh.change('confirm',cid);new_reboot_op(target,'rule-disable')
+        prepare_boot_route_fixture()
+        routed=dict(family=4,action='allow',protocol='tcp',source='198.18.42.2/32',destination='198.18.43.2/32',
+                    portStart=None,portEnd=None,sourcePorts=[[31000,31009]],destinationPorts=[[18200,18200],[18202,18202]],
+                    direction='route',interface=None,inputInterface='wf-boot-in',outputInterface='wf-boot-out')
+        cid=begin(fresh,routed);fresh.change('confirm',cid);new_reboot_op(routed,'rule-disable')
         assert snapshot()==before
         saved=hashlib.sha256(DISABLED.read_bytes()).hexdigest()
         pathlib.Path('/var/tmp/wf-safe-disabled-reboot.sha256').write_text(saved)
         pathlib.Path('/var/tmp/wf-safe-typed-reboot.json').write_text(json.dumps(typed))
         pathlib.Path('/var/tmp/wf-safe-scoped-reboot.json').write_text(json.dumps(scoped))
-        new_reboot_op(scoped,'rule-enable',False)
-        args=['iptables','-C','ufw-user-output','-p','tcp','-m','multiport','--dports','18082,18083','-m','multiport','--sports','23200:23209',
-              '-s',scoped['source'],'-d',scoped['destination'],'-j','DROP']
+        pathlib.Path('/var/tmp/wf-safe-routed-reboot.json').write_text(json.dumps(routed))
+        new_reboot_op(routed,'rule-enable',False)
+        args=['iptables','-C','ufw-user-forward','-i','wf-boot-in','-o','wf-boot-out','-p','tcp','-m','multiport','--dports','18200,18202','-m','multiport','--sports','31000:31009',
+              '-s',routed['source'],'-d',routed['destination'],'-j','ACCEPT']
         assert system(*args,check=False).returncode==0
         assert DISABLED.exists() and not probe()
         pathlib.Path('/var/tmp/wf-safe-reboot-baseline.json').write_text(json.dumps(before))
-        assert JOURNAL.exists();evidence('durable pending scoped OUTPUT re-enable with mixed legacy/P1/P2 disabled state preimage ready for reboot test')
+        assert JOURNAL.exists();retain_boot_route=True
+        evidence('durable pending routed FORWARD re-enable with mixed legacy/P1/P2A/P2B disabled state preimage ready for reboot test')
 
     finally:
+        if BOOT_ROUTE_FORWARD.exists() and not retain_boot_route:restore_boot_route_fixture()
         for proc in processes:proc.terminate();proc.wait(timeout=10)
         system('ip','netns','del','wf-peer',check=False)
         system('ip','link','del','wf-veth',check=False)
@@ -790,8 +1075,23 @@ def post_reboot():
         cid=plan['changeId'];c.change('apply',cid)
         pending=c.pending();assert pending['selectedRule']==target and pending['before']==pending['after']
         c.change('confirm',cid);assert snapshot()==before
-    assert not DISABLED.exists()
-    evidence('native reboot restores byte-exact mixed legacy/P1/P2 disabled state without reinserting confirmed disabled rules; explicit discard unchanged active UFW')
+    routed=json.loads(pathlib.Path('/var/tmp/wf-safe-routed-reboot.json').read_text())
+    inv=c.call('/api/host/firewall/rules');row=next(x for x in inv['rules'] if x['rule']==routed)
+    assert not row['enabled'] and not row['manageable'] and row['position'] is None
+    c.call(PREFIX+'preview',dict(operation='rule-discard',index=None,rule=None,snapshot=inv['snapshot'],identity=row['identity']),status=409)
+    try:
+        # Only the disposable fixture re-establishes the exact names and
+        # previously-required forwarding for explicit desired-state discard.
+        enable_boot_route_fixture()
+        inv=c.call('/api/host/firewall/rules');row=next(x for x in inv['rules'] if x['rule']==routed)
+        assert not row['enabled'] and row['manageable']
+        plan=c.call(PREFIX+'preview',dict(operation='rule-discard',index=None,rule=None,snapshot=inv['snapshot'],identity=row['identity']))
+        cid=plan['changeId'];c.change('apply',cid);pending=c.pending()
+        assert pending['selectedRule']==routed and pending['before']==pending['after']
+        c.change('confirm',cid)
+    finally:restore_boot_route_fixture()
+    assert not DISABLED.exists() and snapshot()==before
+    evidence('native reboot restores byte-exact mixed legacy/P1/P2A/P2B disabled state without reinserting routed rule or enabling forwarding; missing-link read-only and explicit fixture-only discard unchanged active UFW')
 
 
 

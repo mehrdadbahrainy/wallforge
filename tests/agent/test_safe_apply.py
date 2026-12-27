@@ -33,6 +33,11 @@ class Backend:
     def rule_version(self):return a.QUALIFIED_UFW_VERSION
     def rule_interfaces(self):return {'eth0':2,'wf-other':3}
     def interface_bindings(self,*rules):return a.Backend.interface_bindings(self,*rules)
+    def route_reload_policy(self):return dict(digest='a'*64,ipv6=True,configuredDefaultPolicy='drop')
+    def forwarding_state(self,family,interface=None):return True
+    def global_forwarding(self):return a.Backend.global_forwarding(self)
+    def route_bindings(self,*rules):return a.Backend.route_bindings(self,*rules)
+    def has_routed_rules(self,snapshot):return any(a.route_rule(r) for r in snapshot['rules'])
     def verify_protocol(self,r):
         if a.expanded_rule(r):a.require(self.rule_version()==a.QUALIFIED_UFW_VERSION,'Expanded protocol not qualified for installed UFW version.')
     def validate_syntax(self,op,r,index,before):return None
@@ -268,6 +273,97 @@ class SafeApplyTests(unittest.TestCase):
         with self.assertRaises(a.Rejected):self.change('confirm',cid)
         self.assertIn(r,self.backend.list);self.assertNotIn(rule(18081),self.backend.list)
         self.assertIsNone(self.agent.pending())
+    def test_route_schema_management_and_exact_order(self):
+        r=dict(rule(),source='198.18.0.2/32',destination='198.19.0.2/32',
+               portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]],
+               direction='route',interface=None,inputInterface='eth0',outputInterface='wf-other')
+        expected=['route','allow','in','on','eth0','out','on','wf-other','proto','tcp','from','198.18.0.2/32','port','23000:23002','to','198.19.0.2/32','port','18080']
+        self.assertEqual(a.Backend.commands('create',r,None),[expected])
+        self.assertEqual(a.Backend.commands('insert',r,2),[['route','insert','2',*expected[1:]]])
+        self.assertEqual(a.Backend.commands('update',r,2),[['--force','delete','2'],['route','insert','2',*expected[1:]]])
+        for bad in (dict(r,inputInterface='eth0+'),dict(r,outputInterface='eth0'),dict(r,inputInterface='lo'),
+                    dict(r,outputInterface=None),dict(r,interface='eth0'),dict(r,direction='in'),
+                    dict(r,inputInterface='absent'),dict(r,source='0.0.0.0/0'),
+                    dict(r,destination='198.18.0.0/24'),dict(r,sourcePorts=[]),dict(r,destinationPorts=[]),
+                    dict(r,sourcePorts=[[22,22]]),dict(r,destinationPorts=[[5443,5443]]),dict(r,protocol='any')):
+            with self.subTest(bad=bad),self.assertRaises(a.Rejected):self.preview(bad)
+        self.assertTrue(a.overlaps(r,dict(r,sourcePorts=[[23002,23003]])))
+        self.assertFalse(a.overlaps(r,dict(r,inputInterface='wf-other',outputInterface='eth0')))
+        self.assertFalse(a.overlaps(r,dict(rule(),source=r['source'],destination=r['destination'])))
+        good='### RULES ###\n### tuple ### route:allow tcp 18080 198.19.0.2/32 23000:23002 198.18.0.2/32 in_eth0!out_wf-other\n-A ufw-user-forward -i eth0 -o wf-other -p tcp -m multiport --dports 18080 -m multiport --sports 23000:23002 -d 198.19.0.2/32 -s 198.18.0.2/32 -j ACCEPT\n### END RULES ###\n'
+        self.assertTrue(a.dry_run_matches(good,r));self.assertFalse(a.dry_run_matches(good.replace('user-forward','user-input'),r))
+        self.assertFalse(a.dry_run_matches(good.replace('-o wf-other','-o eth0'),r))
+        self.assertFalse(a.dry_run_matches(good.replace('in_eth0!out_wf-other','in_eth0'),r))
+        with mock.patch.object(a,'run_fixed',side_effect=[good,'Rules updated','']) as run:
+            a.Backend().apply('create',r,None,[])
+            self.assertEqual(run.call_args_list[-1],mock.call('/usr/sbin/iptables',['-C','ufw-user-forward','-i','eth0','-o','wf-other','-p','tcp','-m','multiport','--dports','18080','-m','multiport','--sports','23000:23002','-d','198.19.0.2/32','-s','198.18.0.2/32','-j','ACCEPT'],timeout=5))
+    def test_route_forwarding_state_drift_and_global_guard(self):
+        r=dict(rule(),source='198.18.0.2/32',destination='198.19.0.2/32',
+               portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]],
+               direction='route',interface=None,inputInterface='eth0',outputInterface='wf-other')
+        self.backend.forwarding_state=lambda f,name=None:False
+        caps=self.agent.rule_inventory()['ruleCapabilities']
+        self.assertFalse(caps['routeSelectors']['available'])
+        with self.assertRaises(a.Rejected):self.preview(r)
+        self.backend.forwarding_state=lambda f,name=None:name!='wf-other'
+        with self.assertRaises(a.Rejected):self.preview(r)
+        self.backend.forwarding_state=lambda f,name=None:True
+        p=self.preview(r);cid=p['changeId'];self.assertEqual(p['routeBindings'],[dict(family=4,inputInterface='eth0',outputInterface='wf-other',forwarding=True,reloadPolicyDigest='a'*64)])
+        self.backend.forwarding_state=lambda f,name=None:name is not None
+        with self.assertRaises(a.Rejected):self.change('apply',cid)
+        self.assertEqual(self.backend.list,[rule(22)]);self.assertIsNone(self.agent.pending())
+        self.backend.forwarding_state=lambda f,name=None:True
+        cid,pending=self.apply(r);self.assertEqual(pending['routeBindings'],p['routeBindings'])
+        self.backend.forwarding_state=lambda f,name=None:name!='eth0'
+        with self.assertRaises(a.Rejected):self.change('confirm',cid)
+        self.assertEqual(self.backend.list,[rule(22)]);self.assertIsNone(self.agent.pending())
+        self.backend.forwarding_state=lambda f,name=None:True
+        cid,_=self.apply(r);self.change('confirm',cid)
+        inv=self.agent.rule_inventory();row=next(x for x in inv['rules'] if x['rule']==r)
+        self.assertEqual((row['direction'],row['inputInterface'],row['outputInterface']),('route','eth0','wf-other'))
+        self.backend.forwarding_state=lambda f,name=None:False
+        changed=self.agent.rule_inventory();self.assertNotEqual(changed['snapshot'],inv['snapshot'])
+        self.assertFalse(next(x for x in changed['rules'] if x['rule']==r)['manageable'])
+        with self.assertRaises(a.Rejected):self.agent.preview('alice',dict(operation='delete',index=row['position'],rule=None,snapshot=inv['snapshot'],identity=row['identity']))
+        import base64
+        snapshot={n:{'data':base64.b64encode(b'### RULES ###\n### tuple ### route:deny tcp 18080 198.19.0.2/32 23000 198.18.0.2/32 in_eth0!out_wf-other\n### END RULES ###\n' if n=='user.rules' else b'### RULES ###\n### END RULES ###\n').decode()} for n in a.FILES}
+        self.assertTrue(a.Backend.has_routed_rules(snapshot))
+        snapshot['user.rules']['data']=base64.b64encode(b'### RULES ###\n### END RULES ###\n').decode()
+        self.assertFalse(a.Backend.has_routed_rules(snapshot))
+    def test_route_reload_policy_fail_closed(self):
+        default='MANAGE_BUILTINS=no\nIPT_SYSCTL=/etc/ufw/sysctl.conf\nIPV6=yes\nDEFAULT_FORWARD_POLICY="DROP"\nIPT_MODULES=""\n'
+        policy='#net/ipv4/ip_forward=1\nnet/ipv4/conf/all/accept_redirects=0\n'
+        self.assertRegex(a.route_reload_policy(default,policy)['digest'],'^[0-9a-f]{64}$')
+        self.assertFalse(a.route_reload_policy(default.replace('IPV6=yes','IPV6=no'),policy)['ipv6'])
+        for d,p in ((default.replace('no','yes'),policy),(default.replace('/etc/ufw/sysctl.conf','/etc/sysctl.conf'),policy),
+                    (default,policy+'net.ipv4.ip_forward=1\n'),(default,policy+'net/ipv6/conf/all/forwarding=1\n'),
+                    (default,policy+'net.ipv4.conf.*.forwarding=1\n'),(default+'export IPT_SYSCTL=/etc/sysctl.conf\n',policy)):
+            with self.assertRaises(a.Rejected):a.route_reload_policy(d,p)
+        r=dict(rule(),source='198.18.0.2/32',destination='198.19.0.2/32',
+               portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]],
+               direction='route',interface=None,inputInterface='eth0',outputInterface='wf-other')
+        self.backend.route_reload_policy=lambda:None
+        self.assertFalse(self.agent.rule_inventory()['ruleCapabilities']['routeSelectors']['available'])
+        with self.assertRaises(a.Rejected):self.preview(r)
+        self.backend.route_reload_policy=lambda:dict(digest='b'*64,ipv6=True,configuredDefaultPolicy='drop')
+        p=self.preview(r)
+        self.backend.route_reload_policy=lambda:dict(digest='c'*64,ipv6=True,configuredDefaultPolicy='drop')
+        with self.assertRaises(a.Rejected):self.change('apply',p['changeId'])
+        self.assertEqual(self.backend.list,[rule(22)])
+    def test_routed_recovery_refuses_changed_reload_policy_and_retains_journal(self):
+        r=dict(rule(),source='198.18.0.2/32',destination='198.19.0.2/32',
+               portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]],
+               direction='route',interface=None,inputInterface='eth0',outputInterface='wf-other')
+        cid,_=self.apply(r)
+        self.backend.route_reload_policy=lambda:None
+        self.backend.restore_files=mock.Mock()
+        with mock.patch.object(self.backend,'restore',wraps=self.backend.restore) as restore:
+            with self.assertRaises(a.Rejected):self.change('rollback',cid)
+            restore.assert_not_called();self.backend.restore_files.assert_called_once()
+            self.assertIsNotNone(self.agent.pending())
+        self.backend.route_reload_policy=lambda:dict(digest='a'*64,ipv6=True,configuredDefaultPolicy='drop')
+        self.assertTrue(self.agent.recover(force=True))
+        self.assertIsNone(self.agent.pending());self.assertEqual(self.backend.list,[rule(22)])
     def test_typed_selector_bounds_protection_and_legacy_normalization(self):
         def typed(src,dst,**kw):
             return dict(rule(),portStart=None,portEnd=None,sourcePorts=src,destinationPorts=dst,**kw)

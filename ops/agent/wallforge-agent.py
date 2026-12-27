@@ -141,6 +141,16 @@ def rule_interface(rule):
     return rule.get('interface')
 
 
+def route_rule(rule):
+    return rule is not None and rule_direction(rule)=='route'
+
+
+def rule_link_names(rule):
+    if rule is None:return ()
+    if route_rule(rule):return (rule['inputInterface'],rule['outputInterface'])
+    return (rule_interface(rule),) if rule_interface(rule) is not None else ()
+
+
 def scoped_rule(rule):
     return rule is not None and (rule_direction(rule)!='in' or rule_interface(rule) is not None)
 
@@ -153,7 +163,7 @@ def affects_protected(rule,protected):
     # Outbound packets may be management replies (local source port) or
     # management requests (remote destination port). Never infer a safe
     # management client network or depend on conntrack/default policy.
-    if rule_direction(rule)=='out':
+    if rule_direction(rule) in ('out','route'):
         if rule['protocol'] not in ('tcp','udp'):return bool(protected)
         for side in ('source','destination'):
             ports=selector_ports(rule,side)
@@ -174,10 +184,47 @@ def expanded_rule(rule):
     return rule is not None and (scoped_rule(rule) or 'sourcePorts' in rule or rule['protocol'] not in ('tcp','udp') or rule['portStart'] is None)
 
 
-def rule_capabilities(version,interfaces=None):
+def route_reload_policy(default_text,sysctl_text):
+    """Only stock fixed-path reload policy without forwarding assignments.
+    UFW reload re-applies IPT_SYSCTL. Do not select routed management if
+    UFW itself can change forwarding or has unreviewed global policy.
+    """
+    known={'IPV6','DEFAULT_INPUT_POLICY','DEFAULT_OUTPUT_POLICY','DEFAULT_FORWARD_POLICY',
+           'DEFAULT_APPLICATION_POLICY','MANAGE_BUILTINS','IPT_SYSCTL','IPT_MODULES'}
+    assignments={}
+    for line in default_text.splitlines():
+        stripped=line.strip()
+        if not stripped or stripped.startswith('#'):continue
+        match=re.fullmatch(r"""([A-Z0-9_]+)\s*=\s*(?:"([A-Za-z0-9_./ -]*)"|'([A-Za-z0-9_./ -]*)'|([A-Za-z0-9_./-]+))""",stripped)
+        require(match is not None and match[1] in known and match[1] not in assignments,
+                'Unrecognized UFW default policy syntax.')
+        assignments[match[1]]=next(v for v in match.groups()[1:] if v is not None)
+    require(assignments.get('MANAGE_BUILTINS')=='no','UFW global built-in chain management is not qualified for routed changes.')
+    require(assignments.get('IPT_SYSCTL')=='/etc/ufw/sysctl.conf','Custom UFW reload sysctl policy is not qualified for routed changes.')
+    require(assignments.get('IPT_MODULES')=='','Custom UFW module policy is not qualified for routed changes.')
+    require(assignments.get('IPV6') in ('yes','no') and assignments.get('DEFAULT_FORWARD_POLICY') in ('DROP','ACCEPT','REJECT'),
+            'UFW route family or default policy is unrecognized.')
+    for line in sysctl_text.splitlines():
+        stripped=line.split('#',1)[0].strip()
+        if not stripped or stripped.startswith(';'):continue
+        key,sep,_=stripped.partition('=')
+        require(sep and re.fullmatch(r'-?[A-Za-z0-9_./-]+',key.strip()) is not None,
+                'Unrecognized UFW reload sysctl policy.')
+        require('forwarding' not in key.lower() and 'ip_forward' not in key.lower(),
+                'UFW reload config manages forwarding; route changes require host-managed existing forwarding.')
+    return dict(digest=hashlib.sha256(json.dumps([default_text,sysctl_text],separators=(',',':')).encode()).hexdigest(),
+                ipv6=assignments['IPV6']=='yes',configuredDefaultPolicy=assignments['DEFAULT_FORWARD_POLICY'].lower())
+
+
+def rule_capabilities(version,interfaces=None,forwarding=None,reload_policy=None):
     enabled=version==QUALIFIED_UFW_VERSION
+    forwarding=forwarding or {}
+    def family_ready(f):return enabled and reload_policy is not None and (f==4 or reload_policy['ipv6']) and forwarding.get(f) is True
+    route_available=len([n for n in (interfaces or {}) if n not in ('all','default')])>=2 and any(family_ready(f) for f in (4,6))
+    def forwarding_status(f):
+        return 'enabled' if forwarding.get(f) is True else 'disabled' if forwarding.get(f) is False else 'unavailable'
     return dict(qualifiedUfwVersion=QUALIFIED_UFW_VERSION,observedUfwVersion=version,
-        expandedAvailable=enabled,directionSelectors=dict(available=enabled,directions=['in','out'],outboundRequiresBothPorts=True,routeAvailable=False,interfaceAvailable=enabled and interfaces is not None,interfaces=[dict(name=n,index=i) for n,i in sorted((interfaces or {}).items())]),portSelectors=dict(available=enabled,protocols=['tcp','udp'],maxUnitsPerSelector=15,rangeUnits=2,sourceOptional=True,destinationRequired=True,numericOnly=True),actions=['allow','deny','reject'],direction='in',
+        expandedAvailable=enabled,directionSelectors=dict(available=enabled,directions=['in','out'],outboundRequiresBothPorts=True,routeAvailable=route_available,interfaceAvailable=enabled and interfaces is not None,interfaces=[dict(name=n,index=i) for n,i in sorted((interfaces or {}).items())]),routeSelectors=dict(available=route_available,protocols=['tcp','udp'],requiresDistinctInterfaces=True,requiresBothPorts=True,requiresExplicitNetworks=True,forwardingReadOnly=True,reloadPolicyQualified=reload_policy is not None,reloadPolicyDigest=reload_policy['digest'] if reload_policy else None,configuredDefaultPolicy=reload_policy['configuredDefaultPolicy'] if reload_policy else None,families=[dict(family=f,forwarding=forwarding_status(f),available=family_ready(f)) for f in (4,6)]),portSelectors=dict(available=enabled,protocols=['tcp','udp'],maxUnitsPerSelector=15,rangeUnits=2,sourceOptional=True,destinationRequired=True,numericOnly=True),actions=['allow','deny','reject'],direction='in',
         protocols=[dict(protocol=proto,families=[4,6],selector='destination-single-or-range',available=True)
                    for proto in ('tcp','udp')]+
                   [dict(protocol='any',families=[4,6],selector='destination-single-tcp-udp',available=enabled)]+
@@ -191,14 +238,22 @@ def normalized_rule(data, protected):
     require(isinstance(data,dict),'Invalid request fields.')
     extended='sourcePorts' in data or 'destinationPorts' in data
     scoped='direction' in data or 'interface' in data
-    fields=legacy+ (('sourcePorts','destinationPorts') if extended else ())+(('direction','interface') if scoped else ())
+    routed='inputInterface' in data or 'outputInterface' in data
+    fields=legacy+ (('sourcePorts','destinationPorts') if extended else ())+(('direction','interface') if scoped else ())+(('inputInterface','outputInterface') if routed else ())
     keys(data,fields)
     if scoped:
-        require(data['direction'] in ('in','out'),'Unsupported host rule direction.')
+        require(data['direction'] in ('in','out','route'),'Unsupported host or routed rule direction.')
         require(data['interface'] is None or valid_interface(data['interface']),'Invalid or unsupported interface.')
+        if data['direction']=='route':
+            require(routed and data['interface'] is None and extended and
+                    all(valid_interface(data[k]) and data[k] not in ('all','default') for k in ('inputInterface','outputInterface')) and
+                    data['inputInterface']!=data['outputInterface'],
+                    'Routed rules require two distinct explicit interfaces and typed port selectors.')
+        else:require(not routed,'Host direction cannot have routed interfaces.')
         if data['direction']=='in' and data['interface'] is None:
             data={k:v for k,v in data.items() if k not in ('direction','interface')}
             scoped=False
+    else:require(not routed,'Routed interfaces require explicit route direction.')
     family = data['family']
     require(type(family) is int and family in (4, 6), 'Choose IPv4 or IPv6.')
     require(data['action'] in ('allow', 'deny', 'reject'), 'Unsupported action.')
@@ -228,6 +283,11 @@ def normalized_rule(data, protected):
         # port match: prohibit BEFORE dry-run/apply, not merely post-verify.
         require(proto!='any' or start==end,'Protocol any accepts one destination port only. Choose TCP or UDP for a range.')
     rule=dict(data,source=normalized_network(data['source'],family),destination=normalized_network(data['destination'],family))
+    if route_rule(rule):
+        source=ipaddress.ip_network(rule['source']);destination=ipaddress.ip_network(rule['destination'])
+        require(rule['protocol'] in ('tcp','udp') and all(selector_ports(rule,side) for side in ('source','destination')) and
+                source.prefixlen and destination.prefixlen and not source.overlaps(destination),
+                'Routed rules require explicit non-overlapping networks and both bounded TCP/UDP port selectors.')
     require(not affects_protected(rule,protected),'Management/SSH ports are protected in WallForge.')
     return rule
 
@@ -271,10 +331,15 @@ def projection_matches(line,rule):
     Normalize explicit addresses; names, comments, interfaces and other
     presentation variants are intentionally not editable in this phase.
     """
-    match=re.fullmatch(r'\[\s*\d+\]\s+(.+?)\s+(ALLOW|DENY|REJECT) (IN|OUT)\s{2,}(.+)',line)
-    if not match or match[2].lower()!=rule['action'] or match[3].lower()!=rule_direction(rule):return False
+    match=re.fullmatch(r'\[\s*\d+\]\s+(.+?)\s+(ALLOW|DENY|REJECT) (IN|OUT|FWD)\s{2,}(.+)',line)
+    projection='fwd' if route_rule(rule) else rule_direction(rule)
+    if not match or match[2].lower()!=rule['action'] or match[3].lower()!=projection:return False
     dest,source=match[1],match[4]
     direction,iface=rule_direction(rule),rule_interface(rule)
+    if route_rule(rule):
+        ingress=' on '+rule['inputInterface'];egress=' on '+rule['outputInterface']
+        if not source.endswith(ingress) or not dest.endswith(egress):return False
+        source=source[:-len(ingress)];dest=dest[:-len(egress)]
     if direction=='out':
         suffix=re.search(r'\s+\(out\)$',source)
         if suffix is None:return False
@@ -325,7 +390,7 @@ def expected_rule_bodies(rule,dport,dst,src):
     The tuple is authoritative only if every persisted kernel command matches.
     """
     proto,action=rule['protocol'],rule['action']
-    chain=('ufw6' if rule['family']==6 else 'ufw')+'-user-'+('output' if rule_direction(rule)=='out' else 'input')
+    chain=('ufw6' if rule['family']==6 else 'ufw')+'-user-'+('forward' if route_rule(rule) else 'output' if rule_direction(rule)=='out' else 'input')
     dest,source=selector_ports(rule,'destination'),selector_ports(rule,'source')
     actual_protocols=('tcp','udp') if proto=='any' and dest else (None if proto=='any' else proto,)
     # UFW uses multiport for BOTH sides if either side is a range/list.
@@ -334,7 +399,8 @@ def expected_rule_bodies(rule,dport,dst,src):
     for protocol in actual_protocols:
         expected=['-A',chain]
         iface=rule_interface(rule)
-        if iface is not None:expected+=['-o' if rule_direction(rule)=='out' else '-i',iface]
+        if route_rule(rule):expected+=['-i',rule['inputInterface'],'-o',rule['outputInterface']]
+        elif iface is not None:expected+=['-o' if rule_direction(rule)=='out' else '-i',iface]
         if protocol is not None:expected+=['-p',protocol]
         if multi:
             if dest:expected+=['-m','multiport','--dports',dport]
@@ -354,9 +420,15 @@ def tuple_candidate(family,entry,body):
     if len(fields) not in (6,7):return None
     action,proto,dport,dst,sport,src=fields[:6]
     scope=fields[6] if len(fields)==7 else 'in'
-    direction,sep,iface=scope.partition('_')
-    if direction not in ('in','out') or (sep and not valid_interface(iface)):return None
-    if not sep:iface=None
+    if action.startswith('route:'):
+        action=action[len('route:'):]
+        pair=re.fullmatch(r'in_([^!]+)!out_([^!]+)',scope)
+        if pair is None or not all(valid_interface(v) for v in pair.groups()):return None
+        direction='route';iface=None
+    else:
+        direction,sep,iface=scope.partition('_')
+        if direction not in ('in','out') or (sep and not valid_interface(iface)):return None
+        if not sep:iface=None
     def parse_ports(value):
         if value=='any':return []
         require(re.fullmatch(r'[0-9]+(?::[0-9]+)?(?:,[0-9]+(?::[0-9]+)?)*',value) is not None
@@ -371,6 +443,7 @@ def tuple_candidate(family,entry,body):
         dest,source=parse_ports(dport),parse_ports(sport)
         data=dict(family=family,action=action,protocol=proto,source=src,destination=dst,portStart=None,portEnd=None)
         if direction!='in' or iface is not None:data.update(direction=direction,interface=iface)
+        if direction=='route':data.update(inputInterface=pair[1],outputInterface=pair[2])
         if source or len(dest)>1:
             data.update(sourcePorts=source,destinationPorts=dest)
         elif dest:data['portStart'],data['portEnd']=dest[0]
@@ -454,6 +527,7 @@ def structured_rows(snapshot,lines,protected,entries):
             family={4:'ipv4',6:'ipv6'}.get(family,'unknown'),
             action=rule['action'] if rule else None,protocol=rule['protocol'] if rule else None,
             direction=rule_direction(rule) if rule else None,interface=rule_interface(rule) if rule else None,
+            inputInterface=rule['inputInterface'] if route_rule(rule) else None,outputInterface=rule['outputInterface'] if route_rule(rule) else None,
             source=rule['source'] if rule else None,destination=rule['destination'] if rule else None,
             sourcePort=port_display(rule,'source'),destinationPort=port,enabled=True,
             manageable=rule is not None,protected=protected_rule,rule=rule,
@@ -464,6 +538,7 @@ def structured_rows(snapshot,lines,protected,entries):
 
 def overlaps(a,b):
     if a['family']!=b['family'] or rule_direction(a)!=rule_direction(b):return False
+    if route_rule(a) and (a['inputInterface']!=b['inputInterface'] or a['outputInterface']!=b['outputInterface']):return False
     ai,bi=rule_interface(a),rule_interface(b)
     if ai is not None and bi is not None and ai!=bi:return False
     def protocols(rule):
@@ -561,6 +636,16 @@ class Backend:
         snapshot['ufw.conf'] = {'data':base64.b64encode(path.read_bytes()).decode('ascii'),'mode':stat.S_IMODE(info.st_mode),'gid':info.st_gid}
         return snapshot
 
+    @staticmethod
+    def has_routed_rules(snapshot):
+        # Do not let the existing global switch bypass explicit route
+        # readiness/protection. Include opaque native routed entries too.
+        for name in FILES:
+            raw=base64.b64decode(snapshot[name]['data'],validate=True).decode('utf-8',errors='strict')
+            if re.search(r'^### tuple ### route:|^-A ufw6?-user-forward(?:\s|$)',raw,re.M):
+                return True
+        return False
+
     def restore_toggle_files(self, snapshot):
         require(set(snapshot)==set(FILES)|{'ufw.conf'}, 'Invalid toggle preimage.')
         self.restore_files({name:snapshot[name] for name in FILES})
@@ -620,11 +705,62 @@ class Backend:
         except (OSError,Rejected):return None
 
     def interface_bindings(self,*rules):
-        names={rule_interface(r) for r in rules if r is not None and rule_interface(r) is not None}
+        names={name for r in rules for name in rule_link_names(r)}
         if not names:return {}
         interfaces=self.rule_interfaces()
         require(interfaces is not None and all(n in interfaces for n in names),'Specific interface unavailable. Refresh inventory.')
         return {n:interfaces[n] for n in sorted(names)}
+
+    def route_reload_policy(self):
+        def read(path):
+            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+            with os.fdopen(fd,'rb') as f:
+                info=os.fstat(f.fileno())
+                require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022 and info.st_size<=65536,
+                        'Untrusted UFW reload policy.')
+                raw=f.read(65537)
+            require(len(raw)<=65536,'Oversized UFW reload policy.')
+            return raw.decode('utf-8','strict')
+        try:
+            require(not any(os.path.lexists('/etc/ufw/'+name) for name in ('before.init','after.init')),
+                    'Custom UFW init hook is not qualified for routed changes.')
+            policy=route_reload_policy(read('/etc/default/ufw'),read('/etc/ufw/sysctl.conf'))
+            # A user-forward match alone cannot qualify an arbitrary earlier
+            # before/after framework or NAT rule. This initial route phase
+            # requires the exact installed distro stock framework files.
+            framework={}
+            for name in ('before.rules','before6.rules','after.rules','after6.rules'):
+                actual=read('/etc/ufw/'+name)
+                require(actual==read('/usr/share/ufw/iptables/'+name),'Custom UFW framework is not qualified for routed changes.')
+                framework[name]=actual
+            policy['digest']=hashlib.sha256(json.dumps([policy['digest'],framework],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+            return policy
+        except (OSError,Rejected,UnicodeError):return None
+
+    def forwarding_state(self,family,interface=None):
+        require(family in (4,6),'Invalid forwarding family.')
+        if interface is not None:
+            require(valid_interface(interface) and interface not in ('all','default'),'Invalid forwarding interface.')
+            path=pathlib.Path('/proc/sys/net')/('ipv4' if family==4 else 'ipv6')/'conf'/interface/'forwarding'
+        else:path=pathlib.Path('/proc/sys/net/ipv4/ip_forward' if family==4 else '/proc/sys/net/ipv6/conf/all/forwarding')
+        try:
+            with path.open('rb') as f:value=f.read(8).strip()
+            return True if value==b'1' else False if value==b'0' else None
+        except OSError:return None
+
+    def global_forwarding(self):
+        return {f:self.forwarding_state(f) for f in (4,6)}
+
+    def route_bindings(self,*rules):
+        pairs=sorted({(r['family'],r['inputInterface'],r['outputInterface']) for r in rules if route_rule(r)})
+        if not pairs:return []
+        policy=self.route_reload_policy()
+        require(policy is not None,'UFW reload policy unavailable or manages forwarding. Use local console.')
+        for family,ingress,egress in pairs:
+            require(family==4 or policy['ipv6'],'UFW IPv6 routing is disabled.')
+            require(all(self.forwarding_state(family,name) is True for name in (None,ingress,egress)),
+                    'Routing requires existing enabled forwarding on this family and both interfaces. WallForge does not enable forwarding.')
+        return [dict(family=f,inputInterface=i,outputInterface=o,forwarding=True,reloadPolicyDigest=policy['digest']) for f,i,o in pairs]
 
     def verify_protocol(self,rule):
         if expanded_rule(rule):
@@ -638,7 +774,7 @@ class Backend:
             commands.append(['--force','delete',str(index)])
         if operation in ('create','update','insert'):
             rule=normalized_rule(rule,set())
-            if rule_direction(rule)=='out':
+            if rule_direction(rule) in ('out','route'):
                 require(rule['protocol'] in ('tcp','udp') and all(selector_ports(rule,side) for side in ('source','destination')),
                         'Outbound requires explicit TCP/UDP and both bounded port selectors.')
             require(selector_ports(rule,'destination') or rule['protocol'] in PORTLESS_PROTOCOLS,
@@ -646,10 +782,12 @@ class Backend:
             port=port_display(rule)
             # UFW accepts --force only for operations with an interactive prompt,
             # notably numbered deletion. Applying it to allow/insert is invalid syntax.
-            cmd=[]
+            cmd=['route'] if route_rule(rule) else []
             if operation=='insert' or (operation=='update' and not append_on_replace):cmd.extend(['insert',str(index)])
-            cmd.extend([rule['action'],rule_direction(rule)])
-            if rule_interface(rule) is not None:cmd.extend(['on',rule_interface(rule)])
+            if route_rule(rule):cmd.extend([rule['action'],'in','on',rule['inputInterface'],'out','on',rule['outputInterface']])
+            else:
+                cmd.extend([rule['action'],rule_direction(rule)])
+                if rule_interface(rule) is not None:cmd.extend(['on',rule_interface(rule)])
             cmd.extend(['proto',rule['protocol'],'from',rule['source']])
             if selector_ports(rule,'source'):cmd.extend(['port',port_display(rule,'source')])
             cmd.extend(['to',rule['destination']])
@@ -1102,8 +1240,8 @@ class SafeApply:
     def inventory_for(self,snapshot,lines,entries,protected,raw):
         data=structured_rows(snapshot,lines,protected,entries)
         version=self.backend.rule_version()
-        interfaces=self.backend.rule_interfaces()
-        data['ruleCapabilities']=rule_capabilities(version,interfaces)
+        interfaces=self.backend.rule_interfaces();forwarding=self.backend.global_forwarding();reload_policy=self.backend.route_reload_policy()
+        data['ruleCapabilities']=rule_capabilities(version,interfaces,forwarding,reload_policy)
         data['snapshot']=self.state_fingerprint(snapshot,lines,raw)
         # Named profiles can collapse tuple count. Preserve explicit read-only
         # inventory, but not toggle controls, when no existing state depends on mapping.
@@ -1112,11 +1250,21 @@ class SafeApply:
         logical=self.logical_rows(snapshot,lines,entries,raw)
         # Bind row inventory snapshot to relevant named links without changing
         # the historical durable desired-file fingerprint or unrelated links.
-        names=sorted({rule_interface(item['rule']) for item in logical
-                      if item['rule'] is not None and rule_interface(item['rule']) is not None})
+        names=sorted({name for item in logical for name in rule_link_names(item['rule'])})
+        route_pairs=sorted({(r['family'],r['inputInterface'],r['outputInterface']) for item in logical
+                            if route_rule(r:=item['rule'])})
+        route_readiness={}
+        link_states={}
+        for family,ingress,egress in route_pairs:
+            for name in (ingress,egress):
+                if (family,name) not in link_states:
+                    link_states[family,name]=self.backend.forwarding_state(family,name) if name in (interfaces or {}) else None
+            route_readiness[family,ingress,egress]=reload_policy is not None and (family==4 or reload_policy['ipv6']) and forwarding.get(family) is True and all(link_states[family,name] is True for name in (ingress,egress))
         if names:
             relevant={name:(interfaces or {}).get(name) for name in names}
-            data['snapshot']=hashlib.sha256(json.dumps([data['snapshot'],relevant],
+            snapshot_parts=[data['snapshot'],relevant]
+            if route_pairs:snapshot_parts.append([reload_policy,[[*pair,route_readiness[pair]] for pair in route_pairs]])
+            data['snapshot']=hashlib.sha256(json.dumps(snapshot_parts,
                 sort_keys=True,separators=(',',':')).encode()).hexdigest()
         rows=[]
         for pos,item in enumerate(logical,1):
@@ -1128,15 +1276,20 @@ class SafeApply:
                 port=port_display(r)
                 row=dict(position=None,identity=hashlib.sha256((data['snapshot']+item['id']).encode()).hexdigest(),
                     family='ipv4' if r['family']==4 else 'ipv6',action=r['action'],protocol=r['protocol'],direction=rule_direction(r),interface=rule_interface(r),
+                    inputInterface=r['inputInterface'] if route_rule(r) else None,outputInterface=r['outputInterface'] if route_rule(r) else None,
                     source=r['source'],destination=r['destination'],sourcePort=port_display(r,'source'),destinationPort=port,
                     enabled=False,manageable=True,protected=p,rule=r,
                     reason='Management/SSH ports are protected.' if p else None,raw=None)
-            if row['rule'] is not None and rule_direction(row['rule'])=='out' and row['protected']:
-                row['reason']='Outbound requires explicit TCP/UDP and both bounded selectors excluding management/SSH ports.'
+            if row['rule'] is not None and rule_direction(row['rule']) in ('out','route') and row['protected']:
+                row['reason']='Outbound/routed scope requires both bounded TCP/UDP selectors excluding management/SSH ports.'
             if expanded_rule(row['rule']) and version!=QUALIFIED_UFW_VERSION:
                 row.update(manageable=False,reason='Expanded protocol not qualified for installed UFW version.')
-            if row['rule'] is not None and rule_interface(row['rule']) is not None and (interfaces is None or rule_interface(row['rule']) not in interfaces):
+            if any(name not in (interfaces or {}) for name in rule_link_names(row['rule'])):
                 row.update(manageable=False,reason='Specific interface unavailable. Use local console.')
+            if route_rule(row['rule']):
+                r=row['rule']
+                if not route_readiness[r['family'],r['inputInterface'],r['outputInterface']]:
+                    row.update(manageable=False,reason='Existing forwarding or qualified UFW reload policy unavailable. Use local console.')
             row['logicalPosition']=pos
             rows.append(row)
         data.update(rules=rows,toggleSupported=True)
@@ -1149,6 +1302,18 @@ class SafeApply:
                 if pending.get('kind')=='toggle':
                     self.backend.restore_toggle(pending['snapshot'],pending['before'][0])
                 else:
+                    routes=pending.get('routeBindings',[])
+                    if routes:
+                        policy=self.backend.route_reload_policy()
+                        if policy is None or any(item['reloadPolicyDigest']!=policy['digest'] for item in routes):
+                            # External root-managed reload policy changed.
+                            # Restore durable preimages, but never execute an
+                            # unqualified hook/sysctl policy and claim live
+                            # rollback. Retain journal for local recovery or
+                            # exact policy restoration and watchdog retry.
+                            self.backend.restore_files(pending['snapshot'])
+                            if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
+                            raise Rejected('Routed recovery restored files but refuses changed UFW reload policy. Use local console; live rollback unverified.')
                     self.backend.restore(pending['snapshot'])
                     require(self.backend.status() == pending['before'], 'Rollback rule inventory differs from original.')
                     if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
@@ -1239,11 +1404,15 @@ class SafeApply:
                 else:
                     require(not overlaps(rule,existing['rule']),'Overlapping supported rule detected. Resolve conflict manually.')
         bindings=self.backend.interface_bindings(rule,selected['rule'] if selected else None)
+        routes=self.backend.route_bindings(rule,selected['rule'] if selected else None)
         observed={item['name']:item['index'] for item in inventory['ruleCapabilities']['directionSelectors']['interfaces']}
         require(all(observed.get(name)==index for name,index in bindings.items()),
                 'Network interface changed since inventory. Preview again.')
+        reported={item['family']:item['available'] for item in inventory['ruleCapabilities']['routeSelectors']['families']}
+        require(all(reported.get(item['family']) is True and item['reloadPolicyDigest']==inventory['ruleCapabilities']['routeSelectors']['reloadPolicyDigest'] for item in routes),'Forwarding or UFW reload policy changed since inventory. Preview again.')
         if backend_op is not None:self.backend.validate_syntax(backend_op,rule,backend_index,lines)
         require(self.backend.interface_bindings(rule,selected['rule'] if selected else None)==bindings,'Network interface changed during preflight. Preview again.')
+        require(self.backend.route_bindings(rule,selected['rule'] if selected else None)==routes,'Forwarding changed during preflight. Preview again.')
         require(self.backend.snapshot()==snapshot and self.backend.status()==lines and self.disabled_preimage()==raw,
                 'Firewall changed during preflight. Preview again.')
         now=self.clock();self.plans={k:v for k,v in self.plans.items() if v['expires']>now}
@@ -1254,12 +1423,12 @@ class SafeApply:
         transition=dict(before=desired[0],after=desired[1])
         self.plans[change_id]=dict(actor=actor,operation=operation,index=backend_index,rule=rule,backendOp=backend_op,desiredTransition=transition,
              originalRule=selected['rule'] if selected else None,logicalPosition=(pos+1) if pos is not None else None,expected=[r['rule'] for r in logical if r['enabled']],
-             expectedFamilies=[r['family'] for r in logical if r['enabled']],disabled=self.disabled_records(logical),interfaceBindings=bindings,
+             expectedFamilies=[r['family'] for r in logical if r['enabled']],disabled=self.disabled_records(logical),interfaceBindings=bindings,routeBindings=routes,
              expires=now+PREVIEW_SECONDS,fingerprint=self.state_fingerprint(snapshot,lines,raw))
         before=lines[index-1] if index else ('Disabled rule (not enforced by UFW)' if selected else None)
         return dict(changeId=change_id,operation=operation,before=before,after=rule,
                     selectedRule=selected['rule'] if selected else None,logicalPosition=(pos+1) if pos is not None else None,
-                    desiredTransition=transition,interfaceBindings=bindings,expiresIn=PREVIEW_SECONDS,rollbackSeconds=ROLLBACK_SECONDS,protectedPorts=sorted(protected),
+                    desiredTransition=transition,interfaceBindings=bindings,routeBindings=routes,expiresIn=PREVIEW_SECONDS,rollbackSeconds=ROLLBACK_SECONDS,protectedPorts=sorted(protected),
                     warning='Verify external reachability before confirmation; out-of-band access required. Disabling a deny/reject or enabling an allow can open traffic. Disabled rules are not active until explicitly enabled. Do not edit UFW outside WallForge during a transaction.')
 
     def preview_toggle(self,actor,operation):
@@ -1268,6 +1437,7 @@ class SafeApply:
         before=self.backend.state();target='active' if operation=='enable' else 'inactive'
         require(before!=target,'Firewall already has requested state.')
         snapshot=self.backend.toggle_snapshot()
+        require(not self.backend.has_routed_rules(snapshot),'Routed rules present; firewall-wide state changes require local console until global policy is qualified.')
         now=self.clock();self.plans={k:v for k,v in self.plans.items() if v['expires']>now}
         require(len(self.plans)<64,'Too many active previews. Wait and retry.')
         change_id=secrets.token_hex(24)
@@ -1277,6 +1447,7 @@ class SafeApply:
     def apply_toggle(self,actor,change_id,plan):
         require(self.disabled_preimage() is None,'Disabled-rule state changed; preview again.')
         before=[self.backend.state()];snapshot=self.backend.toggle_snapshot()
+        require(not self.backend.has_routed_rules(snapshot),'Routed rules present; use local console.')
         require(fingerprint(snapshot,before)==plan['fingerprint'],'Firewall changed since preview. Preview again.')
         pending=dict(kind='toggle',changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None,protectedPorts=sorted(self.backend.protected_ports()))
         self.save(pending)
@@ -1312,19 +1483,22 @@ class SafeApply:
             normalized_rule(rule,protected);self.backend.verify_protocol(rule)
         require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
                 'Network interface changed since preview. Preview again.')
+        require(self.backend.route_bindings(rule,plan['originalRule'])==plan['routeBindings'],'Forwarding changed since preview. Preview again.')
         require(self.backend.snapshot()==snapshot and self.backend.status()==before and self.disabled_preimage()==raw,
                 'Firewall changed immediately before apply. Preview again.')
         pending=dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
              deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,disabledBefore=raw,before=before,after=None,protectedPorts=sorted(protected),
-             operation=operation,selectedRule=plan['originalRule'],resultRule=rule,logicalPosition=plan['logicalPosition'],desiredTransition=plan['desiredTransition'],interfaceBindings=plan['interfaceBindings'])
+             operation=operation,selectedRule=plan['originalRule'],resultRule=rule,logicalPosition=plan['logicalPosition'],desiredTransition=plan['desiredTransition'],interfaceBindings=plan['interfaceBindings'],routeBindings=plan['routeBindings'])
         self.save(pending)
         try:
             self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,originalRule=plan['originalRule'],logicalPosition=plan['logicalPosition'],before=before)
             require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
                     'Network interface changed before mutation; rolling back.')
+            require(self.backend.route_bindings(rule,plan['originalRule'])==plan['routeBindings'],'Forwarding changed before mutation; rolling back.')
             if plan['backendOp'] is not None:self.backend.apply(plan['backendOp'],rule,index,before)
             require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
                     'Network interface changed during mutation; rolling back.')
+            require(self.backend.route_bindings(rule,plan['originalRule'])==plan['routeBindings'],'Forwarding changed during mutation; rolling back.')
             after=self.backend.status();after_snapshot=self.backend.snapshot()
             after_entries=self.backend.entries(after_snapshot,after)
             require([e[0] for e in after_entries]==plan['expectedFamilies'] and [e[1] for e in after_entries]==plan['expected'],
@@ -1352,7 +1526,7 @@ class SafeApply:
         if not pending:
             return {'pending':False}
         result={key:pending[key] for key in ('changeId','actor','deadlineUtc','before','after')} | {'pending':True}
-        for field in ('protectedPorts','operation','selectedRule','resultRule','logicalPosition','desiredTransition','interfaceBindings'):
+        for field in ('protectedPorts','operation','selectedRule','resultRule','logicalPosition','desiredTransition','interfaceBindings','routeBindings'):
             if field in pending:result[field]=pending[field]
         return result
 
@@ -1365,6 +1539,7 @@ class SafeApply:
                 selected,result=pending.get('selectedRule'),pending.get('resultRule')
                 require(self.backend.interface_bindings(selected,result)==pending.get('interfaceBindings',{}),
                         'Network interface changed during confirmation.')
+                require(self.backend.route_bindings(selected,result)==pending.get('routeBindings',[]),'Forwarding changed during confirmation.')
                 protected=self.backend.protected_ports()
                 for r in (selected,result):
                     if r is not None:
