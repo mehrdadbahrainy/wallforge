@@ -41,7 +41,7 @@ export function packageBytes(value:number|null):string{
     <div class="action-group"><a href="#service-inventory-heading" class="button ghost compact jump-link">Service inventory</a><a href="#apt-package-catalogue" class="button ghost compact jump-link">APT catalogue</a></div>
   </div>
   @if(!canWrite()){<p class="notice">Read-only environment. You can inspect available update information where supported; package changes are unavailable.</p>}
-  @if(externalBusy()){<p role="status" class="notice">A fixed selected package installation is active or its result has not been verified. Refresh services before starting another package operation.</p>}
+  @if(externalBusy()){<p role="status" class="notice">A selected service or package operation is active or its result has not been verified. Refresh services before starting another package operation.</p>}
   @if(jobError()){<p class="alert" role="alert">{{jobError()}} Package changes remain disabled until current job status is verified. Any shown job is the last observed state.</p>}
   @if(canWrite()){
     <div class="section-toolbar transaction-status">
@@ -63,11 +63,19 @@ export function packageBytes(value:number|null):string{
       </div>
     }}
   }
-  @if(planLoading()){<p class="state-message" role="status">Generating a read-only APT plan. No package changes are being made.</p>}
-  @if(planError()){<p class="alert" role="alert">{{planError()}}</p>}
-  @if(plan();as p){
-    <section class="notice transaction-plan" aria-labelledby="package-plan-heading">
-      <div class="section-toolbar"><h3 id="package-plan-heading">Review {{p.operation==='install'?'installation':'update'}} plan</h3><span class="state-pill" [attr.data-state]="p.canConfirm&&!expired()?'unknown':'failed'">{{expired()?'Expired':p.canConfirm?'Preview only':'Blocked'}}</span></div>
+  <dialog #planDialog class="service-action-dialog package-plan-dialog" aria-labelledby="package-plan-heading" (cancel)="cancelPreview($event)" (close)="previewClosed()" (keydown)="previewKeydown($event)">
+    <div class="service-action-header">
+      <div><h2 id="package-plan-heading">Review {{lastRequest()?.operation==='install'?'installation':'update'}} plan</h2>
+        @if(lastRequest();as request){<p class="muted text-small">{{request.selection==='all'?'All eligible installed updates':request.packages.length===1?request.packages[0]:request.packages.length+' selected packages'}}</p>}
+      </div>
+      <button #planClose type="button" class="button outline" (click)="discardPlan()" [disabled]="confirming()" aria-label="Close package review" autofocus>Close</button>
+    </div>
+    <div class="service-action-body" tabindex="0" role="region" aria-label="Package plan details">
+      @if(planLoading()){<p class="state-message" role="status">Generating a read-only APT plan. No package changes are being made.</p>}
+      @if(planError()){<p class="alert" role="alert">{{planError()}}</p>}
+      @if(confirming()){<p class="state-message" role="status">Submitting this exact plan. Wait for server confirmation.</p>}
+      @if(plan();as p){
+        <span class="state-pill" [attr.data-state]="p.canConfirm&&!expired()?'unknown':'failed'">{{expired()?'Expired':p.canConfirm?'Preview only':'Blocked'}}</span>
       <p>{{p.warning}}</p>
       <p class="plan-risk">{{p.restartRisk}}</p>
       <p class="muted">APT may run package scripts, change dependencies, start or restart services. Do not assume packages can be rolled back.</p>
@@ -88,12 +96,15 @@ export function packageBytes(value:number|null):string{
       <p class="text-small muted">Removals, unsafe changes, held/pinned or unverifiable candidates must be blocked by server policy. No options or arbitrary commands are accepted.</p>
       @if(p.expiresAtUtc){<p class="text-small">Plan expires {{p.expiresAtUtc}} (UTC). Confirmation revalidates the plan.</p>}
       @if(expired()){<p class="alert" role="alert">This plan has expired. Create a fresh preview.</p>}
-      @if(canConfirmPlan()){
+      }
+    </div>
+    <div class="service-action-footer">
+      @if(canConfirmPlan()||confirming()){
         <label class="checkline"><input type="checkbox" [ngModel]="ack()" (ngModelChange)="ack.set($event)" [disabled]="confirming()"> I reviewed all requested and dependency changes, origins, disk/download estimates and risks. I explicitly approve this exact package plan.</label>
         <div class="action-row"><button type="button" class="button primary" (click)="confirm()" [disabled]="!ack()||confirming()||!canConfirmPlan()">Confirm package changes</button><button type="button" class="button outline" (click)="discardPlan()" [disabled]="confirming()">Discard preview</button></div>
-      }@else {<div class="action-row"><button type="button" class="button outline" (click)="repreview()" [disabled]="!canStart()||!lastRequest()">Create fresh preview</button><button type="button" class="button ghost" (click)="discardPlan()" [disabled]="confirming()">Close preview</button></div>}
-    </section>
-  }@else if(planError()&&lastRequest()){<button class="button outline compact" type="button" (click)="repreview()" [disabled]="!canStart()">Create fresh preview</button>}
+      }@else {<div class="action-row">@if(!planLoading()&&lastRequest()){<button type="button" class="button outline" (click)="repreview()" [disabled]="!canStart()||!lastRequest()">Create fresh preview</button>}<button type="button" class="button ghost" (click)="discardPlan()" [disabled]="confirming()">Close preview</button></div>}
+    </div>
+  </dialog>
 
   <form class="package-update-search" (ngSubmit)="search()">
     <div class="filter-field"><label for="packageUpdateQuery">Search installed updates</label><input id="packageUpdateQuery" name="packageUpdateQuery" type="search" maxlength="64" placeholder="Package name" [(ngModel)]="query" [disabled]="listLoading()||planLocked()"></div>
@@ -139,6 +150,9 @@ export class PackageTransactionsComponent implements OnInit,OnDestroy{
   readonly writeAllowed=input(false);readonly externalBusy=input(false);
   readonly operationFinished=output<void>();
   @ViewChild('heading',{read:ElementRef})private heading?:ElementRef<HTMLElement>;
+  @ViewChild('planDialog')private planDialog?:ElementRef<HTMLDialogElement>;
+  @ViewChild('planClose')private planClose?:ElementRef<HTMLButtonElement>;
+  private planTrigger?:HTMLElement;private previewGeneration=0;private readonly previewCancelled$=new Subject<void>();
   readonly canWrite=computed(()=>this.writeAllowed()&&['native','docker-writable-lab'].includes(this.deploymentMode()));
   readonly page=signal<UpdatePage|null>(null);readonly listLoading=signal(false);readonly listError=signal('');readonly requested=signal(false);
   readonly selected=signal<ReadonlySet<string>>(new Set());readonly maxSelected=MAX_SELECTED;
@@ -158,10 +172,28 @@ export class PackageTransactionsComponent implements OnInit,OnDestroy{
   private expiryTimer?:ReturnType<typeof setTimeout>;private jobTimer?:ReturnType<typeof setTimeout>;
   constructor(private readonly http:HttpClient){}
   ngOnInit():void{if(this.canWrite())void this.refreshJob();}
-  ngOnDestroy():void{this.destroyed=true;this.destroyed$.next();this.destroyed$.complete();this.clearExpiry();this.stopPolling();}
+  ngOnDestroy():void{this.destroyed=true;this.previewCancelled$.next();this.previewCancelled$.complete();this.planDialog?.nativeElement.close();this.destroyed$.next();this.destroyed$.complete();this.clearExpiry();this.stopPolling();}
   private errorText(e:unknown,fallback:string):string{return e instanceof HttpErrorResponse&&typeof e.error?.error==='string'?e.error.error:fallback;}
   private header(){return {headers:{'X-WallForge-CSRF':this.token()},withCredentials:true};}
-  private focusPlan():void{const element=this.heading?.nativeElement;element?.focus({preventScroll:true});element?.scrollIntoView({block:'start',behavior:'instant'});}
+  private openPreview():boolean{
+    const dialog=this.planDialog?.nativeElement;if(!dialog)return false;
+    if(!dialog.open){this.planTrigger=document.activeElement instanceof HTMLElement?document.activeElement:undefined;dialog.showModal();this.planClose?.nativeElement.focus();}
+    return true;
+  }
+  previewKeydown(event:KeyboardEvent):void{
+    const dialog=this.planDialog?.nativeElement;if(event.key!=='Tab'||!dialog?.open)return;
+    const items=Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),summary,a[href],[tabindex="0"]')).filter(e=>e.getClientRects().length>0);
+    if(!items.length)return;const first=items[0],last=items[items.length-1],active=document.activeElement;
+    if(event.shiftKey&&active===first||!event.shiftKey&&active===last||!dialog.contains(active)){event.preventDefault();(event.shiftKey?last:first).focus();}
+  }
+  cancelPreview(event:Event):void{event.preventDefault();this.discardPlan();}
+  previewClosed():void{
+    if(this.planDialog?.nativeElement.open||this.confirming())return;
+    this.previewGeneration++;this.previewCancelled$.next();this.clearExpiry();this.planLoading.set(false);this.plan.set(null);this.planError.set('');this.expired.set(false);this.ack.set(false);this.lastRequest.set(null);
+    const trigger=this.planTrigger;this.planTrigger=undefined;
+    if(!this.destroyed&&trigger)requestAnimationFrame(()=>{if(this.destroyed||this.planDialog?.nativeElement.open)return;if(trigger.isConnected&&!trigger.matches(':disabled'))trigger.focus({preventScroll:true});else this.heading?.nativeElement.focus({preventScroll:true});});
+  }
+
   search():void{if(this.listLoading()||this.planLocked())return;this.activeQuery=this.query;this.offsets=[0];this.clearSelection();void this.loadPage(0);}
   refreshResults():void{if(this.listLoading()||this.planLocked()||!this.requested())return;void this.loadPage(this.offsets.at(-1)??0);}
   hasPrevious():boolean{return this.offsets.length>1;}
@@ -185,25 +217,27 @@ export class PackageTransactionsComponent implements OnInit,OnDestroy{
   previewInstall(name:string):void{void this.preview({operation:'install',selection:'selected',packages:[name]});}
   repreview():void{const request=this.lastRequest();if(request)void this.preview(request);}
   private clearExpiry():void{if(this.expiryTimer!==undefined){clearTimeout(this.expiryTimer);this.expiryTimer=undefined;}}
-  discardPlan():void{if(this.confirming())return;this.clearExpiry();this.plan.set(null);this.planError.set('');this.expired.set(false);this.ack.set(false);this.lastRequest.set(null);}
+  discardPlan():void{if(this.confirming())return;const dialog=this.planDialog?.nativeElement;if(dialog?.open)dialog.close();this.previewClosed();}
   private async preview(request:PlanRequest):Promise<void>{
     if(this.destroyed||!this.canStartNew()||(request.operation==='upgrade'&&!this.canUpdate()))return;
     if(request.selection==='selected'&&(!request.packages.length||request.packages.length>MAX_SELECTED))return;
-    this.clearExpiry();this.lastRequest.set({...request,packages:[...request.packages]});this.plan.set(null);this.planError.set('');this.expired.set(false);this.ack.set(false);this.planLoading.set(true);this.focusPlan();
-    try{const value=await firstValueFrom(this.http.post<PackagePlan>(PATH+'/plan',request,this.header()));if(this.destroyed)return;if(!validPackagePlan(value,request)){this.planError.set('Invalid or incomplete package plan response. No confirmation allowed; create a fresh preview.');return;}this.plan.set(value);
+    this.clearExpiry();this.lastRequest.set({...request,packages:[...request.packages]});this.plan.set(null);this.planError.set('');this.expired.set(false);this.ack.set(false);this.planLoading.set(true);if(!this.openPreview()){this.planLoading.set(false);return;}
+    const generation=++this.previewGeneration;
+    const current=()=>!this.destroyed&&this.previewGeneration===generation&&this.planDialog?.nativeElement.open===true;
+    try{const value=await firstValueFrom(this.http.post<PackagePlan>(PATH+'/plan',request,this.header()).pipe(takeUntil(this.previewCancelled$),takeUntil(this.destroyed$)));if(!current())return;if(!validPackagePlan(value,request)){this.planError.set('Invalid or incomplete package plan response. No confirmation allowed; create a fresh preview.');return;}this.plan.set(value);
       if(value.canConfirm){const deadline=value.expiresAtUtc?Date.parse(value.expiresAtUtc):NaN;const remaining=deadline-Date.now();if(!value.planId||!Number.isFinite(remaining)||remaining<=0){this.expired.set(true);}else this.expiryTimer=setTimeout(()=>{if(!this.destroyed){this.expired.set(true);this.ack.set(false);}},Math.min(remaining,2147483647));}
-    }catch(e){if(!this.destroyed)this.planError.set(this.errorText(e,'Unable to create package plan. No package changes made.'));}
-    finally{if(!this.destroyed)this.planLoading.set(false);}
+    }catch(e){if(current())this.planError.set(this.errorText(e,'Unable to create package plan. No package changes made.'));}
+    finally{if(current())this.planLoading.set(false);}
   }
   async confirm():Promise<void>{
     const p=this.plan(),deadline=p?.expiresAtUtc?Date.parse(p.expiresAtUtc):NaN;
     if(!this.canConfirmPlan()||!this.ack()||!p?.planId||this.destroyed)return;
     if(!Number.isFinite(deadline)||Date.now()>=deadline){this.expired.set(true);this.ack.set(false);return;}
-    this.confirming.set(true);this.clearExpiry();this.ack.set(false);this.planError.set('');
+    this.confirming.set(true);this.clearExpiry();this.ack.set(false);this.planError.set('');let accepted=false;
     try{const result=await firstValueFrom(this.http.post<{jobId:string;state:'queued'|'running'}>(PATH+'/confirm',{planId:p.planId},this.header()));if(this.destroyed)return;if(typeof result.jobId!=='string'||!result.jobId||!['queued','running'].includes(result.state)){this.plan.set(null);this.jobChecked.set(false);this.planError.set('Confirmation response incomplete. Check server job status before retrying.');return;}
-      this.plan.set(null);this.lastRequest.set(null);this.selected.set(new Set());this.job.set({jobId:result.jobId,state:result.state,changes:p.changes,startedAtUtc:null,finishedAtUtc:null,error:null});this.jobChecked.set(true);
+      this.plan.set(null);this.lastRequest.set(null);this.selected.set(new Set());this.job.set({jobId:result.jobId,state:result.state,changes:p.changes,startedAtUtc:null,finishedAtUtc:null,error:null});this.jobChecked.set(true);accepted=true;
     }catch(e){if(!this.destroyed){this.plan.set(null);this.expired.set(true);this.jobChecked.set(false);this.planError.set(this.errorText(e,'Confirmation outcome is uncertain. Check job status before creating a new preview.'))}}
-    finally{if(!this.destroyed){this.confirming.set(false);void this.refreshJob();}}
+    finally{if(!this.destroyed){this.confirming.set(false);if(accepted){this.planTrigger=undefined;this.discardPlan();this.heading?.nativeElement.focus();}void this.refreshJob();}}
   }
   private stopPolling():void{if(this.jobTimer!==undefined){clearTimeout(this.jobTimer);this.jobTimer=undefined;}}
   async refreshJob():Promise<void>{

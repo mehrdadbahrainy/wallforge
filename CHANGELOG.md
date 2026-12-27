@@ -1,8 +1,12 @@
 # Changelog
 
-## [Unreleased — experimental local 0.3.4 integrated usability]
+## [Unreleased — experimental local 0.3.5 rule lifecycle]
 
-- Integrated user-requested structured firewall rule UX and typed backend, selected-service journal modal, session lifecycle and scoped host Overview (see individual issue evidence). Version metadata synchronized to 0.3.4. Individual rule durable toggle remains separate unless qualified; preserve exact Safe Apply and protected operations. Actual candidate qualification pending. No public release or existing instance replacement.
+- Integrated explicit individual durable rule disable/enable/discard (#48): review active/disabled/absent transition, exact verified desired logical ordering, snapshot-bound identity and dual-preimage independent recovery. Explicit protected/drift/overlap/unsupported states and blocked global switch, preserve all original role/CSRF/recovery gates. Clear exclusive editor state near row controls and conspicuous contextual destructive deletion review (owner #46 feedback); existing exact 90-second independent confirmation remains. Owner #63 consistent immediately visible accessible action dialogs for Firewall and Services/package forms and exact confirmation, persistent pending/job state on close/re-entry. Actual exact integration qualification pending. No new installation, public release or production qualification.
+
+## [Locally accepted, unreleased — experimental 0.3.4 integrated usability]
+
+- Integrated user-requested structured firewall rule UX and typed backend, selected-service journal modal, session lifecycle and scoped host Overview (see individual issue evidence). Version metadata synchronized to 0.3.4. Individual rule durable toggle remains separate unless qualified; preserve exact Safe Apply and protected operations. Actual fresh Windows lab qualified locally: 104 typed CRUD transactions and exact preimage/kernel restoration, visible pending controls and verified timeout reconciliation, actual journal and container OS/resources, fixed session/cross-tab, signed packages. Prior 0.3.3 lab retired only after verified replacement; no unrelated project or public release changes. Independent production qualification remains incomplete. [Exact evidence](docs/LOCAL_CANDIDATE_0.3.4.md).
 
 ## [Development — selected journal UX, unpublished]
 

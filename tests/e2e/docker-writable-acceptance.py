@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual installed API/PAM/systemd/UFW against a fresh host-attested isolated lab."""
 import importlib.util
+import hashlib
 import json
 import os
 import pathlib
@@ -22,7 +23,7 @@ boot=agent.docker_boot_id()
 def status():return system('ufw','status').stdout.splitlines()[0]
 def health():
     value=Client().call('/api/health')
-    assert value['status']=='ok' and value['version']=='0.3.4' and value['channel']=='local-candidate',value
+    assert value['status']=='ok' and value['version']=='0.3.5' and value['channel']=='local-candidate',value
     return value
 if sys.argv[1:]==['post-restart']:
     # Boot restores files before UFW; API health may precede the agent's final live
@@ -33,7 +34,12 @@ if sys.argv[1:]==['post-restart']:
     assert status()=='Status: active' and snapshot()==base.read_text().splitlines()
     assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
     assert 'boot-preimage-restored' in system('journalctl','-b','-u','wallforge-boot-recovery','--no-pager').stdout
-    evidence('actual container restart: pre-UFW restore, timer and exact baseline')
+    assert hashlib.sha256(native.DISABLED.read_bytes()).hexdigest()==base.with_name('writable-disabled-reboot.sha256').read_text()
+    c=Client();c.login('wf-writable-postreboot','admin')
+    row=next(r for r in c.call('/api/host/firewall/rules')['rules'] if r['rule'] and r['rule']['portStart']==18082)
+    assert not row['enabled'] and row['position'] is None
+    c.row_change('rule-discard',18082);assert not native.DISABLED.exists() and snapshot()==base.read_text().splitlines()
+    evidence('actual container restart: pre-UFW restore, exact disabled state bytes, no reinsertion, explicit discard and exact baseline')
     sys.exit(0)
 assert len(sys.argv)==1 and status()=='Status: inactive'
 health()
@@ -91,7 +97,7 @@ before=snapshot();base.write_text('\n'.join(before)+'\n');bootfile.write_text(bo
 for port in (22,5443,5444):admin.preview(rule(port),status=409)
 admin.preview(None,'delete',1,status=409)
 table=admin.call('/api/host/firewall/rules')
-assert len(table['rules'])==len(admin.rules()) and not table['toggleSupported']
+assert len(table['rules'])==len(admin.rules()) and table['toggleSupported']
 assert any(r['protected'] and r['rule'] and r['rule']['portStart']==5443 for r in table['rules'])
 viewer.call('/api/host/firewall/rules',status=403)
 def kernel_rule(port,family,expected):
@@ -109,6 +115,18 @@ for family in (4,6):
     changes('delete',idx=idx);kernel_rule(18081,family,False)
     assert snapshot()==before
     evidence(f'actual IPv{family} UFW create/update/delete, live kernel rules and exact rule-file baseline')
+for family in (4,6):
+    changes('create',rule(family=family))
+    admin.row_change('rule-disable',18080,family);kernel_rule(18080,family,False)
+saved=native.DISABLED.read_bytes()
+cid=admin.row_change('rule-enable',18080,6,confirm=False);kernel_rule(18080,6,True)
+admin.change('rollback',cid);kernel_rule(18080,6,False);assert native.DISABLED.read_bytes()==saved
+for family in (6,4):
+    admin.row_change('rule-enable',18080,family);kernel_rule(18080,family,True)
+    row=next(r for r in admin.call('/api/host/firewall/rules')['rules'] if r['rule'] and r['rule']['portStart']==18080 and r['rule']['family']==family)
+    changes('delete',idx=row['position']);kernel_rule(18080,family,False)
+assert snapshot()==before and not native.DISABLED.exists()
+evidence('actual independent IPv4/IPv6 Docker rule lifecycle, persistent disabled state and exact dual rollback')
 cid=changes('disable',confirm=False);assert status()=='Status: inactive'
 admin.change('rollback',cid);assert status()=='Status: active' and snapshot()==before
 changes('disable');assert status()=='Status: inactive'
@@ -130,6 +148,8 @@ while True:
 assert boot==agent.docker_boot_id(), 'Agent restart must retain container boot identity'
 evidence('independent timed UFW recovery with API and agent stopped; shared boot identity verified')
 admin=Client();admin.login('wf-writable-reboot-admin','admin')
-changes('create',rule(18082),confirm=False)
-assert JOURNAL.exists()
-evidence('unconfirmed changeset ready for host-controlled Docker restart')
+changes('create',rule(18082))
+admin.row_change('rule-disable',18082);assert snapshot()==before
+base.with_name('writable-disabled-reboot.sha256').write_text(hashlib.sha256(native.DISABLED.read_bytes()).hexdigest())
+admin.row_change('rule-enable',18082,confirm=False);assert not native.DISABLED.exists() and JOURNAL.exists()
+evidence('unconfirmed re-enable with exact dual preimage ready for host-controlled Docker restart')

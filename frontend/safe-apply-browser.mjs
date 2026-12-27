@@ -43,7 +43,7 @@ try{
    if(path.endsWith('/pending'))return reply(200,state());
    if(path.endsWith('/history'))return reply(200,{events:Array.from({length:100},(_,i)=>({whenUtc:'2026-01-01T00:00:00Z',event:'confirmed',actor:'fixture',changeId:i.toString(16).padStart(48,'0')}))});
    assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-token');
-   if(path.endsWith('/preview')){previews++;return reply(200,{changeId:id,operation:body().operation,before:null,after:body().rule,expiresIn:120,rollbackSeconds:90,protectedPorts:[22,5443],warning:'Verify reachability'});}
+   if(path.endsWith('/preview')){previews++;return reply(200,{changeId:id,operation:body().operation,before:null,after:body().rule,...(body().operation==='delete'?{selectedRule:ruleRow(2,{port:8080}).rule,logicalPosition:2,desiredTransition:{before:'active',after:'absent'}}:{}),expiresIn:120,rollbackSeconds:90,protectedPorts:[22,5443],warning:'Verify reachability'});}
    assert.equal(body().changeId,id);
    if(path.endsWith('/apply')){applied++;pending=true;if(interrupt){interrupt=false;return reply(503,{error:'Response interrupted'});}return reply(200,state());}
    if(path.endsWith('/confirm')){confirmed++;pending=false;return reply(200,state());}
@@ -59,7 +59,7 @@ try{
  await login();await openFirewall();await begin();await finish(true);await begin();await finish(false);
  interrupt=true;await begin();await page.getByText('Response interrupted',{exact:true}).waitFor();await finish(false);
  assert.equal(applied,3);assert.equal(confirmed,1);assert.equal(cancelled,2);
- await page.getByRole('button',{name:'Delete rule 2'}).click();await page.getByRole('button',{name:'Preview change'}).click();await page.getByRole('button',{name:'Apply with rollback'}).waitFor();await page.getByRole('button',{name:'Cancel editing'}).click();await page.getByRole('button',{name:'Apply with rollback'}).waitFor({state:'hidden'});assert.equal(await page.getByRole('button',{name:'Apply with rollback'}).count(),0);
+ await page.getByRole('button',{name:'Delete rule 2'}).click();await page.getByRole('button',{name:'Preview change'}).click();await page.getByRole('button',{name:'Delete with rollback'}).waitFor();await page.getByRole('button',{name:'Cancel editing'}).click();await page.getByRole('button',{name:'Delete with rollback'}).waitFor({state:'hidden'});assert.equal(await page.getByRole('button',{name:'Delete with rollback'}).count(),0);
  await nav('Services');await page.getByRole('row').filter({hasText:'nginx.service'}).waitFor();
  await page.getByRole('button',{name:'stop',exact:true}).click();const serviceApply=page.getByRole('button',{name:'Apply service operation'});assert.equal(await serviceApply.isEnabled(),false);await page.getByLabel('I understand and approve this operation.').check();await serviceApply.click();await page.getByText('Operation accepted. Verify resulting service or package state.').waitFor();
  await nav('Overview');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();

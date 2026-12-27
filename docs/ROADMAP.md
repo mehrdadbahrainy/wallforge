@@ -67,13 +67,18 @@ Our guiding rule is **security before feature count**. Each version has an expli
 
 ### Local v0.3.3 experimental stabilization (unpublished)
 - Scope #41 actual transient read coordination in Services and #17 measured #37 allocation-path candidate based on #39 same-VM paired evidence. Preserve current package/service capabilities, role and safety limits, no mutation replay.
-- Exact #43 0.3.3 passed installed Windows and current native/comparative qualification locally; maintain as historical baseline. The next 0.3.4 requires separately authorized fresh acceptance; [qualification checklist](LOCAL_CANDIDATE_0.3.3.md). No new module features or public release, no change to 0.4.0 roadmap.
+- Exact #43 0.3.3 passed installed Windows and current native/comparative qualification locally; maintain as historical baseline. The next 0.3.4 passed separately authorized fresh local acceptance; [qualification checklist](LOCAL_CANDIDATE_0.3.3.md). No new module features or public release, no change to 0.4.0 roadmap.
 
-### Local v0.3.4 integrated usability candidate (unpublished, not yet installed)
+### Local v0.3.4 integrated usability candidate (locally accepted, unpublished)
 - [#45](https://github.com/mehrdadbahrainy/wallforge/issues/45) visible selected-service journal, readable local time, bounded safe read and accessibility.
 - [#46](https://github.com/mehrdadbahrainy/wallforge/issues/46) authoritative structured firewall rule UX and compact safe pending review, coordinated server contracts #47/#48, separate qualification. Owner 50-rule workflow feedback; do not guess rule identity/family or fake a toggle.
 
-- Session identity/expiry and authenticated Overview host OS/resources, preserve explicit boundaries. Independently validate all new functionality and existing rollback/package/role/resource gates. Current 0.3.3 remains unchanged; no public release.
+- Session identity/expiry and authenticated Overview host OS/resources, preserve explicit boundaries. Independently validate all new functionality and existing rollback/package/role/resource gates. Actual local 0.3.4 accepted; previous local-only 0.3.3 removed after verification/owner direction; independent operational gates remain open. No public release.
+
+### Local v0.3.5 individual rule lifecycle (unpublished, qualification pending)
+- #48 native-qualified backend with explicit per-rule disable, re-enable, discard desired state and exact dual rollback/boot recovery; integrated UI and actual isolated Windows/new resource gates still required. Owner-approved 0.3.4 active lab unchanged. Full [UFW capability inventory #60](https://github.com/mehrdadbahrainy/wallforge/issues/60) and further protocol/parameter scope separate; no claim complete UFW coverage.
+- #63 owner action dialogs: coherent accessible modal for every existing Firewall and Service/package action form, preview and explicit review/confirm; persistent authoritative pending banner/job status on close/navigation. Read-only modules stay read-only; future CRUD follows the documented visual governance.
+- #46 exclusive editor affordance: clarify why other rows are disabled while Add/Edit is open; offer jump/cancel, preserve one draft and protected-rule guard. Make destructive deletion review and confirmation explicitly distinguishable from ordinary edit, retaining independent Safe Apply timer and rollback.
 
 ### v0.4.0 — Linux account administration
 **Added**
