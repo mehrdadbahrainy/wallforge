@@ -7,12 +7,14 @@ import {readFile} from 'node:fs/promises';
 import {resolve,extname} from 'node:path';
 import {fixtureSession,refreshFixtureClock} from './session-test-fixture.mjs';
 import {ruleSnapshot,ruleRow,identity} from './firewall-fixture.mjs';
+import {observePreviews,observePreviewClick} from './preview-observation.mjs';
 const fixture=JSON.parse(await readFile('direction-capability-fixture.json','utf8')),p1=JSON.parse(await readFile('port-selector-fixture.json','utf8'));
 const root=resolve('dist/wallforge/browser'),types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'};
 const server=createServer(async(req,res)=>{try{const p=resolve(root,'.'+new URL(req.url,'http://localhost').pathname);if(p!==root&&!p.startsWith(root+'/'))throw Error('outside');const f=p===root?resolve(root,'index.html'):p,body=await readFile(f);res.writeHead(200,{'Content-Type':types[extname(f)]||'application/octet-stream'});res.end(body);}catch{if(!res.headersSent)res.writeHead(404);res.end();}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const browser=await chromium.launch({headless:true,...(process.env.WF_LOCAL_CHROMIUM?{executablePath:process.env.WF_LOCAL_CHROMIUM}:{})});
 try{
  const page=await browser.newPage({viewport:{width:1440,height:820}});
+ await observePreviews(page);
  let auth=false,session,role='admin',mode='native',cap=fixture.qualified,rev=1,posts=[],draft=null,pending=null,badBinding=false,badScope=false,badPending=false;
  const fmt=arr=>arr.map(([a,b])=>a===b?String(a):a+':'+b).join(',')||'any';
  const rowFor=(r)=>({family:r.family===4?'ipv4':'ipv6',action:r.action,protocol:r.protocol,source:r.source,destination:r.destination,direction:r.direction??'in',interface:r.interface??null,sourcePort:r.sourcePorts?fmt(r.sourcePorts):'any',destinationPort:r.destinationPorts?fmt(r.destinationPorts):r.portStart===r.portEnd?String(r.portStart):r.portStart+':'+r.portEnd,enabled:true,manageable:true,protected:false,reason:null,raw:null,rule:r});
@@ -41,7 +43,11 @@ try{
       if(body.operation!=='create'){assert.ok(row&&!row.protected&&row.manageable);assert.equal(body.snapshot,snapshot().snapshot);assert.equal(body.index,row.position);}
       if(r?.direction==='out'){
         assert.ok(['tcp','udp'].includes(r.protocol));assert.ok(r.sourcePorts.length&&r.destinationPorts.length);assert.deepEqual([r.portStart,r.portEnd],[null,null]);
-        if([...r.sourcePorts,...r.destinationPorts].some(([a,b])=>[22,5443].some(p=>a<=p&&p<=b)))return reply(400,{error:'Management/SSH ports are protected in WallForge.'});
+        if([...r.sourcePorts,...r.destinationPorts].some(([a,b])=>[22,5443].some(p=>a<=p&&p<=b))){
+          // Simulate delayed identical rejections; a previous alert must not satisfy the next request.
+          await new Promise(resolve=>setTimeout(resolve,150));
+          return reply(400,{error:'Management/SSH ports are protected in WallForge.'});
+        }
       }
       const result=body.operation==='rule-enable'?row.rule:r;
       const names=[...new Set([row?.rule?.interface,result?.interface].filter(Boolean))];
@@ -71,7 +77,26 @@ try{
  const waitReady=()=>page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
  const open=async()=>{await waitReady();await button('Add rule').click();await proto().waitFor();assert.equal(await modal.evaluate(e=>e.matches(':modal')),true);};
  const cancel=async()=>{await button('Cancel editing').click();await modal.waitFor({state:'hidden'});};
- const preview=async()=>{await button('Preview change').click();await button('Apply with rollback').waitFor();assert.equal(await button('Apply with rollback').isEnabled(),false);};
+ const submitPreview=async(status=200)=>{
+   const n=posts.length;const observed=await observePreviewClick(page,button('Preview change'),status);
+   assert.equal(posts.length,n+1);assert.deepEqual(posts[n].body,observed.request);return observed;
+ };
+ const preview=async()=>{const observed=await submitPreview();assert.deepEqual(observed.response,draft);
+   try{await button('Apply with rollback').waitFor();}catch(error){console.error('Direction preview did not settle',JSON.stringify(observed),await modal.innerText().catch(()=>''));throw error;}
+   assert.equal(await button('Apply with rollback').isEnabled(),false);
+   await page.waitForFunction(()=>Array.from(document.querySelectorAll('dialog.firewall-dialog button')).some(b=>b.textContent.trim()==='Cancel editing'&&!b.disabled));return observed;
+ };
+ const outboundPreview=async(expectedSource,expectedDestination,expectedInterface,protectedPort=false)=>{
+   const expectedRule={family:4,action:'allow',protocol:'tcp',source:'0.0.0.0/0',destination:'0.0.0.0/0',portStart:null,portEnd:null,direction:'out',interface:expectedInterface,sourcePorts:expectedSource,destinationPorts:expectedDestination};
+   const observed=protectedPort?await submitPreview(400):await preview();
+   assert.deepEqual(observed.request,{operation:'create',index:null,rule:expectedRule});
+   if(protectedPort){
+     assert.deepEqual(observed.response,{error:'Management/SSH ports are protected in WallForge.'});
+     await modal.getByRole('alert').filter({hasText:observed.response.error}).waitFor();
+     await page.waitForFunction(()=>{const modal=document.querySelector('dialog.firewall-dialog');return modal?.open&&Array.from(modal.querySelectorAll('button')).some(b=>b.textContent.trim()==='Preview change'&&!b.disabled)&&!modal.querySelector('fieldset')?.disabled&&modal.querySelector('[role=alert]')?.textContent.trim()==='Management/SSH ports are protected in WallForge.';});
+     assert.equal(await button('Apply with rollback').count(),0);
+   }else assert.deepEqual(observed.response.after,expectedRule);
+ };
  const apply=async()=>{await modal.getByLabel(/understand the risks/).check();await button('Apply with rollback').click();await page.getByText(/Confirmation pending/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);};
  const rollback=async()=>{await button('Roll back now').click();await waitReady();};
  const login=async()=>{await page.locator('#loginName').fill('fixture');await page.locator('#loginPassword').fill('fixture');await button('Sign in').click();await button('Firewall').click();};
@@ -83,15 +108,15 @@ try{
  await open();assert.deepEqual(await direction().locator('option').evaluateAll(o=>o.map(x=>x.value)),['in','out']);assert.equal(await iface().evaluate(e=>e.tagName),'SELECT');await iface().selectOption({label:'eth0 (#2)'});await modal.getByLabel('First port',{exact:true}).fill('18011');await modal.getByLabel('Last port',{exact:true}).fill('18011');
  await preview();assert.equal(draft.after.direction,'in');assert.equal(draft.after.interface,'eth0');assert.deepEqual(draft.interfaceBindings,{eth0:2});await apply();await modal.getByText(/Interface eth0 \(#2\)/).waitFor();await rollback();
  await open();await direction().selectOption('out');await source().waitFor();assert.equal(await source().inputValue(),'');assert.equal(await dest().inputValue(),'');assert.deepEqual(await proto().locator('option').evaluateAll(o=>o.map(x=>x.value)),['tcp','udp']);assert.equal(await button('Preview change').isEnabled(),false);
- await source().fill('22');await dest().fill('20012');await button('Preview change').click();await modal.getByText('Management/SSH ports are protected in WallForge.').waitFor();assert.equal(await button('Apply with rollback').count(),0);
- await source().fill('20011:20013');await dest().fill('5443');await button('Preview change').click();await modal.getByText('Management/SSH ports are protected in WallForge.').waitFor();assert.equal(await button('Apply with rollback').count(),0);
- await dest().fill('20012,20014');await iface().selectOption({label:'wf-test (#7)'});await preview();assert.equal(draft.after.direction,'out');assert.deepEqual(draft.after.sourcePorts,[[20011,20013]]);assert.deepEqual(draft.after.destinationPorts,[[20012,20012],[20014,20014]]);assert.deepEqual(draft.interfaceBindings,{'wf-test':7});await apply();await rollback();
+ await source().fill('22');await dest().fill('20012');await outboundPreview([[22,22]],[[20012,20012]],null,true);
+ await source().fill('20011:20013');await dest().fill('5443');await outboundPreview([[20011,20013]],[[5443,5443]],null,true);
+ await dest().fill('20012,20014');await iface().selectOption({label:'wf-test (#7)'});await outboundPreview([[20011,20013]],[[20012,20012],[20014,20014]],'wf-test');assert.equal(draft.after.direction,'out');assert.deepEqual(draft.after.sourcePorts,[[20011,20013]]);assert.deepEqual(draft.after.destinationPorts,[[20012,20012],[20014,20014]]);assert.deepEqual(draft.interfaceBindings,{'wf-test':7});await apply();await rollback();
  // Preview replacement binds both old and newly selected interfaces; scope change does not replay a mutation.
  await button('Edit rule 2').click();await direction().waitFor();await iface().selectOption({label:'eth0 (#2)'});await preview();assert.deepEqual(draft.interfaceBindings,{eth0:2,'wf-test':7});await apply();await rollback();
  // Same-named interface recreated after discovery: returned ifindex differs. No apply; fresh inventory required.
- await open();await iface().selectOption({label:'eth0 (#2)'});badBinding=true;await button('Preview change').click();await page.getByText(/Interface binding changed or could not be verified/).waitFor();await modal.waitFor({state:'hidden'});assert.equal(await button('Apply with rollback').count(),0);assert.equal(await button('Add rule').isEnabled(),false);badBinding=false;
+ await open();await iface().selectOption({label:'eth0 (#2)'});badBinding=true;const badLink=await submitPreview();assert.deepEqual(badLink.response.interfaceBindings,{eth0:102});await page.getByText(/Interface binding changed or could not be verified/).waitFor();await modal.waitFor({state:'hidden'});assert.equal(await button('Apply with rollback').count(),0);assert.equal(await button('Add rule').isEnabled(),false);badBinding=false;
  const newCap=structuredClone(fixture.qualified);newCap.directionSelectors.interfaces[0].index=8;await refresh(newCap);
- await open();await iface().selectOption({label:'eth0 (#8)'});badScope=true;await direction().selectOption('out');await source().fill('20301');await dest().fill('20302');await button('Preview change').click();await modal.getByText(/Host rule preview could not be verified/).waitFor();assert.equal(await button('Apply with rollback').count(),0);badScope=false;await preview();
+ await open();await iface().selectOption({label:'eth0 (#8)'});badScope=true;await direction().selectOption('out');await source().fill('20301');await dest().fill('20302');const badDirection=await submitPreview();assert.equal(badDirection.request.rule.direction,'out');assert.equal(badDirection.response.after.direction,'in');await modal.getByText(/Host rule preview could not be verified/).waitFor();assert.equal(await button('Apply with rollback').count(),0);badScope=false;await preview();
  badPending=true;await apply();await modal.getByText(/Pending scope could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);badPending=false;await rollback();
  // Reverting in/any yields canonical old schema with no scope fields; absence/version mismatch hides direction controls.
  await open();await iface().selectOption({label:'eth0 (#8)'});await iface().selectOption({label:'Any interface'});await preview();assert.equal('direction' in draft.after,false);assert.equal('interface' in draft.after,false);await cancel();
@@ -102,6 +127,6 @@ try{
  await page.keyboard.press('Escape');await modal.waitFor({state:'hidden'});assert.equal(await button('Add rule').evaluate(e=>e===document.activeElement),true);
  await button('Sign out').click();role='viewer';await login();await page.getByText('Outgoing · wf-test',{exact:true}).waitFor();assert.equal(await button('Add rule').count(),0);assert.equal(await button('Edit rule 2').count(),0);
  await button('Sign out').click();role='admin';mode='docker-lab';await login();await page.getByText('Outgoing · wf-test',{exact:true}).waitFor();assert.equal(await button('Add rule').count(),0);
- assert.equal(posts.filter(p=>p.path.endsWith('/apply')).length,4);assert.equal(posts.filter(p=>p.path.endsWith('/rollback')).length,4);assert.equal(posts.filter(p=>p.path.endsWith('/confirm')).length,0);
+ assert.equal(posts.filter(p=>p.path.endsWith('/preview')).length,9);assert.equal(posts.filter(p=>p.path.endsWith('/apply')).length,4);assert.equal(posts.filter(p=>p.path.endsWith('/rollback')).length,4);assert.equal(posts.filter(p=>p.path.endsWith('/confirm')).length,0);
  console.log('PASS actual Chromium P2A host direction/interface, both-side protected selectors, stale ifindex, scope mismatch, pending review rollback, typed filters, legacy canonical, read-only gates and mobile focus');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

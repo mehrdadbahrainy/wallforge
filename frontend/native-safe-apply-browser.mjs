@@ -2,6 +2,7 @@
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {isIP} from 'node:net';
+import {observePreviews,observePreviewClick} from './preview-observation.mjs';
 const url=new URL(process.env.WF_NATIVE_URL??'https://invalid.invalid');
 const ip=process.env.WF_NATIVE_GUEST_IP??'';
 const privateIp=isIP(ip)===4 && (/^10\./.test(ip)||/^192\.168\./.test(ip)||/^172\.(1[6-9]|2[0-9]|3[01])\./.test(ip));
@@ -13,7 +14,7 @@ const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-e
 let page;
 try {
  const context=await browser.newContext({viewport:{width:1280,height:800}});
- page=await context.newPage();
+ page=await context.newPage();await observePreviews(page);
  page.on('pageerror',e=>console.error('native UI exception:',e.message));
  page.on('requestfailed',r=>console.error('native request failure:',new URL(r.url()).pathname,r.failure()?.errorText));
  page.on('response',r=>console.log('native response:',new URL(r.url()).pathname,r.status()));
@@ -35,9 +36,16 @@ try {
  },path);
  const readRules=()=>readHost('/api/host/firewall/rules');
  const readPending=async()=>{const p=await readHost('/api/host/firewall/changes/pending');assert.equal(p.pending,true);assert.equal(p.actor,'wf-browser-admin');assert.match(p.changeId,/^[0-9a-f]{48}$/);return p;};
- // A response body can disappear from CDP after the UI consumed it. Do not retry POST.
- // Bound preview body decoding, and verify an applied mutation through authoritative pending GET.
- const boundedBody=async(response)=>{let timer;try{return await Promise.race([response.json(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Preview response body unavailable within 10 seconds')),10000);})]);}finally{clearTimeout(timer);}};
+ // The app-issued POST must be observed only once. Capture its exact response in
+ // the browser before CDP discards the body; still assert the rendered preview,
+ // the real authoritative pending GET, and the final exact host/audit state.
+ const previewPlan=async(button)=>{const observed=await observePreviewClick(page,button);
+   assert.equal(observed.request.operation,'create');assert.equal(observed.request.index,null);
+   const plan=observed.response;assert.equal(plan.operation,'create');assert.match(plan.changeId,/^[0-9a-f]{48}$/);
+   assert.equal(plan.rollbackSeconds,90);assert.equal(plan.expiresIn,120);assert.equal(plan.before,null);
+   assert.equal(plan.after.family,observed.request.rule.family);assert.equal(plan.after.action,observed.request.rule.action);
+   assert.equal(plan.after.protocol,observed.request.rule.protocol);assert.deepEqual(plan.after,observed.request.rule,'exact canonical rule received for the actual POST');
+   assert.deepEqual(plan.desiredTransition,{before:'absent',after:'active'});return plan;};
  await page.getByRole('button',{name:'Firewall',exact:true}).click();await page.getByRole('heading',{name:'Firewall Safe Apply'}).waitFor();
  await page.getByRole('button',{name:'Add rule',exact:true}).waitFor();
  await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
@@ -45,10 +53,11 @@ try {
  const rolledBackIds=[];
  const allMutations=[];const trackAll=r=>{if(r.method()==='POST'&&new URL(r.url()).pathname.includes('/changes/'))allMutations.push(new URL(r.url()).pathname.split('/').at(-1));};page.on('request',trackAll);
  await page.getByRole('button',{name:'Add rule'}).click();await page.getByLabel('First port',{exact:true}).fill('18090');await page.getByLabel('Last port',{exact:true}).fill('18090');
- await page.getByRole('button',{name:'Preview change'}).click();const apply=page.getByRole('button',{name:'Apply with rollback'});await apply.waitFor();assert.equal(await apply.isEnabled(),false);
+ const initialPlan=await previewPlan(page.getByRole('button',{name:'Preview change',exact:true}));const apply=page.getByRole('button',{name:'Apply with rollback'});await apply.waitFor();assert.equal(await apply.isEnabled(),false);
+ await page.getByText('After: allow TCP IPv4 0.0.0.0/0 → 0.0.0.0/0 port 18090',{exact:true}).waitFor();
  const firstApply=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200,{timeout:15000});
  await page.getByLabel(/understand the risks/).check();await apply.click();await page.getByText(/Confirmation pending/).waitFor();
- await firstApply;const initialApplied=await readPending();assert.notDeepEqual(initialApplied.before,initialApplied.after);rolledBackIds.push(initialApplied.changeId);
+ await firstApply;const initialApplied=await readPending();assert.equal(initialApplied.changeId,initialPlan.changeId);assert.deepEqual(initialApplied.resultRule,initialPlan.after);assert.notDeepEqual(initialApplied.before,initialApplied.after);rolledBackIds.push(initialApplied.changeId);
  assert.equal(await page.getByRole('button',{name:'Confirm change'}).isEnabled(),false);
  // Close only the modal (never commit/rollback), then navigate to test host-side pending restoration.
  await page.getByRole('button',{name:'Close review',exact:true}).click();await page.getByRole('button',{name:'Review pending change',exact:true}).waitFor();
@@ -71,12 +80,11 @@ try {
        assert.equal(await dialog.getByLabel('Last port',{exact:true}).count(),0);
        await dialog.getByLabel('Destination port',{exact:true}).fill('18100');
      }else assert.equal(await dialog.locator('input[type=number]').count(),0);
-     const review=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/preview')&&r.status()===200);
-     await page.getByRole('button',{name:'Preview change',exact:true}).click();
+     const plan=await previewPlan(dialog.getByRole('button',{name:'Preview change',exact:true}));
      const applyP0=page.getByRole('button',{name:'Apply with rollback',exact:true});await applyP0.waitFor();assert.equal(await applyP0.isEnabled(),false);
-     const plan=await boundedBody(await review);
      assert.equal(plan.after.protocol,protocol);assert.equal(plan.after.family,4);
      assert.deepEqual([plan.after.portStart,plan.after.portEnd],protocol==='any'?[18100,18100]:[null,null]);
+     await dialog.getByText('After: allow '+(protocol==='any'?'Any (TCP + UDP)':'GRE')+' IPv4 192.0.2.0/24 → 198.51.100.0/24'+(protocol==='any'?' port 18100':' · No port selector'),{exact:true}).waitFor();
      const applying=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200,{timeout:15000});
      await page.getByLabel(/understand the risks/).check();await applyP0.click();
      await page.getByText(/Confirmation pending/).waitFor();
@@ -101,13 +109,12 @@ try {
    await dialog.getByRole('button',{name:'Use source and destination port lists',exact:true}).click();
    await dialog.getByLabel('Source ports (optional)',{exact:true}).fill('28010,28000:28002');
    await dialog.getByLabel('Destination ports',{exact:true}).fill('18510,18500:18502');
-   const review=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/preview')&&r.status()===200);
-   await dialog.getByRole('button',{name:'Preview change',exact:true}).click();
+   const plan=await previewPlan(dialog.getByRole('button',{name:'Preview change',exact:true}));
    const applyP1=page.getByRole('button',{name:'Apply with rollback',exact:true});await applyP1.waitFor();assert.equal(await applyP1.isEnabled(),false);
-   const plan=await boundedBody(await review);
    assert.deepEqual(plan.after.sourcePorts,[[28000,28002],[28010,28010]]);
    assert.deepEqual(plan.after.destinationPorts,[[18500,18502],[18510,18510]]);
    assert.deepEqual([plan.after.portStart,plan.after.portEnd],[null,null]);
+   await dialog.getByText('After: allow TCP IPv4 192.0.2.0/24 → 198.51.100.0/24 · Source ports 28000:28002,28010 · Destination ports 18500:18502,18510',{exact:true}).waitFor();
    const applying=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200,{timeout:15000});
    await page.getByLabel(/understand the risks/).check();await applyP1.click();
    await page.getByText(/Confirmation pending/).waitFor();
@@ -143,12 +150,11 @@ try {
      }else{
        await dialog.getByLabel('First port',{exact:true}).fill('18619');await dialog.getByLabel('Last port',{exact:true}).fill('18619');
      }
-     const response=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/preview')&&r.status()===200);
-     await dialog.getByRole('button',{name:'Preview change',exact:true}).click();
+     const plan=await previewPlan(dialog.getByRole('button',{name:'Preview change',exact:true}));
      const applyP2=dialog.getByRole('button',{name:'Apply with rollback',exact:true});await applyP2.waitFor();assert.equal(await applyP2.isEnabled(),false);
-     const plan=await boundedBody(await response);
      assert.equal(plan.after.direction,direction);assert.equal(plan.after.interface,iface.name);assert.deepEqual(plan.interfaceBindings,{[iface.name]:iface.index});
      if(direction==='out'){assert.deepEqual(plan.after.sourcePorts,[[28120,28122]]);assert.deepEqual(plan.after.destinationPorts,[[18620,18620],[18622,18622]]);}
+     await dialog.getByText('After: deny TCP IPv4 192.0.2.0/24 → 198.51.100.0/24'+(direction==='out'?' · Source ports 28120:28122 · Destination ports 18620,18622 · Outgoing':' port 18619 · Incoming')+' on '+iface.name,{exact:true}).waitFor();
      await dialog.getByText('Interface '+iface.name+' (#'+iface.index+')',{exact:false}).first().waitFor();
      const applying=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200,{timeout:15000});
      await dialog.getByLabel(/understand the risks/).check();await applyP2.click();await page.getByText(/Confirmation pending/).waitFor();
