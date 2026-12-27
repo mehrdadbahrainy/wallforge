@@ -68,3 +68,7 @@ Response: `query, limit, items, nextCursor, cacheVersion, indexCount, oldestInde
 ### Selected package metadata failure — development candidate (#25, not shipped)
 
 Native and attested writable-lab `catalog[]` add `metadataState`: `ready`, `retryable` (known APT exit-100 cache synchronization race persisted after one bounded retry), or `unavailable` (other read/parse failure). Non-ready versions are `unknown`, not `(none)`; actual systemd units and install job states remain visible, and the UI has no install affordance until reliable versions are available and no package job is active. Refresh is an explicit new inventory read, not `apt update`. APT policy is one fixed eight-second read of the three allowed package names with binary cache writes disabled, at most one retry after 100ms for the specific known race. Root journal retains bounded diagnostics; the API does not expose stderr. No new mutation permissions, recovery lock or automatic package retry. A persistent failure is not a successful install; inspect APT/agent locally.
+
+### Candidate agent response allocation path (#17, not shipped)
+
+HTTP success data and conflict/unavailable status contracts are unchanged. Bounded pooled response buffers are cleared on return; only independently owned validated JSON bytes are sent to the response, after disposal of the parser and buffer. The original 524,288-byte framed limit, 45-second deadline, single in-flight broker, role/CSRF checks and independent recovery stay unchanged. See [evidence and qualification limits](AGENT_RESPONSE_ALLOCATION.md).

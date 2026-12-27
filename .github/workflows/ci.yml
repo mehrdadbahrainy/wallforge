@@ -21,6 +21,8 @@ jobs:
         run: dotnet build src/WallForge.Api/WallForge.Api.csproj -c Release -warnaserror
       - name: Run safe, dependency-free smoke tests
         run: dotnet run -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj
+      - name: Agent response ownership, malformed/large/cancelled and allocation regression
+        run: dotnet run --no-build -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -- --agent-response-only
       - name: Verify systemd service syntax
         run: systemd-analyze verify ops/systemd/wallforge-api.service
       - name: Smoke-test HTTP routing and auth denial

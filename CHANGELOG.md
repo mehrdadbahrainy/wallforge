@@ -8,6 +8,7 @@
 - Installed service units: combined case-insensitive name, runtime, exact load/boot policy filters; deterministic accessible column sorting, result count and reset without changing service authorization or inventing inactive state ([#20](https://github.com/mehrdadbahrainy/wallforge/issues/20)). See [guide](docs/SERVICE_INVENTORY_FILTERS.md).
 
 ### Changed
+- Candidate-only response allocation reduction in the fixed agent broker, based on native sampled allocation profiling (#17): bounded cleared pooled buffer, independently owned JSON response, unchanged request/response/time/concurrency/authorization/recovery limits. Exact qualification pending; no GC policy change. [Evidence and tests](docs/AGENT_RESPONSE_ALLOCATION.md).
 - Candidate version metadata 0.3.1 synchronized across API, frontend, health channel, UI, archive and VERSION.txt. No tag/publication.
 - Candidate-only visual-system overlay: semantic design tokens, shared dark forms and table patterns, compact shell, outer-right main scroll, sticky service search/header, and explicit loading/unavailable/empty/read-only states. See [UI design system](docs/UI_DESIGN_SYSTEM.md) and [#16](https://github.com/mehrdadbahrainy/wallforge/issues/16). No authentication or backend permission changes.
 

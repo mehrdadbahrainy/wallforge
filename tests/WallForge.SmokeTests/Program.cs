@@ -24,7 +24,8 @@ if (args.Contains("--platform-coverage"))
     await AptCatalogueTests.UnsupportedAsync(Verify);
     return;
 }
-if(!args.Contains("--managed-heap")) await AptCatalogueTests.RunAsync(Verify);
+if(args.Contains("--agent-response-only")){await AgentResponseTests.RunAsync(Verify);await AgentResponseTests.MeasureAllocationAsync(Verify);return;}
+if(!args.Contains("--managed-heap")){await AptCatalogueTests.RunAsync(Verify);await AgentResponseTests.RunAsync(Verify);}
 if(args.Contains("--apt-catalogue-only"))return;
 Verify(new DeploymentMode(true,true).LabReadOnly && !new DeploymentMode(true,true).Native, "explicit Docker lab mode");
 Verify(!new DeploymentMode(true,false).LabReadOnly && !new DeploymentMode(true,false).Native, "Docker without explicit opt-in restricted");
@@ -626,7 +627,8 @@ if(OperatingSystem.IsLinux())
             peer.Shutdown(SocketShutdown.Send);
             return await request;
         }
-        Verify(await Exchange("{\"ok\":true,\"data\":{\"pending\":false}}\n") is IValueHttpResult {Value:System.Text.Json.JsonElement state} && !state.GetProperty("pending").GetBoolean(),"agent success response parsed");
+        var stateResult=await AgentResponseTests.ExecuteAsync(await Exchange("{\"ok\":true,\"data\":{\"pending\":false}}\n"));
+        using(var state=JsonDocument.Parse(stateResult.Body)) Verify(stateResult.Status==200&&!state.RootElement.GetProperty("pending").GetBoolean(),"agent success response parsed and rendered as owned JSON");
         Verify(await Exchange("{\"ok\":false,\"error\":\"conflict\"}\n") is IStatusCodeHttpResult {StatusCode:409},"agent conflict translated safely");
         Verify(await Exchange("invalid\n") is IStatusCodeHttpResult {StatusCode:503},"invalid agent JSON fails closed");
         Verify(await Exchange("{}\n") is IStatusCodeHttpResult {StatusCode:503},"missing agent protocol fields fail closed");
@@ -638,6 +640,13 @@ if(OperatingSystem.IsLinux())
             peer.Shutdown(SocketShutdown.Both);
         }
         Verify(await first is IStatusCodeHttpResult {StatusCode:503},"interrupted broker request fails closed");
+        using(var cancel=new CancellationTokenSource())
+        {
+            var cancelled=broker.RequestAsync(new{op="status",actor="alice"},cancel.Token,true);
+            using(var peer=await listener.AcceptAsync()) {cancel.Cancel();Verify(await cancelled is IStatusCodeHttpResult{StatusCode:503},"cancelled in-flight service read fails closed and releases semaphore");}
+        }
+        var largeOwned=await AgentResponseTests.ExecuteAsync(await Exchange("{\"ok\":true,\"data\":\""+new string('x',65536)+"\"}\n"));
+        using(var largeDoc=JsonDocument.Parse(largeOwned.Body)) Verify(largeOwned.Status==200&&largeDoc.RootElement.GetString()!.Length==65536,"large actual socket response survives pooling and HTTP serialization");
         var large=broker.RequestAsync(new {large=new string('x',17000)},CancellationToken.None);
         using(var peer=await listener.AcceptAsync()) Verify(await large is IStatusCodeHttpResult {StatusCode:400},"oversize broker payload rejected");
     }

@@ -46,6 +46,8 @@ Existing selected installation allowlist and default Docker read-only boundary r
 
 Development candidate only: [#25 selected package metadata race handling](docs/API.md#selected-package-metadata-failure--development-candidate-25-not-shipped) preserves actual service/job status while APT metadata is unavailable, with bounded retry and honest unknown states. No new install permission or public release.
 
+Candidate-only [agent response allocation-path improvement](docs/AGENT_RESPONSE_ALLOCATION.md) for [#17](https://github.com/mehrdadbahrainy/wallforge/issues/17): bounded cleared buffers and owned JSON results based on measured native allocation stacks. Exact resource and acceptance qualification pending; no GC policy, permissions, installed sample or public release changes.
+
 ## Security priorities
 
 1. WallForge web/API services must run unprivileged and should be accessible only on trusted HTTPS networks.

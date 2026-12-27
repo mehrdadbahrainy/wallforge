@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.AspNetCore.Antiforgery;
@@ -14,6 +15,8 @@ public sealed class SafeApplyClient
     internal SafeApplyClient(string socketPath) : this(socketPath, new DeploymentMode(false, false)) {}
     internal SafeApplyClient(string socketPath, DeploymentMode mode) { _socketPath = socketPath; _mode = mode; }
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly byte[] Newline = "\n"u8.ToArray();
+    internal const int MaxResponseBytes = 524288;
     private readonly SemaphoreSlim _singleRequest = new(1,1);
 
     public async Task<IResult> RequestAsync(object payload, CancellationToken cancel, bool serviceRead = false)
@@ -31,27 +34,50 @@ public sealed class SafeApplyClient
             var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
             if (bytes.Length >= 16384) return Results.BadRequest(new { error = "Invalid request size." });
             await stream.WriteAsync(bytes, timeout.Token);
-            await stream.WriteAsync("\n"u8.ToArray(), timeout.Token);
-            using var buffer = new MemoryStream();
-            byte[] chunk = new byte[4096];
-            while (true)
-            {
-                int count = await stream.ReadAsync(chunk, timeout.Token);
-                if (count==0) throw new IOException("Truncated agent response.");
-                buffer.Write(chunk,0,count);
-                if(buffer.Length>524288) throw new IOException("Oversize agent response.");
-                if(chunk[count-1]==(byte)'\n') break;
-            }
-            using var response = JsonDocument.Parse(buffer.ToArray());
-            if(response.RootElement.GetProperty("ok").GetBoolean())
-                return Results.Json(response.RootElement.GetProperty("data").Clone());
-            return Results.Conflict(new {error=response.RootElement.GetProperty("error").GetString()});
+            await stream.WriteAsync(Newline, timeout.Token);
+            return await ReadResponseAsync(stream, timeout.Token);
         }
         catch (Exception e) when (e is SocketException or IOException or JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException)
         {
             return Results.Json(new {error=serviceRead ? "Service inventory or journal agent unavailable. Check the installation and agent status." : "Safe Apply agent unavailable or response interrupted. Reconnect and check pending change; unconfirmed changes roll back."},statusCode:503);
         }
         finally { _singleRequest.Release(); }
+    }
+
+    // Only the existing fixed agent response is accepted. The pooled buffer never escapes this method;
+    // validate JSON and produce independently owned response bytes before disposing the document/returning the buffer.
+    internal static async Task<IResult> ReadResponseAsync(Stream stream, CancellationToken cancel, ArrayPool<byte>? arrayPool=null)
+    {
+        var pool=arrayPool??ArrayPool<byte>.Shared;
+        byte[] buffer=pool.Rent(4096);
+        int length=0;
+        try
+        {
+            while(true)
+            {
+                if(length==MaxResponseBytes) throw new IOException("Oversize agent response.");
+                if(length==buffer.Length)
+                {
+                    var next=pool.Rent(Math.Min(MaxResponseBytes,buffer.Length*2));
+                    buffer.AsSpan(0,length).CopyTo(next);
+                    pool.Return(buffer,clearArray:true);
+                    buffer=next;
+                }
+                int count=await stream.ReadAsync(buffer.AsMemory(length,Math.Min(buffer.Length-length,MaxResponseBytes-length)),cancel);
+                if(count==0) throw new IOException("Truncated agent response.");
+                length+=count;
+                if(buffer[length-1]==(byte)'\n') break;
+            }
+            using var response=JsonDocument.Parse(buffer.AsMemory(0,length));
+            if(response.RootElement.GetProperty("ok").GetBoolean())
+            {
+                // Independent owned bytes; no JsonElement.Clone or mutable pooled data crosses the HTTP boundary.
+                byte[] data=JsonSerializer.SerializeToUtf8Bytes(response.RootElement.GetProperty("data"),JsonOptions);
+                return Results.Bytes(data,"application/json; charset=utf-8");
+            }
+            return Results.Conflict(new {error=response.RootElement.GetProperty("error").GetString()});
+        }
+        finally {pool.Return(buffer,clearArray:true);}
     }
 }
 
