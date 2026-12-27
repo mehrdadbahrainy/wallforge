@@ -1,6 +1,6 @@
 # Isolated writable Docker lab — unpublished candidate (#21)
 
-**Status:** previous integrated local 0.3.1 accepted in actual Windows Docker; corrected local 0.3.2 integrated candidate passed actual isolated Windows package transactions and #40; experimental 0.3.3 passed actual fresh exact local acceptance; next 0.3.4 requires separate exact qualification. No public/production qualification. No prior lab, stable release or host configuration is changed. The Docker host is trusted and always retains unrestricted control of its own containers.
+**Status:** previous integrated local 0.3.1 accepted in actual Windows Docker; corrected local 0.3.2 integrated candidate passed actual isolated Windows package transactions and #40; experimental 0.3.3 passed actual fresh exact local acceptance; 0.3.4 passed actual separately authorized fresh exact local acceptance. No public/production qualification. The superseded 0.3.3 local lab was retired only after verified replacement; no unrelated project, stable release or host configuration was changed. The Docker host is trusted and always retains unrestricted control of its own containers.
 
 ## Purpose and capability parity
 
@@ -17,7 +17,7 @@ The same admin/viewer roles, CSRF, fixed privileged protocol, validation and rec
 
 ## Fresh disposable lab only
 
-For the next local 0.3.4 candidate, use only a separately coordinated fresh exact artifact after its runnable gates pass; do not overwrite the currently accepted 0.3.3 while it is active. After a later local replacement is verified, follow the owner-approved cleanup of only the previous WallForge lab resources, never unrelated projects.
+Use only a separately coordinated fresh exact artifact after runnable gates pass; don't overwrite the current accepted sample while it is active. 0.3.4 passed fresh installed tests, then only the superseded local-only 0.3.3 lab resources were removed. The same owner-approved cleanup policy applies to future verified replacements, never unrelated projects.
 
 Prerequisites: local Docker Engine/Desktop with Linux x86_64 containers, bridge IPv6, private writable cgroup v2 with actual systemd PID1, default security profiles, private PID/IPC/network namespaces, no existing peers, Python 3.9+. The launcher checks the actual configuration via `docker inspect`; no remote daemon, daemon reconfiguration, host mounts/devices/socket, host networking, privileged mode, or loosened security profile. NET_ADMIN is needed for the private network namespace, SYS_ADMIN only for the private cgroup mount required by systemd. The latter is a powerful capability: only a disposable local lab on a trusted host, not a security sandbox for hostile workloads or a recommended production Docker deployment.
 

@@ -1,4 +1,4 @@
-> Current experimental unpublished local 0.3.4 integrated candidate: [installation and qualification checklist](LOCAL_CANDIDATE_0.3.4.md). Previously accepted [local 0.3.3](LOCAL_CANDIDATE_0.3.3.md) remains unchanged until separately coordinated validation. Public stable v0.3.0; no production qualification.
+> Current experimental unpublished local 0.3.4 integrated candidate: [installation and qualification checklist](LOCAL_CANDIDATE_0.3.4.md). Exact 0.3.4 accepted in fresh isolated Windows Docker. Previous local-only 0.3.3 was removed only after verified handoff. Typed admin-only row actions remain snapshot-bound; viewer/restricted fallback read-only; individual rule toggle separately pending. Public stable v0.3.0; no production qualification.
 > Latest published installation guide: [v0.3.0](INSTALL_v0.3.0.en.md).
 
 # WallForge v0.1.0 — native Ubuntu installation
