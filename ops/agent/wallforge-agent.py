@@ -910,15 +910,18 @@ class SafeApply:
         now=self.clock();self.plans={k:v for k,v in self.plans.items() if v['expires']>now}
         require(len(self.plans)<64,'Too many active previews. Wait and retry.')
         change_id=secrets.token_hex(24)
-        self.plans[change_id]=dict(actor=actor,operation=operation,index=backend_index,rule=rule,backendOp=backend_op,
+        desired={'create':('absent','active'),'update':('active','active'),'delete':('active','absent'),
+                 'rule-disable':('active','disabled'),'rule-enable':('disabled','active'),'rule-discard':('disabled','absent')}[operation]
+        transition=dict(before=desired[0],after=desired[1])
+        self.plans[change_id]=dict(actor=actor,operation=operation,index=backend_index,rule=rule,backendOp=backend_op,desiredTransition=transition,
              originalRule=selected['rule'] if selected else None,logicalPosition=(pos+1) if pos is not None else None,expected=[r['rule'] for r in logical if r['enabled']],
              expectedFamilies=[r['family'] for r in logical if r['enabled']],disabled=self.disabled_records(logical),
              expires=now+PREVIEW_SECONDS,fingerprint=self.state_fingerprint(snapshot,lines,raw))
         before=lines[index-1] if index else ('Disabled rule (not enforced by UFW)' if selected else None)
         return dict(changeId=change_id,operation=operation,before=before,after=rule,
                     selectedRule=selected['rule'] if selected else None,logicalPosition=(pos+1) if pos is not None else None,
-                    expiresIn=PREVIEW_SECONDS,rollbackSeconds=ROLLBACK_SECONDS,protectedPorts=sorted(protected),
-                    warning='Verify external reachability before confirmation; out-of-band access required. Disabled rules are not active until explicitly enabled.')
+                    desiredTransition=transition,expiresIn=PREVIEW_SECONDS,rollbackSeconds=ROLLBACK_SECONDS,protectedPorts=sorted(protected),
+                    warning='Verify external reachability before confirmation; out-of-band access required. Disabling a deny/reject or enabling an allow can open traffic. Disabled rules are not active until explicitly enabled. Do not edit UFW outside WallForge during a transaction.')
 
     def preview_toggle(self,actor,operation):
         require(not self.pending(), 'A firewall changeset is already pending.')
@@ -969,7 +972,8 @@ class SafeApply:
         require(self.backend.snapshot()==snapshot and self.backend.status()==before and self.disabled_preimage()==raw,
                 'Firewall changed immediately before apply. Preview again.')
         pending=dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
-             deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,disabledBefore=raw,before=before,after=None,protectedPorts=sorted(protected))
+             deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,disabledBefore=raw,before=before,after=None,protectedPorts=sorted(protected),
+             operation=operation,selectedRule=plan['originalRule'],resultRule=rule,logicalPosition=plan['logicalPosition'],desiredTransition=plan['desiredTransition'])
         self.save(pending)
         try:
             self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,originalRule=plan['originalRule'],logicalPosition=plan['logicalPosition'],before=before)
@@ -1001,7 +1005,8 @@ class SafeApply:
         if not pending:
             return {'pending':False}
         result={key:pending[key] for key in ('changeId','actor','deadlineUtc','before','after')} | {'pending':True}
-        if 'protectedPorts' in pending:result['protectedPorts']=pending['protectedPorts']
+        for field in ('protectedPorts','operation','selectedRule','resultRule','logicalPosition','desiredTransition'):
+            if field in pending:result[field]=pending[field]
         return result
 
     def confirm(self, actor, change_id):

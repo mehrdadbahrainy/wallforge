@@ -234,6 +234,7 @@ def setup_and_validate():
         assert snapshot()==disabled_snapshot and DISABLED.read_bytes()==disabled_bytes
         # Explicit pending enable rollback restores both exact files and disabled state.
         cid=admin.row_change('rule-enable',18080,4,confirm=False);assert probe(4,18080,expected=True)
+        pending=admin.pending();assert pending['operation']=='rule-enable' and pending['selectedRule']==rule(18080,4) and pending['desiredTransition']=={'before':'disabled','after':'active'} and 'disabledBefore' not in pending
         admin.change('rollback',cid);assert snapshot()==disabled_snapshot and DISABLED.read_bytes()==disabled_bytes and not probe(4,18080)
         cid=admin.row_change('rule-enable',18080,6,confirm=False);assert probe(6,18080,expected=True)
         try:
@@ -300,7 +301,9 @@ def post_reboot():
     c=Client();c.login('wf-disabled-reboot-check','admin')
     row=next(r for r in c.call('/api/host/firewall/rules')['rules'] if r['rule'] and r['rule']['portStart']==18080)
     assert not row['enabled'] and row['position'] is None
-    c.row_change('rule-discard',18080);assert not DISABLED.exists() and snapshot()==before
+    cid=c.row_change('rule-discard',18080,confirm=False)
+    pending=c.pending();assert pending['operation']=='rule-discard' and pending['selectedRule']==rule() and pending['desiredTransition']=={'before':'disabled','after':'absent'} and pending['before']==pending['after']
+    c.change('confirm',cid);assert not DISABLED.exists() and snapshot()==before
     evidence('native reboot restores byte-exact disabled state without reinserting confirmed disabled rule; explicit discard unchanged active UFW')
 
 

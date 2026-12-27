@@ -206,6 +206,58 @@ class SafeApplyTests(unittest.TestCase):
         with mock.patch.object(self.agent,'save_disabled',side_effect=OSError('simulated state removal failure')):
             with self.assertRaises(OSError):self.change('apply',p['changeId'])
         self.assertEqual(self.agent.disabled_preimage(),raw);self.assertEqual(self.backend.list,[rule(22)])
+    def test_abrupt_process_death_before_and_after_disabled_commit(self):
+        class SimulatedDeath(BaseException):pass
+        for operation in ('rule-disable','rule-enable','rule-discard'):
+            for stage in ('before-state-write','after-state-write'):
+                with self.subTest(operation=operation,stage=stage):
+                    self.backend.list=[rule(22),rule()]
+                    self.agent.restore_disabled(None);self.agent.plans.clear()
+                    if operation!='rule-disable':self.toggle('rule-disable',18080)
+                    before=self.backend.snapshot();raw=self.agent.disabled_preimage()
+                    p=self.rule_toggle_preview(operation,18080)
+                    if stage=='before-state-write':
+                        patch=mock.patch.object(self.agent,'save_disabled',side_effect=SimulatedDeath())
+                    else:
+                        real_save=self.agent.save
+                        def save_then_die(pending):
+                            if pending.get('afterFingerprint'):raise SimulatedDeath()
+                            return real_save(pending)
+                        patch=mock.patch.object(self.agent,'save',side_effect=save_then_die)
+                    with patch, self.assertRaises(SimulatedDeath):
+                        self.change('apply',p['changeId'])
+                    self.assertTrue(self.agent.journal.exists())
+                    pending=self.agent.pending()
+                    self.assertEqual(pending['snapshot'],before);self.assertEqual(pending['disabledBefore'],raw)
+                    self.assertIsNone(pending['after'])
+                    fresh=a.SafeApply(self.backend,pathlib.Path(self.temp.name),lambda:self.now,lambda:1000+self.now,lambda:self.boot)
+                    self.assertTrue(fresh.recover(force=True))
+                    self.assertEqual(self.backend.snapshot(),before);self.assertEqual(fresh.disabled_preimage(),raw)
+                    self.assertFalse(fresh.journal.exists())
+        self.agent.restore_disabled(None)
+    def test_pending_lifecycle_review_survives_reload_and_discard_has_visible_target(self):
+        self.backend.list += [rule()]
+        cid=self.toggle('rule-disable',18080,confirm=False)
+        status=self.agent.public_pending(self.agent.pending())
+        self.assertEqual(status['operation'],'rule-disable');self.assertEqual(status['selectedRule'],rule())
+        self.assertEqual(status['desiredTransition'],{'before':'active','after':'disabled'})
+        self.assertNotIn('disabledBefore',status);self.assertNotIn('snapshot',status)
+        self.change('confirm',cid)
+        cid=self.toggle('rule-discard',18080,confirm=False)
+        fresh=a.SafeApply(self.backend,pathlib.Path(self.temp.name),lambda:self.now,lambda:1000+self.now,lambda:self.boot)
+        status=fresh.public_pending(fresh.pending())
+        self.assertEqual(status['before'],status['after'])
+        self.assertEqual(status['operation'],'rule-discard');self.assertEqual(status['selectedRule'],rule())
+        self.assertEqual(status['logicalPosition'],2);self.assertEqual(status['desiredTransition'],{'before':'disabled','after':'absent'})
+        fresh.confirm('alice',cid);self.assertFalse(fresh.disabled_path.exists())
+    def test_dual_restore_failure_keeps_journal_until_both_verify(self):
+        self.backend.list += [rule()];before=self.backend.snapshot()
+        self.toggle('rule-disable',18080,confirm=False)
+        with mock.patch.object(self.agent,'restore_disabled',side_effect=OSError('simulated restore disk error')):
+            with self.assertRaises(OSError):self.agent.recover(force=True)
+        self.assertEqual(self.backend.snapshot(),before);self.assertTrue(self.agent.disabled_path.exists());self.assertTrue(self.agent.journal.exists())
+        self.assertTrue(self.agent.recover(force=True));self.assertFalse(self.agent.disabled_path.exists());self.assertFalse(self.agent.journal.exists())
+
     def test_confirmation_detects_desired_state_drift_and_restore(self):
         self.backend.list += [rule()];before=self.backend.snapshot()
         cid=self.toggle('rule-disable',18080,confirm=False)
