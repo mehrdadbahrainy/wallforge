@@ -144,6 +144,87 @@ def line_family(line):
     return 6 if '(v6)' in line or re.search(r'[0-9a-fA-F]*:[0-9a-fA-F]*:',line) else 4
 
 
+def tuple_rows(snapshot, lines):
+    """Align UFW 0.36.2 persisted tuple records with its numbered projection.
+
+    UFW groups named application rules, so a count mismatch is not safely
+    indexable. Unknown/malformed projections never become writable rules.
+    """
+    tuples=[]
+    for family,name in ((4,'user.rules'),(6,'user6.rules')):
+        record=snapshot[name]
+        data=base64.b64decode(record['data'],validate=True).decode('utf-8',errors='strict')
+        inside=False
+        sections=0
+        for line in data.splitlines():
+            if line=='### RULES ###':
+                require(not inside and sections==0,'Unrecognized UFW rules section.')
+                inside=True;sections+=1
+            elif line=='### END RULES ###':
+                require(inside,'Unrecognized UFW rules section.')
+                inside=False
+            elif inside and line.startswith('### tuple ### '):
+                tuples.append((family,line[len('### tuple ### '):],[]))
+            elif inside and line.strip():
+                require(tuples and tuples[-1][0]==family and line.startswith('-A '),
+                        'Unrecognized UFW rule file record.')
+                tuples[-1][2].append(line)
+        require(not inside and sections==1,'Unrecognized UFW rules section.')
+    # Each simple rule must have one tuple and its exact semantic display.
+    if len(tuples)!=len(lines):
+        return [(None,None,None) for _ in lines]
+    result=[]
+    for (family,entry,body),line in zip(tuples,lines):
+        fields=entry.split()
+        rule=None
+        if len(fields) in (6,7) and (len(fields)==6 or fields[-1]=='in'):
+            action,proto,dport,dst,sport,src=fields[:6]
+            ports=re.fullmatch(r'(\d+)(?::(\d+))?',dport)
+            if ports and sport=='any':
+                try:
+                    candidate=normalized_rule(dict(family=family,action=action,protocol=proto,
+                        source=src,destination=dst,portStart=int(ports[1]),portEnd=int(ports[2] or ports[1])),set())
+                    # The tuple is authoritative; presentation is only the cross-check.
+                    # Ensure the actual persisted rule body is the one generated
+                    # for this simple tuple; do not edit hand-modified chain bodies.
+                    chain='ufw6-user-input' if family==6 else 'ufw-user-input'
+                    expected=['-A',chain,'-p',proto]
+                    is_range=ports[2] is not None
+                    if is_range:expected+=['-m','multiport','--dports',dport]
+                    if ipaddress.ip_network(candidate['destination']).prefixlen:expected+=['-d',dst]
+                    if not is_range:expected+=['--dport',dport]
+                    if ipaddress.ip_network(candidate['source']).prefixlen:expected+=['-s',src]
+                    expected+=['-j',{'allow':'ACCEPT','deny':'DROP','reject':'REJECT'}[action]]
+                    if action=='reject' and proto=='tcp':expected+=['--reject-with','tcp-reset']
+                    if parse_rule(line)==candidate and len(body)==1 and body[0].split()==expected:rule=candidate
+                except (Rejected,ValueError):pass
+        result.append((family,rule,[entry,body]))
+    return result
+
+
+def structured_rows(snapshot,lines,protected,entries):
+    digest=fingerprint(snapshot,lines)
+    output=[]
+    for index,(line,entry) in enumerate(zip(lines,entries),1):
+        family,rule,record=entry
+        # Identity is snapshot-bound, position-bound and content-bound. It is not
+        # a promise of identity across an external reorder or another transaction.
+        identity=hashlib.sha256(json.dumps([digest,index,family,record,line],
+            separators=(',',':'),ensure_ascii=True).encode()).hexdigest()
+        protected_rule=rule is None or any(rule['portStart']<=port<=rule['portEnd'] for port in protected)
+        port=(str(rule['portStart']) if rule['portStart']==rule['portEnd'] else
+              f"{rule['portStart']}:{rule['portEnd']}") if rule else None
+        output.append(dict(position=index,identity=identity,
+            family={4:'ipv4',6:'ipv6'}.get(family,'unknown'),
+            action=rule['action'] if rule else None,protocol=rule['protocol'] if rule else None,
+            source=rule['source'] if rule else None,destination=rule['destination'] if rule else None,
+            sourcePort='any' if rule else None,destinationPort=port,enabled=True,
+            manageable=rule is not None,protected=protected_rule,rule=rule,
+            reason=('Unsupported or unverified UFW rule; use local console.' if rule is None else
+                    'Management/SSH ports are protected.' if protected_rule else None),
+            raw=line if rule is None else None))
+    return dict(snapshot=digest,rules=output,toggleSupported=False)
+
 def overlaps(a, b):
     return (a['family'] == b['family'] and a['protocol'] == b['protocol']
             and a['portStart'] <= b['portEnd'] and b['portStart'] <= a['portEnd']
@@ -215,6 +296,9 @@ class Backend:
                     'Unsupported, untrusted or oversized UFW rules file.')
             result[name] = {'data':base64.b64encode(path.read_bytes()).decode('ascii'),'mode':stat.S_IMODE(info.st_mode),'gid':info.st_gid}
         return result
+
+    def entries(self,snapshot,lines):
+        return tuple_rows(snapshot,lines)
 
     def state(self):
         data = run_fixed('/usr/sbin/ufw', ['status','numbered'])
@@ -297,12 +381,18 @@ class Backend:
         # rule of that family, append to that family instead (v4 remains before v6).
         return operation=='update' and not any(line_family(line)==rule['family'] for line in before[index:])
 
+    def replacement_tail(self,operation,rule,index,before):
+        if operation!='update':return False
+        entries=self.entries(self.snapshot(),before)
+        require(all(e[0] in (4,6) for e in entries),'Cannot map replacement order.')
+        return not any(e[0]==rule['family'] for e in entries[index:])
+
     def validate_syntax(self,operation,rule,index,before):
-        for command in self.commands(operation,rule,index,self.append_replacement(operation,rule,index,before)):
+        for command in self.commands(operation,rule,index,self.replacement_tail(operation,rule,index,before)):
             run_fixed('/usr/sbin/ufw',['--dry-run',*command])
 
     def apply(self, operation, rule, index,before):
-        for command in self.commands(operation,rule,index,self.append_replacement(operation,rule,index,before)):
+        for command in self.commands(operation,rule,index,self.replacement_tail(operation,rule,index,before)):
             run_fixed('/usr/sbin/ufw',command)
 
     def restore_files(self,snapshot):
@@ -643,8 +733,19 @@ class SafeApply:
             return True
         return False
 
+    def rule_inventory(self):
+        snapshot=self.backend.snapshot()
+        lines=self.backend.status()
+        protected=self.backend.protected_ports()
+        entries=self.backend.entries(snapshot,lines)
+        require(self.backend.snapshot()==snapshot and self.backend.status()==lines,
+                'Firewall changed during inventory. Refresh rules.')
+        return structured_rows(snapshot,lines,protected,entries)
+
     def preview(self, actor, request):
-        keys(request, ('operation','index','rule'))
+        require(isinstance(request,dict),'Invalid request fields.')
+        expected=('operation','index','rule','snapshot','identity') if request.get('operation') in ('update','delete') else ('operation','index','rule')
+        keys(request,expected)
         operation, index, input_rule = request['operation'],request['index'],request['rule']
         require(operation in ('create','update','delete','enable','disable'), 'Unsupported operation.')
         if operation in ('enable','disable'):
@@ -654,12 +755,17 @@ class SafeApply:
         lines = self.backend.status()
         snapshot = self.backend.snapshot()
         protected = self.backend.protected_ports()
-        parsed = [parse_rule(line) for line in lines]
+        entries=self.backend.entries(snapshot,lines)
+        require(all(e[0] in (4,6) for e in entries),'Cannot map numbered rules to UFW configuration. Use local console.')
+        parsed=[entry[1] for entry in entries]
         if operation == 'create':
             require(index is None, 'Create must not specify a rule index.')
             require(len(lines) < MAX_RULES, 'Maximum supported rules reached.')
         else:
             require(type(index) is int and 1 <= index <= len(lines), 'Invalid rule index.')
+            inventory=structured_rows(snapshot,lines,protected,entries)
+            require(request['snapshot']==inventory['snapshot'] and request['identity']==inventory['rules'][index-1]['identity'],
+                    'Firewall rule changed since inventory. Refresh rules and preview again.')
             selected = parsed[index-1]
             require(selected is not None, 'Rule is not a supported simple inbound TCP/UDP rule.')
             normalized_rule(selected, protected)
@@ -729,8 +835,10 @@ class SafeApply:
         # Re-evaluate current protected ports immediately before mutation.
         protected = self.backend.protected_ports()
         index, rule, operation = plan['index'],plan['rule'],plan['operation']
+        entries=self.backend.entries(snapshot,before)
+        require(all(e[0] in (4,6) for e in entries),'Cannot map numbered rules to UFW configuration.')
         if index:
-            normalized_rule(parse_rule(before[index-1]), protected)
+            normalized_rule(entries[index-1][1], protected)
         if rule:
             normalized_rule(rule, protected)
         pending = dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
@@ -740,20 +848,22 @@ class SafeApply:
             self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,before=before)
             self.backend.apply(operation, rule, index,before)
             after = self.backend.status()
-            expected = [parse_rule(line) for line in before]
+            expected = [entry[1] for entry in entries]
             if operation=='delete':
                 expected.pop(index-1)
             elif operation=='update':
                 expected[index-1]=rule
             else:
                 # IPv4 rules are displayed before IPv6 regardless of creation order.
-                insert_at = next((i for i,line in enumerate(before) if line_family(line)==6),len(before)) if rule['family']==4 else len(before)
+                insert_at = next((i for i,entry in enumerate(entries) if entry[0]==6),len(before)) if rule['family']==4 else len(before)
                 expected.insert(insert_at, rule)
-            actual = [parse_rule(line) for line in after]
+            after_entries=self.backend.entries(self.backend.snapshot(),after)
+            require(all(e[0] in (4,6) for e in after_entries),'Cannot map resulting numbered rules to UFW configuration.')
+            actual = [entry[1] for entry in after_entries]
             require(actual==expected, 'Unexpected resulting rule order or contents; rolling back.')
             # Unparsed existing rules may not change either (ignore numbering only).
             strip = lambda line: re.sub(r'^\[\s*\d+\]\s*','',line)
-            require([strip(line) for line in before if parse_rule(line) is None]==[strip(line) for line in after if parse_rule(line) is None], 'Unmanaged rules changed; rolling back.')
+            require([(strip(line),entry[2]) for line,entry in zip(before,entries) if entry[1] is None]==[(strip(line),entry[2]) for line,entry in zip(after,after_entries) if entry[1] is None], 'Unmanaged rules changed; rolling back.')
             pending['after'] = after
             pending['afterFingerprint'] = fingerprint(self.backend.snapshot(),after)
             self.save(pending)
@@ -880,6 +990,9 @@ class SafeApply:
             if op=='preview':
                 keys(request, ('op','actor','change'))
                 return self.preview(actor,request['change'])
+            if op=='firewall-rules':
+                keys(request,('op','actor'))
+                return self.rule_inventory()
             if op=='status':
                 keys(request, ('op','actor'))
                 return self.public_pending(self.pending())

@@ -90,6 +90,10 @@ changes('enable'); assert status()=='Status: active'
 before=snapshot();base.write_text('\n'.join(before)+'\n');bootfile.write_text(boot)
 for port in (22,5443,5444):admin.preview(rule(port),status=409)
 admin.preview(None,'delete',1,status=409)
+table=admin.call('/api/host/firewall/rules')
+assert len(table['rules'])==len(admin.rules()) and not table['toggleSupported']
+assert any(r['protected'] and r['rule'] and r['rule']['portStart']==5443 for r in table['rules'])
+viewer.call('/api/host/firewall/rules',status=403)
 def kernel_rule(port,family,expected):
     r=rule(port,family)
     result=system('iptables' if family==4 else 'ip6tables','-C','ufw-user-input' if family==4 else 'ufw6-user-input','-p','tcp',
@@ -98,7 +102,8 @@ def kernel_rule(port,family,expected):
 for family in (4,6):
     kernel_rule(18080,family,False)
     changes('create',rule(family=family));kernel_rule(18080,family,True)
-    lines=admin.rules();idx=next(i for i,line in enumerate(lines,1) if '18080/tcp' in line)
+    table=admin.call('/api/host/firewall/rules');row=next(r for r in table['rules'] if r['rule'] and r['rule']['portStart']==18080)
+    assert row['rule']==rule(family=family) and row['manageable'] and not row['protected'];idx=row['position']
     changes('update',rule(18081,family),idx);kernel_rule(18080,family,False);kernel_rule(18081,family,True)
     idx=next(i for i,line in enumerate(admin.rules(),1) if '18081/tcp' in line)
     changes('delete',idx=idx);kernel_rule(18081,family,False)

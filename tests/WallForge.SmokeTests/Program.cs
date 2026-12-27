@@ -253,6 +253,12 @@ try
     using var inventory=await DockerSend("/api/host/services/inventory","alex");using var inv=JsonDocument.Parse(await inventory.Content.ReadAsStringAsync());Verify(inventory.IsSuccessStatusCode && inv.RootElement.GetProperty("readOnly").GetBoolean() && inv.RootElement.GetProperty("units")[0].GetProperty("unit").GetString()=="nginx.service" && inv.RootElement.GetProperty("units")[0].GetProperty("actions").GetArrayLength()==0,"Docker admin inventory with real-data contract, no actions");
     foreach(var route in new[]{"/api/host/services/logs?unit=ufw.service","/api/host/firewall/changes/pending","/api/host/firewall/changes/history"})
     {using var denied=await DockerSend(route,"alex");Verify(denied.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"Docker privileged endpoint disabled "+route);}
+    using(var anonymousRules=await dockerClient.GetAsync("/api/host/firewall/rules"))
+        Verify(anonymousRules.StatusCode==System.Net.HttpStatusCode.Unauthorized,"structured firewall rules require session");
+    using(var viewerRules=await DockerSend("/api/host/firewall/rules","bob"))
+        Verify(viewerRules.StatusCode==System.Net.HttpStatusCode.Forbidden,"structured privileged firewall inventory viewer denied");
+    using(var restrictedRules=await DockerSend("/api/host/firewall/rules","alex"))
+        Verify(restrictedRules.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"read-only Docker structured firewall inventory unavailable");
     foreach(var route in new[]{"/api/host/packages/upgradable","/api/host/packages/job","/api/host/packages/job?jobId="+new string('a',48),"/api/host/packages/upgradable?q=nginx&limit=1&offset=0"})
     {
         using var anonymousPackage=await dockerClient.GetAsync(route);Verify(anonymousPackage.StatusCode==System.Net.HttpStatusCode.Unauthorized,"package endpoint anonymous denied");

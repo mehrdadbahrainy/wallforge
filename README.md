@@ -103,3 +103,7 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 ### Candidate: writable isolated Docker lab (not yet released)
 
 See [the capability and security contract](docs/DOCKER_LAB_WRITABLE.md). The published read-only preview and native installer are unchanged.
+
+### Unreleased firewall inventory development
+
+See [structured firewall rule inventory](docs/FIREWALL_RULE_INVENTORY.md) for candidate-only typed UFW rows and drift-safe inline actions. Individual rule disable/re-enable remains planned separately; the public v0.3.0 release is unchanged.

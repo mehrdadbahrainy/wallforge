@@ -10,6 +10,7 @@ All user-specific routes require a `__Host-wallforge-session` HTTPS-only cookie,
 | GET | `/api/auth/me` | authenticated | Current account and up-to-date role |
 | POST | `/api/auth/logout` | authenticated + CSRF | Terminates the session |
 | GET | `/api/host/firewall` | admin or viewer | UFW availability, active/inactive status, raw numbered rules |
+| GET | `/api/host/firewall/rules` | admin (candidate only) | authoritative active UFW structured rows, snapshot and identity |
 | GET | `/api/host/users` | admin or viewer | Read-only local users and groups |
 | GET | `/api/audit` | admin only | Bounded in-memory activity records |
 
@@ -23,12 +24,12 @@ Every route below is admin-only and rechecks authorization. Every POST requires 
 |---|---|---|---|
 | GET | `/api/host/firewall/changes/history` | none | Admin-only last 100 durable host event summaries, UTC/actor/event/change ID |
 | GET | `/api/host/firewall/changes/pending` | none | `{pending:false}` or pending change ID, actor, epoch-seconds `deadlineUtc`, before/after rule lists |
-| POST | `/api/host/firewall/changes/preview` | `{operation,index,rule}` | actor-bound preview with `changeId`, old/new rule, expiry and protected ports |
+| POST | `/api/host/firewall/changes/preview` | `{operation,index,rule}` (create/global state); update/delete also `snapshot,identity` | actor-bound preview with `changeId`, old/new rule, expiry and protected ports |
 | POST | `/api/host/firewall/changes/apply` | `{changeId}` | pending change, before/after and confirm deadline |
 | POST | `/api/host/firewall/changes/confirm` | `{changeId}` | `{pending:false}` after committing unchanged post-image; initiating actor only |
 | POST | `/api/host/firewall/changes/rollback` | `{changeId}` | `{pending:false}` after restore; any authorized admin |
 
-`operation` is `create`, `update` or `delete`. For create, `index` is null; for update/delete, use current 1-based UFW numbered rule. `rule` is null for delete, otherwise a strict object: integer `family` 4 or 6, `action` `allow`/`deny`/`reject`, `protocol` `tcp`/`udp`, explicit `source`/`destination` IP/CIDRs of the chosen family, integer `portStart`/`portEnd`. Do not send shell text or extra fields. Preview cannot mutate host state; it expires after 120 seconds. Apply first writes an independent durable snapshot and opens a 90-second confirmation window. Check pending after interruptions. 401 unauthenticated/revoked, 403 forbidden, 400 malformed/CSRF, 409 conflict/validation/expired/busy, 503 agent unavailable/interrupted. Never retry applying an uncertain operation blindly: read pending and wait/recover. No externally exposed agent port. See [security boundary and test scope](V0.2.0_VALIDATION.md).
+`operation` is `create`, `update` or `delete`. For create, `index` is null; for update/delete, use current 1-based UFW numbered rule **and** the snapshot and identity from the structured GET. Stale values are rejected. `rule` is null for delete, otherwise a strict object: integer `family` 4 or 6, `action` `allow`/`deny`/`reject`, `protocol` `tcp`/`udp`, explicit `source`/`destination` IP/CIDRs of the chosen family, integer `portStart`/`portEnd`. Do not send shell text or unrecognized fields. Preview cannot mutate host state; it expires after 120 seconds. Apply first writes an independent durable snapshot and opens a 90-second confirmation window. Check pending after interruptions. 401 unauthenticated/revoked, 403 forbidden, 400 malformed/CSRF, 409 conflict/validation/expired/busy, 503 agent unavailable/interrupted. Never retry applying an uncertain operation blindly: read pending and wait/recover. No externally exposed agent port. See [security boundary and test scope](V0.2.0_VALIDATION.md).
 
 ## Antiforgery flow
 
@@ -77,3 +78,7 @@ The fixed selected legacy action install (only absent nginx/ufw/openssh-server) 
 ### Candidate agent response allocation path (#17, not shipped)
 
 HTTP success data and conflict/unavailable status contracts are unchanged. Bounded pooled response buffers are cleared on return; only independently owned validated JSON bytes are sent to the response, after disposal of the parser and buffer. The original 524,288-byte framed limit, 45-second deadline, single in-flight broker, role/CSRF checks and independent recovery stay unchanged. See [evidence and qualification limits](AGENT_RESPONSE_ALLOCATION.md).
+
+## Unreleased structured firewall rows (#47)
+
+See [FIREWALL_RULE_INVENTORY.md](FIREWALL_RULE_INVENTORY.md) for GET /api/host/firewall/rules, snapshot/identity-bound update/delete, read-only limitations and pending per-rule toggle.

@@ -71,7 +71,11 @@ class Client:
         assert self.call('/api/auth/me')['role']==role
         return password
     def preview(self,rule=None,op='create',index=None,status=200):
-        return self.call(PREFIX+'preview',dict(operation=op,index=index,rule=rule),status)
+        change=dict(operation=op,index=index,rule=rule)
+        if op in ('update','delete'):
+            current=self.call('/api/host/firewall/rules')
+            change.update(snapshot=current['snapshot'],identity=current['rules'][index-1]['identity'])
+        return self.call(PREFIX+'preview',change,status)
     def change(self,op,cid,status=200):
         return self.call(PREFIX+op,dict(changeId=cid),status)
     def pending(self):return self.call(PREFIX+'pending')
@@ -147,8 +151,32 @@ def setup_and_validate():
         evidence('root agent rechecks locked local account before write preview')
         admin.preview(rule(22),status=409);admin.preview(rule(5443),status=409)
         admin.preview(dict(rule(),source='198.18.0.2;id'),status=409)
+        Client().call('/api/host/firewall/rules',status=401)
+        viewer.call('/api/host/firewall/rules',status=403)
+        inventory=admin.call('/api/host/firewall/rules')
+        assert len(inventory['rules'])==len(admin.rules()) and inventory['rules'][0]['protected']
+        assert inventory['toggleSupported'] is False
+        admin.call(PREFIX+'preview',dict(operation='delete',index=1,rule=None),status=409)
+        admin.call(PREFIX+'preview',dict(operation='delete',index=1,rule=None,snapshot=inventory['snapshot'],identity='0'*64),status=409)
         admin.preview(None,'delete',1,status=409);assert snapshot()==before
         evidence('protected ports, protected rule and invalid input rejected without mutation')
+        # External UFW edits deliberately use fixed benign disposable test ports.
+        # This explicit-source IPv6 projection may omit (v6) beside its port.
+        system('ufw','allow','in','proto','tcp','from','2001:db8:31::2','to','::/0','port','18092')
+        system('ufw','allow','in','proto','tcp','from','198.18.0.2','to','0.0.0.0/0','port','18093','comment','fixture-only')
+        table=admin.call('/api/host/firewall/rules')
+        ipv6=next(r for r in table['rules'] if r['rule'] and r['rule']['portStart']==18092)
+        assert ipv6['family']=='ipv6' and ipv6['rule']['source']=='2001:db8:31::2/128' and ipv6['rule']['destination']=='::/0'
+        comment=next(r for r in table['rules'] if r['raw'] and 'fixture-only' in r['raw'])
+        assert not comment['manageable'] and comment['protected'] and comment['rule'] is None
+        admin.call(PREFIX+'preview',dict(operation='delete',index=comment['position'],rule=None,snapshot=table['snapshot'],identity=comment['identity']),status=409)
+        system('ufw','allow','in','proto','udp','from','198.18.0.2','to','0.0.0.0/0','port','18094')
+        admin.call(PREFIX+'preview',dict(operation='delete',index=ipv6['position'],rule=None,snapshot=table['snapshot'],identity=ipv6['identity']),status=409)
+        for port in (18094,18093,18092):
+            idx=next(i for i,line in enumerate(admin.rules(),1) if str(port) in line)
+            system('ufw','--force','delete',str(idx))
+        assert snapshot()==before
+        evidence('authoritative explicit IPv6 source, annotated rule read-only, stale row identity after external drift, exact baseline')
         second=Client();second.login('wf-safe-second','admin')
         plans=[admin.preview(rule()),second.preview(rule(18081))]
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:

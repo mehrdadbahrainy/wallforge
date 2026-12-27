@@ -2,6 +2,9 @@
 
 ## [Unreleased — experimental local 0.3.3 stabilization]
 
+### Added
+- Unreleased firewall development (#47): authoritative structured inventory and snapshot-bound row update/delete. Individual per-rule toggle is a separate pending feature (#48). Public v0.3.0 unchanged.
+
 ### Fixed
 - [#41](https://github.com/mehrdadbahrainy/wallforge/issues/41) scoped UI development: serialize service inventory/journal and package job/update GETs in Services, at most two deferred retries only for exact broker-busy 409, cancel queued/in-flight reads and timers on navigation, preserve selection on retry; do not replay POST preview/confirmation/service mutations. Actual installed acceptance remains pending.
 

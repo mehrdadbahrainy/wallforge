@@ -26,6 +26,7 @@ class Backend:
             return f"[{i:2}] {r['portStart']}/{r['protocol']}{v6}     {r['action'].upper()} IN    Anywhere{v6}"
         return [line(i,r) for i,r in enumerate(self.list,1)]
     def snapshot(self):return {'rules':copy.deepcopy(self.list)}
+    def entries(self,snapshot,lines):return [(rule['family'],rule,rule) for rule in snapshot['rules']]
     def protected_ports(self):return {22,2222,5443}
     def validate_syntax(self,op,r,index,before):return None
     def apply(self,op,r,index,before):
@@ -38,6 +39,34 @@ class Backend:
         if self.restore_failure:raise a.Rejected('simulated restore failure')
         self.list=copy.deepcopy(snapshot['rules'])
 
+
+class AuthoritativeTupleTests(unittest.TestCase):
+    def config(self,rows4,rows6):
+        import base64
+        return {name:{'data':base64.b64encode(('### RULES ###\n'+'\n'.join(rows)+'\n### END RULES ###\n').encode()).decode(),'mode':0o600,'gid':0}
+                for name,rows in [('user.rules',rows4),('user6.rules',rows6)]}
+    def test_ipv4_ipv6_authoritative_and_projection_mismatch(self):
+        v4=['### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in','-A ufw-user-input -p tcp --dport 22 -j ACCEPT']
+        v6=['### tuple ### deny udp 18080:18082 ::/0 any 2001:db8::2/128 in','-A ufw6-user-input -p udp -m multiport --dports 18080:18082 -s 2001:db8::2/128 -j DROP']
+        lines=['[ 1] 22/tcp ALLOW IN    Anywhere','[ 2] 18080:18082/udp DENY IN    2001:db8::2']
+        snapshot=self.config(v4,v6)
+        entries=a.tuple_rows(snapshot,lines)
+        self.assertEqual(entries[1][1],dict(family=6,action='deny',protocol='udp',source='2001:db8::2/128',destination='::/0',portStart=18080,portEnd=18082))
+        data=a.structured_rows(snapshot,lines,{22,5443},entries)
+        self.assertEqual(data['rules'][1]['family'],'ipv6');self.assertEqual(data['rules'][1]['destinationPort'],'18080:18082')
+        self.assertTrue(data['rules'][0]['protected'])
+        changed=self.config(v4,v6[:1]+['-A ufw6-user-input -p udp --dport 1 -j ACCEPT'])
+        self.assertIsNone(a.tuple_rows(changed,lines)[1][1])
+        self.assertIsNone(a.tuple_rows(snapshot,lines[:1]+['[ 2] 18080:18082/udp ALLOW IN    2001:db8::2'])[1][1])
+        self.assertTrue(all(x[0] is None for x in a.tuple_rows(snapshot,lines[:1])))
+    def test_comments_application_and_duplicate_identity(self):
+        one=['### tuple ### allow tcp 18080 0.0.0.0/0 any 0.0.0.0/0 in','-A ufw-user-input -p tcp --dport 18080 -j ACCEPT']
+        other=['### tuple ### allow tcp 443 0.0.0.0/0 any 0.0.0.0/0 in comment=636f6d6d656e74','-A ufw-user-input -p tcp --dport 443 -j ACCEPT']
+        lines=['[ 1] 18080/tcp ALLOW IN    Anywhere','[ 2] 18080/tcp ALLOW IN    Anywhere','[ 3] 443/tcp ALLOW IN    Anywhere # comment']
+        snap=self.config(one+one+other,[])
+        result=a.structured_rows(snap,lines,{22},a.tuple_rows(snap,lines))
+        self.assertNotEqual(result['rules'][0]['identity'],result['rules'][1]['identity'])
+        self.assertFalse(result['rules'][2]['manageable']);self.assertIsNone(result['rules'][2]['rule'])
 
 class SshRuntimeTests(unittest.TestCase):
     def test_fixed_runtime_missing_existing_and_insecure_paths(self):
@@ -83,11 +112,32 @@ class SafeApplyTests(unittest.TestCase):
         self.agent=a.SafeApply(self.backend,pathlib.Path(self.temp.name),lambda:self.now,lambda:1000+self.now,lambda:self.boot)
     def tearDown(self):self.temp.cleanup()
     def preview(self,r=None,op='create',index=None,actor='alice'):
-        return self.agent.dispatch(actor,{'op':'preview','actor':actor,'change':{'operation':op,'index':index,'rule':r}})
+        change={'operation':op,'index':index,'rule':r}
+        if op in ('update','delete'):
+            inv=self.agent.rule_inventory();change.update(snapshot=inv['snapshot'],identity=inv['rules'][index-1]['identity'])
+        return self.agent.dispatch(actor,{'op':'preview','actor':actor,'change':change})
     def change(self,op,cid,actor='alice'):
         return self.agent.dispatch(actor,{'op':op,'actor':actor,'changeId':cid})
     def apply(self,r=None):
         p=self.preview(r or rule());return p['changeId'],self.change('apply',p['changeId'])
+    def test_row_snapshot_and_identity_required(self):
+        self.backend.list.append(rule())
+        initial=self.agent.rule_inventory()
+        row=initial['rules'][1]
+        self.assertEqual(row['rule'],rule());self.assertTrue(row['manageable']);self.assertFalse(row['protected'])
+        self.assertTrue(initial['rules'][0]['protected']);self.assertFalse(initial['toggleSupported'])
+        change=dict(operation='delete',index=2,rule=None,snapshot=initial['snapshot'],identity=row['identity'])
+        for bad in (dict(operation='delete',index=2,rule=None),dict(change,identity='0'*64),dict(change,index=1)):
+            with self.assertRaises(a.Rejected):self.agent.preview('alice',bad)
+        self.backend.list.append(rule(18081))
+        with self.assertRaises(a.Rejected):self.agent.preview('alice',change)
+        current=self.agent.rule_inventory()
+        change.update(snapshot=current['snapshot'],identity=current['rules'][1]['identity'])
+        plan=self.agent.preview('alice',change)
+        self.backend.list.append(rule(18082))
+        with self.assertRaises(a.Rejected):self.agent.apply('alice',plan['changeId'])
+        self.assertEqual(len(self.backend.list),4)
+
     def test_create_confirm_and_delete(self):
         cid,p=self.apply();self.assertTrue(p['pending']);self.assertEqual(len(self.backend.list),2)
         self.assertFalse(self.change('confirm',cid)['pending']);self.assertFalse(self.agent.journal.exists())
