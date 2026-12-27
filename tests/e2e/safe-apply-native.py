@@ -255,8 +255,12 @@ def typed_ports_acceptance(admin,baseline):
     caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']['portSelectors']
     assert caps['available'] and caps['maxUnitsPerSelector']==15 and caps['rangeUnits']==2
     def typed(f,proto,src=None,dst=None):
+        # Distinct fixed source-port bands per family avoid dual-stack TCP
+        # wildcard/TIME_WAIT collisions across serial fixture iterations.
+        shift=3000 if f==6 else 0
+        source=src if src is not None else [[23000,23009],[23015,23015]]
         return dict(rule(family=f),protocol=proto,portStart=None,portEnd=None,
-                    sourcePorts=src if src is not None else [[23000,23009],[23015,23015]],
+                    sourcePorts=[[a+shift,b+shift] for a,b in source],
                     destinationPorts=dst if dst is not None else [[18080,18080],[18082,18082]])
     for r in (typed(4,'any'),typed(4,'tcp',dst=[]),typed(4,'tcp',dst=[[22,22],[18080,18080]]),
               typed(6,'udp',dst=[[5442,5444],[18080,18080]]),
@@ -289,11 +293,18 @@ assert s.recv(64)==b'wf-typed-ports'
     servers=[]
     def packet(f,proto,src,dst):
         _,af,host,peer=next(x for x in peers if x[0]==f)
+        src+=3000 if f==6 else 0
         if proto=='tcp':
             url=f'http://{host if f==4 else "["+host+"]"}:{dst}/'
-            args=['curl','--noproxy','*','--max-time','2','--local-port',str(src),'-fsS',url]
+            args=['curl','--noproxy','*','--max-time','2','--interface',peer,'--local-port',str(src),'-fsS',url]
         else:args=['python3','-c',udp_client,str(af),peer,str(src),host,str(dst)]
-        return system('ip','netns','exec','wf-peer',*args,check=False).returncode==0
+        result=system('ip','netns','exec','wf-peer',*args,check=False)
+        # Bind/interface errors are fixture failures, not firewall denial.
+        if result.returncode:
+            assert not any(token in result.stderr.lower() for token in ('bind failed','failed to bind','could not bind','address already in use')),(f,proto,src,dst,result.returncode,result.stderr)
+            assert (proto=='tcp' and result.returncode in (7,28)) or (proto=='udp' and ('TimeoutError' in result.stderr or 'ConnectionRefusedError' in result.stderr)),(f,proto,src,dst,result.returncode,result.stderr)
+        print(json.dumps(dict(typedProbeFamily=f,protocol=proto,sourcePort=src,destinationPort=dst,exit=result.returncode,stderr=result.stderr[:240])),flush=True)
+        return result.returncode==0
     def locate(r):
         inv=admin.call('/api/host/firewall/rules')
         return inv,next(x for x in inv['rules'] if x['rule']==r)
@@ -326,7 +337,7 @@ assert s.recv(64)==b'wf-typed-ports'
                 assert packet(f,proto,23001,18080) and packet(f,proto,23015,18082)
                 assert not packet(f,proto,23014,18080) and not packet(f,proto,23002,18081)
                 inv,row=locate(r)
-                assert row['manageable'] and not row['protected'] and row['sourcePort']=='23000:23009,23015' and row['destinationPort']=='18080,18082'
+                assert row['manageable'] and not row['protected'] and row['sourcePort']==('26000:26009,26015' if f==6 else '23000:23009,23015') and row['destinationPort']=='18080,18082'
                 admin.change('confirm',cid)
                 admin.preview(typed(f,proto,src=[[23008,23015]],dst=[[18082,18083]]),status=409)
                 admin.preview(dict(rule(family=f),protocol=proto),status=409)
@@ -407,13 +418,19 @@ assert s.recv(64)==b'wf-direction'
 """
     def packet(f,proto,direction,src,dst):
         _,af,host,peer=next(x for x in peers if x[0]==f)
+        src+=4000 if f==6 else 0
         prefix=['ip','netns','exec','wf-peer'] if direction=='in' else []
         local,target=(peer,host) if direction=='in' else (host,peer)
         if proto=='tcp':
             url=f'http://{target if f==4 else "["+target+"]"}:{dst}/'
             args=['curl','--noproxy','*','--max-time','2','--interface',local,'--local-port',str(src),'-fsS',url]
         else:args=['python3','-c',udp_client,str(af),local,str(src),target,str(dst)]
-        return system(*prefix,*args,check=False).returncode==0
+        result=system(*prefix,*args,check=False)
+        if result.returncode:
+            assert not any(token in result.stderr.lower() for token in ('bind failed','failed to bind','could not bind','address already in use')),(f,proto,src,dst,result.returncode,result.stderr)
+            assert (proto=='tcp' and result.returncode in (7,28)) or (proto=='udp' and ('TimeoutError' in result.stderr or 'ConnectionRefusedError' in result.stderr)),(f,proto,direction,src,dst,result.returncode,result.stderr)
+        print(json.dumps(dict(directionProbeFamily=f,protocol=proto,direction=direction,sourcePort=src,destinationPort=dst,exit=result.returncode,stderr=result.stderr[:240])),flush=True)
+        return result.returncode==0
     def locate(r):
         inv=admin.call('/api/host/firewall/rules')
         return inv,next(x for x in inv['rules'] if x['rule']==r)
@@ -495,7 +512,7 @@ assert s.recv(64)==b'wf-direction'
                 inv,row=locate(right);assert row['direction']=='in' and row['interface']=='wf-veth' and row['manageable']
                 admin.preview(dict(rule(family=f),protocol=proto),status=409)
                 out=dict(family=f,action='deny',protocol=proto,source=right['destination'],destination=right['source'],
-                         portStart=None,portEnd=None,sourcePorts=[[25000,25009]],destinationPorts=[[18140,18140]],direction='out',interface='wf-veth')
+                         portStart=None,portEnd=None,sourcePorts=[[25000+(4000 if f==6 else 0),25009+(4000 if f==6 else 0)]],destinationPorts=[[18140,18140]],direction='out',interface='wf-veth')
                 cid=begin(admin,out);kernel(out,True)
                 assert not packet(f,proto,'out',25001,18140)
                 assert packet(f,proto,'out',25010,18140) and packet(f,proto,'out',25002,18141)
@@ -544,7 +561,7 @@ assert s.recv(64)==b'wf-direction'
             cid=begin(admin,old);admin.change('confirm',cid)
             cid=begin(admin,tail);admin.change('confirm',cid)
             out=dict(family=f,action='deny',protocol='tcp',source=old['destination'],destination=old['source'],
-                     portStart=None,portEnd=None,sourcePorts=[[25200,25209]],destinationPorts=[[18140,18140]],direction='out',interface='wf-veth')
+                     portStart=None,portEnd=None,sourcePorts=[[25200+(4000 if f==6 else 0),25209+(4000 if f==6 else 0)]],destinationPorts=[[18140,18140]],direction='out',interface='wf-veth')
             cid=row_change(old,'update',False,out);kernel(out,True);kernel(old,False)
             assert locate(out)[1]['position']<locate(tail)[1]['position']
             assert not packet(f,'tcp','out',25200,18140) and not packet(f,'tcp','in',25201,18080)
