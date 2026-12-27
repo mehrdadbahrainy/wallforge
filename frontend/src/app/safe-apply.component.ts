@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import { FirewallRulesTableComponent } from './firewall-rules-table.component';
 import { FirewallRuleEditorComponent } from './firewall-rule-editor.component';
-import { FirewallRule, RuleSnapshot, RuleRow, RowOperation, validRuleSnapshot, rowActionAllowed, snapshotChanges, ruleNumber, isLifecycle, validLifecycle, sameRule, LifecycleReview, editableRule, ruleDescription } from './firewall-rules-view';
+import { FirewallRule, RuleSnapshot, RuleRow, RowOperation, rowActionAllowed, snapshotChanges, ruleNumber, isLifecycle, validLifecycle, sameRule, LifecycleReview, editableRule, ruleDescription, samePortSelectors } from './firewall-rules-view';
 export type { FirewallRule } from './firewall-rules-view';
 type Operation='create'|'update'|'delete'|'enable'|'disable'|'rule-enable'|'rule-disable'|'rule-discard';
 interface Preview extends LifecycleReview { changeId: string; operation: string; before: string | null; after: FirewallRule | null;
@@ -79,7 +79,7 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     if(!this.firewallAvailable()){this.rows.set(null);this.rowsError.set(this.firewallError()??'UFW inspection unavailable.');return;}
     if(this.editorOpen())this.closeEditor(false);
     const revision=this.ruleRevision;this.rowsLoading.set(true);this.rows.set(null);this.rowsError.set('');
-    try{const result=await firstValueFrom(this.http.get<unknown>('/api/host/firewall/rules'));if(this.destroyed||revision!==this.ruleRevision)return;
+    try{const [result,{validRuleSnapshot}]=await Promise.all([firstValueFrom(this.http.get<unknown>('/api/host/firewall/rules')),import('./firewall-rule-inventory')]);if(this.destroyed||revision!==this.ruleRevision)return;
       if(!validRuleSnapshot(result))throw new Error('Unverified structured firewall response');this.rows.set(result);
     }catch(e){if(!this.destroyed)this.rowsError.set(e instanceof HttpErrorResponse&&typeof e.error?.error==='string'?e.error.error:'Authoritative structured rule information is unavailable. No row changes are allowed; refresh to retry.');}
     finally{this.rowsLoading.set(false);if(!this.destroyed&&revision!==this.ruleRevision)void this.refreshRules();}
@@ -103,7 +103,7 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     if(this.operation==='create'&&(!data||this.rowsError())||['enable','disable'].includes(this.operation)&&this.globalBlocked())return;
     this.invalidate();this.error.set('');this.busy.set(true);
     const body={operation:this.operation,index:isRow?row!.position:null,rule:['create','update'].includes(this.operation)?{...this.rule}:null,...(isRow?{snapshot:this.selectedSnapshot(),identity:row!.identity}:{})};
-    try{const result=await this.post<Preview>('preview',body);if(!this.destroyed){if(result.operation!==this.operation||body.rule&&(!editableRule(result.after,data?.ruleCapabilities)||body.rule.family!==result.after.family||body.rule.action!==result.after.action||body.rule.protocol!==result.after.protocol||body.rule.portStart!==result.after.portStart||body.rule.portEnd!==result.after.portEnd)||isLifecycle(this.operation)&&(!validLifecycle({...result,resultRule:result.after})||!sameRule(result.selectedRule,row?.rule)||result.logicalPosition!==ruleNumber(row!))){this.error.set(isLifecycle(this.operation)?'Host lifecycle preview could not be verified. No changes were applied.':'Host rule preview could not be verified. No changes were applied.');return;}this.preview.set(result);this.focusNext='preview';this.previewDeadline.set(Date.now()+result.expiresIn*1000);this.now.set(Date.now());}}
+    try{const result=await this.post<Preview>('preview',body);if(!this.destroyed){if(result.operation!==this.operation||body.rule&&(!editableRule(result.after,data?.ruleCapabilities)||body.rule.family!==result.after.family||body.rule.action!==result.after.action||body.rule.protocol!==result.after.protocol||!samePortSelectors(body.rule,result.after))||isLifecycle(this.operation)&&(!validLifecycle({...result,resultRule:result.after})||!sameRule(result.selectedRule,row?.rule)||result.logicalPosition!==ruleNumber(row!))){this.error.set(isLifecycle(this.operation)?'Host lifecycle preview could not be verified. No changes were applied.':'Host rule preview could not be verified. No changes were applied.');return;}this.preview.set(result);this.focusNext='preview';this.previewDeadline.set(Date.now()+result.expiresIn*1000);this.now.set(Date.now());}}
     catch(e){this.showError(e);if(isRow&&e instanceof HttpErrorResponse&&e.status===409){this.closeEditor(false);this.rows.set(null);}}
     finally{this.busy.set(false);}
     if(!this.destroyed&&!this.rows()&&isRow)await this.refreshRules();
