@@ -175,5 +175,5 @@ A version is not complete merely because its UI exists.
 
 - [#21](https://github.com/mehrdadbahrainy/wallforge/issues/21): capability parity across supported environments with separate Docker, VM and bare-metal evidence; fresh isolated Docker candidate, not released. [Acceptance contract](DOCKER_LAB_WRITABLE.md).
 
-### Local v0.3.7 P1 explicit numeric selectors (unpublished; combined qualification pending)
+### Local v0.3.7 P1 explicit numeric selectors (unpublished; combined locally and natively verified)
 - Pair #71 native-qualified backend and #74 Chromium-tested UI; exact source/destination single/list/range selectors for explicit TCP/UDP only (max15 units each), no source-only or Any multiport. Preserve typed Safe Apply and recovery; mandatory P0/P1 native browser, exact isolated local Windows and prior regression gates. P2 remains separate.

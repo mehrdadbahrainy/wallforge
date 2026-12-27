@@ -1,6 +1,6 @@
 # Changelog
 
-## [Development — unpublished experimental 0.3.7 P1 selectors]
+## [Locally and natively verified — unpublished experimental 0.3.7 P1 selectors]
 
 - Integrated explicit TCP/UDP numeric source and destination port interval sets (#70): source optional, destination required, max15 units each (single=1, range=2); strict canonical typed rows, modal preview and lifecycle, management protection, version discovery, no Any multiport or source-only mutation. Mandatory native P0/P1 browser qualification, previous safe recovery and signed package gates retained. Prior locally accepted 0.3.6 stays unchanged during independent qualification. No public/production claim. [Scope and gates](docs/LOCAL_CANDIDATE_0.3.7.md).
 
