@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0] — Ubuntu service administration
+
+### Added
+- Admin-only systemd installed unit inventory (runtime, load, boot state), selected APT catalogue, bounded journal viewing, and allowlisted lifecycle actions.
+- Dedicated fixed package installation unit, explicit acknowledgment and durable audit.
+- UFW engine enable/disable through preview, independent rollback and explicit confirmation.
+- Native VM service, package and journal tests; authorization, invalid input and service-resource regression checks.
+
+### Security / limitations
+- No arbitrary service/package names, shell, removals or package upgrades. SSH stop/restart/disable and WallForge control plane protected. Logs are bounded but can contain sensitive data. Package installs can trigger service startup/dependencies; not automatically reversible. Independent audit remains outstanding.
+
+
 All notable changes to WallForge will be documented here.
 
 This project follows [Semantic Versioning](https://semver.org/) and a versioned [roadmap](docs/ROADMAP.md). Use the categories **Added**, **Changed**, **Fixed**, **Security**, **Breaking**, and **Known issues** where relevant.

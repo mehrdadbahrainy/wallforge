@@ -34,7 +34,6 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$BUILD_RUN" =~ ^[0-9]+$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          grep -q '<Version>0.2.0</Version>' src/WallForge.Api/WallForge.Api.csproj
           test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
           if gh release view "$VERSION" --json isDraft,isPrerelease > existing.txt 2> existing-error.txt; then
             if jq -e '.isDraft == false and .isPrerelease == false' existing.txt >/dev/null; then
@@ -45,6 +44,7 @@ jobs:
             echo 'Existing draft must be reconciled manually without mutating known assets.' >&2
             exit 1
           fi
+          grep -q '<Version>0.2.0</Version>' src/WallForge.Api/WallForge.Api.csproj
           # Check HTTP status of the release lookup (only a confirmed 404 may proceed).
           grep -qi 'release not found\|HTTP 404' existing-error.txt
           # Refuse unexpected existing tag or an unrelated main commit. User approved PR #8 scope.

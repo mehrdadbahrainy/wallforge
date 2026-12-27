@@ -118,7 +118,7 @@ using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.We
     var health = await client.GetAsync("/api/health");
     Verify(health.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS health endpoint");
     Verify(health.Headers.CacheControl?.NoStore == true, "API health no-store");
-    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history" })
+    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history", "/api/host/services/inventory", "/api/host/services/logs?unit=ufw.service" })
     {
         var response = await client.GetAsync(route);
         Verify(response.StatusCode == System.Net.HttpStatusCode.Unauthorized, "anonymous rejected: " + route);
@@ -237,6 +237,24 @@ try
     using var csrfJson = System.Text.Json.JsonDocument.Parse(await csrfResponse.Content.ReadAsStringAsync());
     var csrfToken = csrfJson.RootElement.GetProperty("token").GetString();
     var csrfCookie = csrfResponse.Headers.GetValues("Set-Cookie").First(x => x.StartsWith("__Host-wallforge-xsrf=", StringComparison.Ordinal)).Split(';')[0];
+    foreach(var serviceRoute in new[]{"/api/host/services/inventory","/api/host/services/logs?unit=ufw.service"})
+    {
+        using var v=await Send(serviceRoute,"bob"); Verify(v.StatusCode==System.Net.HttpStatusCode.Forbidden,"service viewer denied");
+        using var a=await Send(serviceRoute,"alex"); Verify(a.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"service broker unavailable fails closed");
+    }
+    foreach(var name in new[]{"alex","bob"})
+    {
+        using var req=new HttpRequestMessage(HttpMethod.Post,"/api/host/services/action");
+        req.Headers.TryAddWithoutValidation("Cookie",Cookie(name));
+        req.Content=new StringContent("{\"unit\":\"nginx.service\",\"action\":\"start\",\"acknowledged\":true}",System.Text.Encoding.UTF8,"application/json");
+        using var res=await client.SendAsync(req);Verify(res.StatusCode==(name=="alex"?System.Net.HttpStatusCode.BadRequest:System.Net.HttpStatusCode.Forbidden),"service action role/CSRF");
+    }
+    using(var req=new HttpRequestMessage(HttpMethod.Post,"/api/host/services/action"))
+    {
+        req.Headers.TryAddWithoutValidation("Cookie",sessionCookie+"; "+csrfCookie);req.Headers.Add("X-WallForge-CSRF",csrfToken!);
+        req.Content=new StringContent("{\"unit\":\"nginx.service\",\"action\":\"start\",\"acknowledged\":true}",System.Text.Encoding.UTF8,"application/json");
+        using var res=await client.SendAsync(req);Verify(res.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"authorized service mutation reaches unavailable agent");
+    }
     using var adminHistory = await Send("/api/host/firewall/changes/history", "alex");
     Verify(adminHistory.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable, "authorized history endpoint fails closed without test agent");
     using var adminPending = await Send("/api/host/firewall/changes/pending", "alex");

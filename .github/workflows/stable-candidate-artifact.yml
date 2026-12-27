@@ -33,20 +33,20 @@ jobs:
           cp ops/local-preview/install.sh preview/install.sh
           cp ops/ubuntu/install.sh preview/install-ubuntu.sh
           cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
-          cp ops/agent/wallforge-agent.py ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service preview/
-          printf "0.2.0\n" > preview/VERSION.txt
+          cp ops/agent/wallforge-agent.py ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service preview/
+          printf "0.3.0\n" > preview/VERSION.txt
           bash -n preview/install-ubuntu.sh
           bash -n preview/install.sh
           test -x preview/api/WallForge.Api
           test -f preview/api/wwwroot/index.html
           printf '%s\n' "$GITHUB_SHA" > preview/SOURCE_COMMIT.txt
-          tar -czf wallforge-v0.2.0-linux-x64.tar.gz -C preview .
-          sha256sum wallforge-v0.2.0-linux-x64.tar.gz > SHA256SUMS.txt
+          tar -czf wallforge-v0.3.0-linux-x64.tar.gz -C preview .
+          sha256sum wallforge-v0.3.0-linux-x64.tar.gz > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: wallforge-candidate-unpublished
           path: |
-            wallforge-v0.2.0-linux-x64.tar.gz
+            wallforge-v0.3.0-linux-x64.tar.gz
             SHA256SUMS.txt
           if-no-files-found: error
   validate:
@@ -67,7 +67,7 @@ jobs:
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           mkdir -p unpacked
-          tar -xzf bundle/wallforge-v0.2.0-linux-x64.tar.gz -C unpacked
+          tar -xzf bundle/wallforge-v0.3.0-linux-x64.tar.gz -C unpacked
           test "$(cat unpacked/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           dotnet publish tests/WallForge.LinuxIntegration/WallForge.LinuxIntegration.csproj -c Release -r linux-x64 --self-contained true -o harness
           docker run -d --name wf-ci --cap-add NET_ADMIN -v "$PWD/unpacked:/bundle:ro" -v "$PWD/harness:/tmp/wallforge-validation-integration:ro" -v "$PWD/tests/e2e:/tests:ro" ubuntu:24.04 sleep infinity
@@ -133,9 +133,9 @@ jobs:
           }
           trap collect_failure EXIT
           m cloud-init status --wait
-          sudo multipass transfer bundle/wallforge-v0.2.0-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.2.0-linux-x64.tar.gz
+          sudo multipass transfer bundle/wallforge-v0.3.0-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.0-linux-x64.tar.gz
           sudo multipass transfer bundle/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
-          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.2.0-linux-x64.tar.gz -C wf-bundle'
+          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.3.0-linux-x64.tar.gz -C wf-bundle'
           test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           # Upgrade from immutable, previously validated stable v0.1.0 on this isolated guest only.
           curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/wallforge-v0.1.0-linux-x64.tar.gz -o old-v0.1.0.tar.gz
@@ -144,6 +144,11 @@ jobs:
           m bash -c 'mkdir -p /tmp/wf-old && tar -xzf /tmp/old-v0.1.0.tar.gz -C /tmp/wf-old && test "$(cat /tmp/wf-old/SOURCE_COMMIT.txt)" = 8bb2bcb967862976676439cd8edf02fa158d9dcd'
           m sudo bash /tmp/wf-old/install-ubuntu.sh
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1' | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"]=="0.1.0"'
+          curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.2.0/wallforge-v0.2.0-linux-x64.tar.gz -o old-v0.2.0.tar.gz
+          echo '6a79799c5637e75646ff6dd1e2720c9001aebb8585e00a3870f2322005098c00  old-v0.2.0.tar.gz' | sha256sum -c
+          sudo multipass transfer old-v0.2.0.tar.gz wf-native:/tmp/old-v0.2.0.tar.gz
+          m bash -c 'mkdir -p /tmp/wf-old2 && tar -xzf /tmp/old-v0.2.0.tar.gz -C /tmp/wf-old2 && test "$(cat /tmp/wf-old2/SOURCE_COMMIT.txt)" = fd8550cbd1ed1eaa63e3f3d0ed43e24ac36f0609'
+          m sudo bash /tmp/wf-old2/install-ubuntu.sh
           m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-before.txt
           m sudo bash /tmp/wf-bundle/install-ubuntu.sh
           m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-after.txt
@@ -152,7 +157,7 @@ jobs:
           m sudo systemctl is-enabled wallforge-api
           m sudo systemctl show wallforge-api -p User -p ExecMainPID
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
-          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"] == "0.2.0"'
+          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"] == "0.3.0"'
           m sudo apt-get install -y --no-install-recommends python3
           m sudo bash -c 'useradd -m -s /bin/bash wf-native-admin; useradd -m -s /bin/bash wf-native-viewer; usermod -aG wallforge-admin wf-native-admin; usermod -aG wallforge-viewer wf-native-viewer'
           m sudo python3 - <<'PY'
@@ -240,6 +245,8 @@ jobs:
           m sudo ufw --force delete "$relay_rule"
           m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > browser-firewall-after.txt
           diff -u browser-firewall-before.txt browser-firewall-after.txt
+          sudo multipass transfer tests/e2e/services-native.py wf-native:/var/tmp/services-native.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/services-native.py | tee services-native-results.txt
           m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py performance | tee safe-apply-performance.txt
           m sudo cat /tmp/wf-perf-native.json > wf-perf-native.json
           python3 -c 'import json; d=json.load(open("wf-perf-native.json")); assert d["measuredRequests"]==1050 and len(d["memory"])==7'
@@ -262,6 +269,7 @@ jobs:
             native-validated-SHA256SUMS.txt
             safe-apply-native-results.txt
             safe-apply-performance.txt
+            services-native-results.txt
             wf-perf-native.json
             safe-apply-journal.txt
             native-browser-results.txt

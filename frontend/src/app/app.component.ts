@@ -2,7 +2,7 @@ import { Component, OnInit, signal } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-import { SafeApplyComponent, SafeApplyHistoryComponent } from './safe-apply.component';
+import { SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent } from './safe-apply.component';
 
 interface Session { userName: string; role: 'admin' | 'viewer'; }
 interface Firewall { available: boolean; status: string; rules: string[]; error: string | null; }
@@ -10,12 +10,12 @@ interface SystemUser { userName: string; uid: number; gid: number; home: string;
 interface SystemGroup { name: string; gid: number; members: string[]; }
 interface UserSnapshot { users: SystemUser[]; groups: SystemGroup[]; }
 interface Audit { when: string; event: string; actor: string; }
-type View = 'overview' | 'firewall' | 'users' | 'activity';
+type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services';
 
 @Component({
   selector: 'wf-root',
   standalone: true,
-  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent],
+  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent],
   templateUrl: './app.component.html'
 })
 export class AppComponent implements OnInit {

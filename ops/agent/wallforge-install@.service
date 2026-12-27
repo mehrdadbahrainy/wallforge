@@ -1,0 +1,11 @@
+[Unit]
+Description=WallForge selected Ubuntu package install (%i)
+After=network-online.target
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/local/libexec/wallforge-install-package %i
+TimeoutStartSec=10min
+LimitCORE=0

@@ -1,0 +1,128 @@
+name: Publish verified WallForge v0.3.0
+on:
+  workflow_run:
+    workflows: ['Stable candidate artifact validation (no publication)']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: write
+  actions: read
+  pull-requests: read
+concurrency:
+  group: wallforge-v0.3.0-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+      BUILD_RUN: ${{ github.event.workflow_run.id }}
+      VERSION: v0.3.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Require exact current main commit, version, successful complete gate jobs, no previous public mutation
+        id: gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          if gh release view "$VERSION" --json isDraft,isPrerelease > existing.txt 2> existing-error.txt; then
+            if jq -e '.isDraft == false and .isPrerelease == false' existing.txt >/dev/null; then
+              echo 'v0.3.0 is already public; never overwrite it.'
+              echo 'publish=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo 'Existing draft must be reconciled manually without mutating known assets.' >&2
+            exit 1
+          fi
+          grep -q '<Version>0.3.0</Version>' src/WallForge.Api/WallForge.Api.csproj
+          # Check HTTP status of the release lookup (only a confirmed 404 may proceed).
+          grep -qi 'release not found\|HTTP 404' existing-error.txt
+          # Refuse unexpected existing tag or an unrelated main commit. User approved v0.3.0 service-management scope.
+          if gh api "repos/$GH_REPO/git/ref/tags/$VERSION" > tag-existing.json 2> tag-error.txt; then
+            echo 'Unexpected existing tag; no mutation permitted.' >&2; exit 1
+          fi
+          grep -qi 'HTTP 404' tag-error.txt
+          gh api "repos/$GH_REPO/commits/$SOURCE_SHA/pulls" | jq -e --arg sha "$SOURCE_SHA" 'any(.[]; .merged_at != null and .base.ref == "main" and .head.ref == "feature/v0.3.0-service-management" and .merge_commit_sha == $sha)'
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" | jq -e --arg sha "$SOURCE_SHA" --arg repo "$GH_REPO" '.head_sha == $sha and .head_branch == "main" and .head_repository.full_name == $repo and .event == "push" and .path == ".github/workflows/stable-candidate-artifact.yml" and .status == "completed" and .conclusion == "success"'
+          cat > /tmp/required-jobs.json <<'JSON'
+          {"wallforge-ci":["api","angular","linux-integration","Build disposable Docker preview bundle (Linux x64)","artifact-validation"],"Stable readiness coverage":["api-coverage","api-platform-coverage","frontend-coverage","frontend-browser","combined-api-coverage"],"Stable readiness":["network","audit"],"Ubuntu reboot and UFW persistence":["ubuntu-reboot"],"Stable candidate artifact validation (no publication)":["package","validate","native-ubuntu"],"Safe Apply regressions":["agent-unit","api-managed-heap","production-browser-memory"]}
+          JSON
+          eligible=0
+          for i in $(seq 1 60); do
+            gh api "repos/$GH_REPO/actions/runs?head_sha=$SOURCE_SHA&event=push&per_page=100" > /tmp/gates.json
+            if python3 - <<'PY'
+          import os,json,subprocess,sys
+          required=json.load(open('/tmp/required-jobs.json'))
+          runs=json.load(open('/tmp/gates.json'))['workflow_runs']
+          evidence={}
+          for name,expected in required.items():
+              found=[x for x in runs if x['name']==name and x['head_sha']==os.environ['SOURCE_SHA'] and x['head_branch']=='main']
+              if name=='Stable candidate artifact validation (no publication)':found=[x for x in found if str(x['id'])==os.environ['BUILD_RUN']]
+              if not found:sys.exit(1)
+              run=max(found,key=lambda r:r['id'])
+              if run['status']!='completed' or run['conclusion']!='success':sys.exit(1)
+              jobs=json.loads(subprocess.check_output(['gh','api',f"repos/{os.environ['GH_REPO']}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100"]))['jobs']
+              if sorted(x['name'] for x in jobs)!=sorted(expected) or not all(x['conclusion']=='success' for x in jobs):sys.exit(1)
+              evidence[name]={'run':run['id'],'jobs':[x['name'] for x in jobs]}
+          json.dump(evidence,open('/tmp/publish-gates.json','w'),indent=2)
+          PY
+            then eligible=1; break; fi
+            sleep 15
+          done
+          test "$eligible" = 1
+          cat /tmp/publish-gates.json
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+      - name: Stage exact main artifact and verify provenance
+        if: steps.gates.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p assets verify
+          gh run download "$BUILD_RUN" -n wallforge-candidate-unpublished -D assets
+          (cd assets && sha256sum -c SHA256SUMS.txt)
+          test "$(tar -xOf assets/wallforge-v0.3.0-linux-x64.tar.gz ./SOURCE_COMMIT.txt)" = "$SOURCE_SHA"
+          test "$(tar -xOf assets/wallforge-v0.3.0-linux-x64.tar.gz ./VERSION.txt)" = '0.3.0'
+          gh run download "$BUILD_RUN" -n native-ubuntu-evidence -D verify
+          cmp assets/SHA256SUMS.txt verify/native-validated-SHA256SUMS.txt
+          grep -q 'PASS native reboot restores durable pending snapshot' verify/safe-apply-native-results.txt
+          grep -q 'PASS persistent root-owned firewall audit survived native reboot' verify/safe-apply-native-results.txt
+          grep -q 'PASS independent host timer restores' verify/safe-apply-native-results.txt
+          grep -q 'PASS native process memory and HTTP latency guardrails' verify/safe-apply-performance.txt
+          grep -q 'PASS actual installed native production browser' verify/native-browser-results.txt
+          grep -q 'PASS actual installed service inventory, package catalogue and journal UI' verify/native-browser-results.txt
+          grep -q 'PASS actual selected APT installation' verify/services-native-results.txt
+          grep -q 'PASS UFW enable/disable via durable preview' verify/services-native-results.txt
+          grep -q 'PASS service inventory/journal repeated native latency' verify/services-native-results.txt
+          cmp verify/browser-firewall-before.txt verify/browser-firewall-after.txt
+          cp docs/INSTALL_v0.3.0.en.md assets/INSTALL-v0.3.0.en.md
+          cp docs/INSTALL_v0.3.0.fa.md assets/INSTALL-v0.3.0.fa.md
+          cp /tmp/publish-gates.json assets/CI-GATES.json
+          (cd assets && sha256sum wallforge-v0.3.0-linux-x64.tar.gz INSTALL-v0.3.0.en.md INSTALL-v0.3.0.fa.md CI-GATES.json > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          printf '\nExact validated commit: `%s`\n\n[Native package / full acceptance run](https://github.com/%s/actions/runs/%s)\n\nAll required exact-main workflow jobs passed. The archive is byte-identical to the validated native candidate. See release assets for checksums and workflow evidence.\n' "$SOURCE_SHA" "$GH_REPO" "$BUILD_RUN" > /tmp/provenance.md
+          cat docs/RELEASE_NOTES_v0.3.0.md /tmp/provenance.md > /tmp/release-notes.md
+      - name: Upload draft, independently compare bytes, publish only verified asset set
+        if: steps.gates.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          gh release create "$VERSION" assets/* --target "$SOURCE_SHA" --draft --title 'WallForge v0.3.0 — Services' --notes-file /tmp/release-notes.md
+          mkdir uploaded
+          gh release view "$VERSION" --json isDraft,isPrerelease,tagName,assets | jq -e '.isDraft == true and .isPrerelease == false and .tagName == "v0.3.0" and ([.assets[].name]|sort)==(["wallforge-v0.3.0-linux-x64.tar.gz","SHA256SUMS.txt","INSTALL-v0.3.0.en.md","INSTALL-v0.3.0.fa.md","CI-GATES.json"]|sort)'
+          gh release download "$VERSION" --dir uploaded
+          diff -u <(cd assets && ls -1 | sort) <(cd uploaded && ls -1 | sort)
+          for file in assets/*; do cmp "$file" "uploaded/$(basename "$file")"; done
+          (cd uploaded && sha256sum -c SHA256SUMS.txt)
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          gh release edit "$VERSION" --draft=false --latest
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$VERSION" --jq .object.sha)" = "$SOURCE_SHA"
+          gh release view "$VERSION" --json url,isDraft,isPrerelease,tagName,assets | jq -e '.isDraft == false and .isPrerelease == false and .tagName == "v0.3.0" and ([.assets[].name]|sort)==(["wallforge-v0.3.0-linux-x64.tar.gz","SHA256SUMS.txt","INSTALL-v0.3.0.en.md","INSTALL-v0.3.0.fa.md","CI-GATES.json"]|sort)'

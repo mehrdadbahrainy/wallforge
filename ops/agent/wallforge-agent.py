@@ -165,6 +165,40 @@ class Backend:
             result[name] = {'data':base64.b64encode(path.read_bytes()).decode('ascii'),'mode':stat.S_IMODE(info.st_mode),'gid':info.st_gid}
         return result
 
+    def state(self):
+        data = run_fixed('/usr/sbin/ufw', ['status','numbered'])
+        states = [line.strip() for line in data.splitlines() if line.startswith('Status: ')]
+        require(states in (['Status: active'], ['Status: inactive']), 'Unknown UFW state.')
+        return states[0].split(': ')[1]
+
+    def toggle_snapshot(self):
+        snapshot = self.snapshot()
+        path = self.path / 'ufw.conf'
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022 and info.st_size <= MAX_FILE, 'Untrusted UFW config.')
+        snapshot['ufw.conf'] = {'data':base64.b64encode(path.read_bytes()).decode('ascii'),'mode':stat.S_IMODE(info.st_mode),'gid':info.st_gid}
+        return snapshot
+
+    def restore_toggle_files(self, snapshot):
+        require(set(snapshot)==set(FILES)|{'ufw.conf'}, 'Invalid toggle preimage.')
+        self.restore_files({name:snapshot[name] for name in FILES})
+        record=snapshot['ufw.conf'];keys(record,('data','mode','gid'))
+        data=base64.b64decode(record['data'],validate=True)
+        mode,gid=record['mode'],record['gid']
+        require(len(data)<=MAX_FILE and type(mode) is int and 0<=mode<=0o777 and not mode&0o022 and type(gid) is int and gid>=0,'Invalid rollback config.')
+        write_atomic(self.path/'ufw.conf',data,mode,gid)
+
+    def toggle(self, target):
+        require(target in ('active','inactive'), 'Invalid firewall state.')
+        run_fixed('/usr/sbin/ufw',['--force','enable'] if target=='active' else ['disable'])
+        require(self.state()==target,'Firewall state did not change.')
+
+    def restore_toggle(self,snapshot,target):
+        self.restore_toggle_files(snapshot)
+        self.toggle(target)
+        self.restore_toggle_files(snapshot)
+        require(self.state()==target and self.toggle_snapshot()==snapshot,'Firewall state rollback differs from preimage.')
+
     def status(self):
         data = run_fixed('/usr/sbin/ufw', ['status','numbered'])
         require(any(line.strip() == 'Status: active' for line in data.splitlines()), 'UFW must already be active.')
@@ -316,6 +350,12 @@ class SafeApply:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
+    def package_busy(self):
+        with (self.state/'package.lock').open('a+b') as handle:
+            try: fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError: return True
+            return False
+
     def pending(self):
         if not self.journal.exists():
             return None
@@ -337,8 +377,11 @@ class SafeApply:
         pending = self.pending()
         if pending and (force or pending['boot'] != self.boot() or pending['deadline'] <= self.clock()):
             try:
-                self.backend.restore(pending['snapshot'])
-                require(self.backend.status() == pending['before'], 'Rollback rule inventory differs from original.')
+                if pending.get('kind')=='toggle':
+                    self.backend.restore_toggle(pending['snapshot'],pending['before'][0])
+                else:
+                    self.backend.restore(pending['snapshot'])
+                    require(self.backend.status() == pending['before'], 'Rollback rule inventory differs from original.')
             except Exception:
                 self.record('rollback-failed',pending['actor'],pending['changeId'],required=False)
                 raise
@@ -350,7 +393,10 @@ class SafeApply:
     def preview(self, actor, request):
         keys(request, ('operation','index','rule'))
         operation, index, input_rule = request['operation'],request['index'],request['rule']
-        require(operation in ('create','update','delete'), 'Unsupported operation.')
+        require(operation in ('create','update','delete','enable','disable'), 'Unsupported operation.')
+        if operation in ('enable','disable'):
+            require(index is None and input_rule is None,'State change accepts no rule or index.')
+            return self.preview_toggle(actor,operation)
         require(not self.pending(), 'A firewall changeset is already pending.')
         lines = self.backend.status()
         snapshot = self.backend.snapshot()
@@ -388,11 +434,42 @@ class SafeApply:
                 'after':rule,'expiresIn':PREVIEW_SECONDS,'rollbackSeconds':ROLLBACK_SECONDS,
                 'protectedPorts':sorted(protected),'warning':'Only simple inbound rules are editable. Verify external reachability before confirmation; out-of-band access required.'}
 
+    def preview_toggle(self,actor,operation):
+        require(not self.pending(), 'A firewall changeset is already pending.')
+        before=self.backend.state();target='active' if operation=='enable' else 'inactive'
+        require(before!=target,'Firewall already has requested state.')
+        snapshot=self.backend.toggle_snapshot()
+        now=self.clock();self.plans={k:v for k,v in self.plans.items() if v['expires']>now}
+        require(len(self.plans)<64,'Too many active previews. Wait and retry.')
+        change_id=secrets.token_hex(24)
+        self.plans[change_id]=dict(kind='toggle',actor=actor,operation=operation,target=target,expires=now+PREVIEW_SECONDS,fingerprint=fingerprint(snapshot,[before]))
+        return dict(changeId=change_id,operation=operation,before=before,after=None,expiresIn=PREVIEW_SECONDS,rollbackSeconds=ROLLBACK_SECONDS,protectedPorts=sorted(self.backend.protected_ports()),warning='Firewall-wide state change may expose services or interrupt SSH. Out-of-band access required. Verify reachability before confirmation; automatic rollback otherwise.')
+
+    def apply_toggle(self,actor,change_id,plan):
+        before=[self.backend.state()];snapshot=self.backend.toggle_snapshot()
+        require(fingerprint(snapshot,before)==plan['fingerprint'],'Firewall changed since preview. Preview again.')
+        pending=dict(kind='toggle',changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None)
+        self.save(pending)
+        try:
+            self.record('apply-start',actor,change_id,operation=plan['operation'],before=before)
+            self.backend.toggle(plan['target'])
+            after=[self.backend.state()];pending['after']=after
+            pending['afterFingerprint']=fingerprint(self.backend.toggle_snapshot(),after)
+            self.save(pending)
+            require(self.clock()<pending['deadline'],'Apply exceeded confirmation window.')
+            self.record('applied-pending',actor,change_id,after=after)
+            return self.public_pending(pending)
+        except Exception:
+            self.recover(force=True)
+            raise
+
     def apply(self, actor, change_id):
         require(not self.pending(), 'A firewall changeset is already pending.')
         require(change_id in self.plans, 'Preview expired or invalid.')
         plan = self.plans.pop(change_id)
         require(plan['actor']==actor and plan['expires'] > self.clock(), 'Preview expired or invalid.')
+        if plan.get('kind')=='toggle':
+            return self.apply_toggle(actor,change_id,plan)
         before = self.backend.status()
         snapshot = self.backend.snapshot()
         require(fingerprint(snapshot,before)==plan['fingerprint'], 'Firewall changed since preview. Preview again.')
@@ -444,7 +521,8 @@ class SafeApply:
         pending = self.pending()
         require(pending and pending['changeId']==change_id and pending['actor']==actor, 'No matching pending change for this administrator.')
         require(pending.get('afterFingerprint') and pending['deadline'] > self.clock() and pending['boot']==self.boot(), 'Confirmation window expired.')
-        if fingerprint(self.backend.snapshot(),self.backend.status()) != pending['afterFingerprint']:
+        actual = fingerprint(self.backend.toggle_snapshot(),[self.backend.state()]) if pending.get('kind')=='toggle' else fingerprint(self.backend.snapshot(),self.backend.status())
+        if actual != pending['afterFingerprint']:
             self.recover(force=True)
             raise Rejected('Firewall drifted during confirmation; rolled back.')
         self.record('confirm-validated',actor,change_id,after=pending['after'])
@@ -456,6 +534,16 @@ class SafeApply:
         with self.lock():
             self.recover()
             op = request.get('op')
+            if op=='services-inventory':
+                keys(request,('op','actor'))
+                return services_inventory()
+            if op=='services-logs':
+                keys(request,('op','actor','unit'))
+                return service_logs(request['unit'])
+            if op in ('preview','apply','services-action'):
+                require(not self.package_busy(),'A package installation is in progress.')
+            if op=='services-action':
+                return service_mutation(self,actor,request)
             if op=='preview':
                 keys(request, ('op','actor','change'))
                 return self.preview(actor,request['change'])
@@ -478,6 +566,77 @@ class SafeApply:
                 self.recover(force=True)  # Any authorized admin may make host safer by cancelling.
                 return {'pending':False}
             raise Rejected('Unsupported agent operation.')
+
+
+# Fixed package and service catalogue; never pass arbitrary names or shell strings to host commands.
+CATALOG = {'ufw':'ufw.service','openssh-server':'ssh.service','nginx':'nginx.service'}
+SERVICE_ACTIONS = {'nginx.service':('start','stop','restart','enable','disable'), 'ssh.service':('start','enable')}
+INSTALLABLE = ('openssh-server','nginx','ufw')
+UNIT = re.compile(r'[A-Za-z0-9_.@:\\-]{1,180}\.service')
+
+
+def services_inventory():
+    files=run_fixed('/usr/bin/systemctl',['list-unit-files','--type=service','--no-legend','--no-pager','--plain'])
+    units=run_fixed('/usr/bin/systemctl',['list-units','--all','--type=service','--no-legend','--no-pager','--plain'])
+    rows={}
+    for line in files.splitlines():
+        fields=line.split()
+        if len(fields)>=2 and UNIT.fullmatch(fields[0]):
+            rows[fields[0]]={'unit':fields[0],'boot':fields[1],'load':'not loaded','active':'unknown','sub':'unknown','actions':list(SERVICE_ACTIONS.get(fields[0],()))}
+    for line in units.splitlines():
+        fields=line.split(maxsplit=4)
+        if len(fields)>=4 and UNIT.fullmatch(fields[0]):
+            row=rows.setdefault(fields[0],{'unit':fields[0],'boot':'unknown','actions':list(SERVICE_ACTIONS.get(fields[0],()))})
+            row.update(load=fields[1],active=fields[2],sub=fields[3])
+    require(len(rows)<=1500,'Too many service units; inspect locally.')
+    catalog=[]
+    for package,unit in CATALOG.items():
+        output=run_fixed('/usr/bin/apt-cache',['policy',package])
+        tags={k.strip():v.strip() for line in output.splitlines() if ':' in line for k,v in [line.split(':',1)] if k.strip() in ('Installed','Candidate')}
+        installed=tags.get('Installed','(none)');candidate=tags.get('Candidate','(none)')
+        job=run_fixed('/usr/bin/systemctl',['show',f'wallforge-install@{package}.service','--property=ActiveState,Result','--value'])
+        catalog.append(dict(package=package,unit=unit,installed=installed,candidate=candidate,job=job.strip().splitlines()))
+    return {'units':[rows[k] for k in sorted(rows)],'catalog':catalog}
+
+
+def redact_log(value):
+    # Journal content remains potentially sensitive; expose only selected units to admins and remove common token patterns.
+    value=re.sub(r'(?i)(password|passwd|secret|token|authorization|api[_-]?key)(\s*[:=]\s*)[^\s;,]+',r'\1\2[REDACTED]',value)
+    value=re.sub(r'(?i)bearer\s+\S+','Bearer [REDACTED]',value)
+    return ''.join(ch for ch in value[:1000] if ch.isprintable())
+
+
+def service_logs(unit):
+    require(isinstance(unit,str) and unit in CATALOG.values(), 'Logs are restricted to selected service units.')
+    output=run_fixed('/usr/bin/journalctl',['--unit',unit,'--lines=50','--no-pager','--output=json','--output-fields=MESSAGE,__REALTIME_TIMESTAMP'])
+    entries=[]
+    for line in output.splitlines():
+        item=json.loads(line);msg=item.get('MESSAGE','')
+        if isinstance(msg,str): entries.append(dict(timestamp=str(item.get('__REALTIME_TIMESTAMP',''))[:24],message=redact_log(msg)))
+    return {'entries':entries[-50:]}
+
+
+def service_mutation(agent,actor,request):
+    keys(request,('op','actor','unit','action','acknowledged'))
+    require(request['acknowledged'] is True,'Explicit confirmation required.')
+    unit,action=request['unit'],request['action']
+    require(isinstance(unit,str) and isinstance(action,str),'Invalid service request.')
+    require(not agent.pending(),'A firewall changeset is pending; wait for confirmation or rollback.')
+    if action=='install':
+        require(unit in INSTALLABLE,'Package not in selected catalogue.')
+        # Package installs are delegated to a fixed root-owned systemd unit, not an unrestricted shell.
+        for package in INSTALLABLE:
+            state=run_fixed('/usr/bin/systemctl',['show',f'wallforge-install@{package}.service','--property=ActiveState','--value']).strip()
+            require(state not in ('active','activating','deactivating','reloading'),'A package operation is already running.')
+        command=['start','--no-block',f'wallforge-install@{unit}.service']
+    else:
+        require(unit in SERVICE_ACTIONS and action in SERVICE_ACTIONS[unit],'Protected, unsupported, or invalid lifecycle operation.')
+        command=[action,unit]
+    change_id=secrets.token_hex(24)
+    agent.record('service-operation-requested',actor,change_id,unit=unit,operation=action)
+    run_fixed('/usr/bin/systemctl',command)
+    agent.record('service-operation-dispatched',actor,change_id,unit=unit,operation=action)
+    return {'accepted':True,'operation':action,'unit':unit}
 
 
 def local_record(path,name):
@@ -585,7 +744,10 @@ def main():
         if options.restore_before_ufw:
             pending=agent.pending()
             if pending and pending['boot']!=agent.boot():
-                agent.backend.restore_files(pending['snapshot'])
+                if pending.get('kind')=='toggle':
+                    agent.backend.restore_toggle_files(pending['snapshot'])
+                else:
+                    agent.backend.restore_files(pending['snapshot'])
                 agent.record('boot-preimage-restored',pending['actor'],pending['changeId'],required=False)
             # Keep journal until live UFW status is checked by agent/recovery after boot.
             return
