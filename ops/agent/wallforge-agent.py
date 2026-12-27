@@ -1,0 +1,597 @@
+#!/usr/bin/python3
+"""Bounded local UFW Safe Apply agent; only native Ubuntu installations enable it."""
+import argparse
+import base64
+import contextlib
+import fcntl
+import grp
+import hashlib
+import ipaddress
+import json
+import os
+import pathlib
+import pwd
+import re
+import secrets
+import socket
+import stat
+import struct
+import subprocess
+import tempfile
+import time
+
+MAX_MESSAGE = 16384
+MAX_RULES = 256
+MAX_FILE = 2 * 1024 * 1024
+MAX_AUDIT_BYTES = 4 * 1024 * 1024
+PREVIEW_SECONDS = 120
+ROLLBACK_SECONDS = 90
+FILES = ('user.rules', 'user6.rules')
+STATE = pathlib.Path('/var/lib/wallforge-agent')
+SOCKET = pathlib.Path('/run/wallforge-agent/control.sock')
+UFW = pathlib.Path('/etc/ufw')
+
+class Rejected(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Rejected(message)
+
+
+def write_atomic(path, data, mode=0o600, gid=None):
+    fd, temp = tempfile.mkstemp(prefix='.wf-', dir=path.parent)
+    try:
+        os.fchmod(fd, mode)
+        if gid is not None:
+            os.fchown(fd,0,gid)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def strict_json(raw):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            require(key not in result, 'Duplicate JSON key.')
+            result[key] = value
+        return result
+    return json.loads(raw, object_pairs_hook=pairs, parse_constant=lambda _: (_ for _ in ()).throw(Rejected('Invalid JSON number.')))
+
+
+def keys(data, expected):
+    require(isinstance(data, dict) and set(data) == set(expected), 'Invalid request fields.')
+
+
+def normalized_network(value, family):
+    require(isinstance(value, str) and 1 <= len(value) <= 64, 'Invalid network.')
+    require('%' not in value, 'Scoped IPv6 addresses are unsupported.')
+    try:
+        net = ipaddress.ip_network(value, strict=False)
+    except ValueError as exc:
+        raise Rejected('Invalid IP or CIDR.') from exc
+    require(net.version == family, 'Network IP version mismatch.')
+    return str(net)
+
+
+def normalized_rule(data, protected):
+    keys(data, ('family', 'action', 'protocol', 'source', 'destination', 'portStart', 'portEnd'))
+    family = data['family']
+    require(type(family) is int and family in (4, 6), 'Choose IPv4 or IPv6.')
+    require(data['action'] in ('allow', 'deny', 'reject'), 'Unsupported action.')
+    require(data['protocol'] in ('tcp', 'udp'), 'Unsupported protocol.')
+    start, end = data['portStart'], data['portEnd']
+    require(type(start) is int and type(end) is int and 1 <= start <= end <= 65535, 'Invalid port range.')
+    require(not any(start <= port <= end for port in protected), 'Management/SSH ports are protected in WallForge.')
+    return dict(data, source=normalized_network(data['source'], family), destination=normalized_network(data['destination'], family))
+
+
+def parse_rule(line):
+    match = re.fullmatch(r'\[\s*(\d+)\]\s+(.+?)\s+(ALLOW|DENY|REJECT) IN\s{2,}(.+)', line)
+    if not match:
+        return None
+    _, destination, action, source = match.groups()
+    marked_v6 = '(v6)' in destination or '(v6)' in source
+    destination = destination.replace(' (v6)', '')
+    source = source.replace(' (v6)', '')
+    if ' #' in source or ' #' in destination:
+        return None  # Preserve externally annotated rules rather than losing comments.
+    port = re.fullmatch(r'(?:(\S+)\s+)?(\d+)(?::(\d+))?/(tcp|udp)', destination)
+    if not port:
+        return None
+    target, start, end, protocol = port.groups()
+    try:
+        families={ipaddress.ip_network(x,strict=False).version for x in (target,source) if x and x!='Anywhere'}
+        if len(families)>1 or (marked_v6 and 4 in families):return None
+        family=6 if marked_v6 or 6 in families else 4
+        any_net='::/0' if family==6 else '0.0.0.0/0'
+        return normalized_rule({'family':family,'action':action.lower(),'protocol':protocol,
+                                'source':any_net if source == 'Anywhere' else source,
+                                'destination':target or any_net,'portStart':int(start),'portEnd':int(end or start)}, set())
+    except (Rejected,ValueError):
+        return None
+
+
+def line_family(line):
+    parsed=parse_rule(line)
+    if parsed:return parsed['family']
+    return 6 if '(v6)' in line or re.search(r'[0-9a-fA-F]*:[0-9a-fA-F]*:',line) else 4
+
+
+def overlaps(a, b):
+    return (a['family'] == b['family'] and a['protocol'] == b['protocol']
+            and a['portStart'] <= b['portEnd'] and b['portStart'] <= a['portEnd']
+            and ipaddress.ip_network(a['source']).overlaps(ipaddress.ip_network(b['source']))
+            and ipaddress.ip_network(a['destination']).overlaps(ipaddress.ip_network(b['destination'])))
+
+
+def run_fixed(binary, args, timeout=12):
+    # Absolute executable paths and isolated environment; never use a shell.
+    proc = subprocess.run(['/usr/bin/timeout','--signal=TERM','--kill-after=2s',f'{timeout}s',binary,*args],
+                          env={'PATH':'/usr/sbin:/usr/bin','LC_ALL':'C'}, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if proc.returncode != 0:
+        # Diagnostic stays in the root-managed journal; never return host stderr to the remote API.
+        print(json.dumps({'event':'host-command-failed','binary':binary,'args':args,'exit':proc.returncode,
+                          'stderr':proc.stderr[:2048].decode('utf-8',errors='replace')},sort_keys=True),flush=True)
+        raise Rejected('Host firewall command failed; inspect local system journal.')
+    require(len(proc.stdout) <= 262144, 'Host output exceeds safe limit.')
+    return proc.stdout.decode('utf-8', errors='strict')
+
+
+class Backend:
+    def __init__(self, path=UFW):
+        self.path = path
+
+    def snapshot(self):
+        result = {}
+        for name in FILES:
+            path = self.path / name
+            info=path.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022 and info.st_size<=MAX_FILE,
+                    'Unsupported, untrusted or oversized UFW rules file.')
+            result[name] = {'data':base64.b64encode(path.read_bytes()).decode('ascii'),'mode':stat.S_IMODE(info.st_mode),'gid':info.st_gid}
+        return result
+
+    def status(self):
+        data = run_fixed('/usr/sbin/ufw', ['status','numbered'])
+        require(any(line.strip() == 'Status: active' for line in data.splitlines()), 'UFW must already be active.')
+        lines = [line.strip() for line in data.splitlines() if re.match(r'^\s*\[\s*\d+\]', line)]
+        require(len(lines) <= MAX_RULES and all(len(line) <= 512 for line in lines), 'Too many or oversized firewall rules.')
+        require(all(int(re.match(r'^\[\s*(\d+)\]', line)[1]) == i for i, line in enumerate(lines, 1)), 'Unexpected rule numbering.')
+        return lines
+
+    def protected_ports(self):
+        ports = {22, 5443}
+        sshd = pathlib.Path('/usr/sbin/sshd')
+        if sshd.exists():
+            output = run_fixed(str(sshd), ['-T'])
+            configured = [int(match[1]) for line in output.splitlines() if (match := re.fullmatch(r'port ([0-9]+)', line))]
+            require(configured, 'Could not establish SSH listening ports.')
+            ports.update(configured)
+        # Also account for socket activation or custom sshd invocation, where effective port may differ.
+        listen = run_fixed('/usr/bin/ss', ['-H','-ltnp'])
+        for line in listen.splitlines():
+            if 'sshd' in line or 'systemd' in line:
+                match = re.search(r':(\d+)\s+\S+\s+users:', line)
+                if match:
+                    ports.add(int(match[1]))
+        return ports
+
+    @staticmethod
+    def commands(operation,rule,index,append_on_replace=False):
+        commands=[]
+        if operation in ('update','delete'):
+            commands.append(['--force','delete',str(index)])
+        if operation in ('create','update'):
+            port=str(rule['portStart']) if rule['portStart']==rule['portEnd'] else f"{rule['portStart']}:{rule['portEnd']}"
+            # UFW accepts --force only for operations with an interactive prompt,
+            # notably numbered deletion. Applying it to allow/insert is invalid syntax.
+            cmd=[]
+            if operation=='update' and not append_on_replace:cmd.extend(['insert',str(index)])
+            cmd.extend([rule['action'],'in','proto',rule['protocol'],'from',rule['source'],'to',rule['destination'],'port',port])
+            commands.append(cmd)
+        return commands
+
+    @staticmethod
+    def append_replacement(operation,rule,index,before):
+        # UFW's insert index must exist after deletion. If replacing the final
+        # rule of that family, append to that family instead (v4 remains before v6).
+        return operation=='update' and not any(line_family(line)==rule['family'] for line in before[index:])
+
+    def validate_syntax(self,operation,rule,index,before):
+        for command in self.commands(operation,rule,index,self.append_replacement(operation,rule,index,before)):
+            run_fixed('/usr/sbin/ufw',['--dry-run',*command])
+
+    def apply(self, operation, rule, index,before):
+        for command in self.commands(operation,rule,index,self.append_replacement(operation,rule,index,before)):
+            run_fixed('/usr/sbin/ufw',command)
+
+    def restore_files(self,snapshot):
+        keys(snapshot, FILES)
+        for name in FILES:
+            record=snapshot[name]
+            keys(record,('data','mode','gid'))
+            data=base64.b64decode(record['data'],validate=True)
+            mode,gid=record['mode'],record['gid']
+            require(len(data)<=MAX_FILE and type(mode) is int and 0<=mode<=0o777 and not mode&0o022 and type(gid) is int and gid>=0,'Invalid rollback snapshot.')
+            write_atomic(self.path/name,data,mode,gid)
+        require(self.snapshot()==snapshot,'Restored rule files differ from original snapshot.')
+
+    def restore(self, snapshot):
+        # Files are individually atomic and the journal remains until BOTH and the live reload verify.
+        self.restore_files(snapshot)
+        run_fixed('/usr/sbin/ufw', ['reload'])
+        require(self.snapshot() == snapshot, 'Restored rule files differ from original snapshot.')
+        self.status()
+
+
+def fingerprint(snapshot, lines):
+    return hashlib.sha256(json.dumps([snapshot,lines],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+def boot_id():
+    return pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+
+def audit(action, actor, change_id, **detail):
+    print(json.dumps({'when':time.time(),'event':action,'actor':actor,'changeId':change_id,**detail},sort_keys=True), flush=True)
+
+
+def persist_audit(state, record):
+    """Append root-owned bounded JSONL; retain one previous segment. Caller owns state lock."""
+    path=state/'audit.ndjson';previous=state/'audit.previous.ndjson'
+    data=json.dumps(record,separators=(',',':'),sort_keys=True).encode()+b'\n'
+    require(len(data)<MAX_AUDIT_BYTES,'Audit event too large.')
+    if path.exists():
+        info=path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600,'Untrusted audit file.')
+        if info.st_size+len(data)+1>MAX_AUDIT_BYTES:
+            os.replace(path,previous)
+            fd=os.open(state,os.O_RDONLY|os.O_DIRECTORY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+    fd=os.open(path,os.O_RDWR|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        info=os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600,'Untrusted audit file.')
+        # A power loss can interrupt a record; isolate a partial final line from the next record.
+        if info.st_size and os.pread(fd,1,info.st_size-1)!=b'\n':data=b'\n'+data
+        while data:
+            count=os.write(fd,data)
+            require(count>0,'Audit append failed.')
+            data=data[count:]
+        os.fsync(fd)
+    finally:os.close(fd)
+    fd=os.open(state,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+
+def audit_history(state):
+    entries=[]
+    for path in (state/'audit.previous.ndjson',state/'audit.ndjson'):
+        if not path.exists():continue
+        info=path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600 and info.st_size<=MAX_AUDIT_BYTES,'Untrusted audit history.')
+        for line in path.read_bytes().splitlines()[-100:]:
+            try:
+                item=strict_json(line)
+                entries.append({'whenUtc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(item['when'])),
+                                'event':item['event'],'actor':item['actor'],'changeId':item['changeId']})
+            except (Rejected,ValueError,TypeError,KeyError,OverflowError,OSError):
+                continue  # Preserve truncated local evidence; do not expose invalid content.
+    return {'events':entries[-100:][::-1]}
+
+
+class SafeApply:
+    def __init__(self, backend, state=STATE, clock=time.monotonic, wall=time.time, boot=boot_id):
+        self.backend, self.state, self.clock, self.wall, self.boot = backend, state, clock, wall, boot
+        self.journal = state/'pending.json'
+        self.plans = {}
+
+    def record(self,action,actor,change_id,required=True,**detail):
+        record={'when':self.wall(),'event':action,'actor':actor,'changeId':change_id,**detail}
+        try:persist_audit(self.state,record)
+        except (OSError,Rejected):
+            audit('audit-persist-failed',actor,change_id,failedEvent=action)
+            if required:raise Rejected('Persistent audit storage unavailable; refusing mutation.')
+        print(json.dumps(record,sort_keys=True),flush=True)
+
+    @contextlib.contextmanager
+    def lock(self):
+        with (self.state/'lock').open('a+b') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
+    def pending(self):
+        if not self.journal.exists():
+            return None
+        require(self.journal.stat().st_size <= 6*MAX_FILE, 'Rollback journal requires local recovery.')
+        return strict_json(self.journal.read_bytes())
+
+    def save(self, pending):
+        write_atomic(self.journal, json.dumps(pending,separators=(',',':')).encode())
+
+    def clear(self):
+        self.journal.unlink()
+        fd = os.open(self.state, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def recover(self, force=False):
+        pending = self.pending()
+        if pending and (force or pending['boot'] != self.boot() or pending['deadline'] <= self.clock()):
+            try:
+                self.backend.restore(pending['snapshot'])
+                require(self.backend.status() == pending['before'], 'Rollback rule inventory differs from original.')
+            except Exception:
+                self.record('rollback-failed',pending['actor'],pending['changeId'],required=False)
+                raise
+            self.record('rolled-back',pending['actor'],pending['changeId'],required=False,before=pending['before'])
+            self.clear()
+            return True
+        return False
+
+    def preview(self, actor, request):
+        keys(request, ('operation','index','rule'))
+        operation, index, input_rule = request['operation'],request['index'],request['rule']
+        require(operation in ('create','update','delete'), 'Unsupported operation.')
+        require(not self.pending(), 'A firewall changeset is already pending.')
+        lines = self.backend.status()
+        snapshot = self.backend.snapshot()
+        protected = self.backend.protected_ports()
+        parsed = [parse_rule(line) for line in lines]
+        if operation == 'create':
+            require(index is None, 'Create must not specify a rule index.')
+            require(len(lines) < MAX_RULES, 'Maximum supported rules reached.')
+        else:
+            require(type(index) is int and 1 <= index <= len(lines), 'Invalid rule index.')
+            selected = parsed[index-1]
+            require(selected is not None, 'Rule is not a supported simple inbound TCP/UDP rule.')
+            normalized_rule(selected, protected)
+        if operation == 'delete':
+            require(input_rule is None, 'Delete must not include a new rule.')
+            rule = None
+        else:
+            rule = normalized_rule(input_rule, protected)
+            if operation == 'update':
+                require(rule['family'] == parsed[index-1]['family'], 'Changing address family requires separate delete and create.')
+                require(rule != parsed[index-1], 'Replacement rule is unchanged.')
+            for i, existing in enumerate(parsed,1):
+                if i == index or existing is None:
+                    continue
+                require(not overlaps(rule,existing), 'Overlapping supported rule detected. Resolve conflict manually.')
+        self.backend.validate_syntax(operation,rule,index,lines)
+        require(self.backend.snapshot()==snapshot and self.backend.status()==lines,'Firewall changed during preflight. Preview again.')
+        now = self.clock()
+        self.plans = {k:v for k,v in self.plans.items() if v['expires'] > now}
+        require(len(self.plans) < 64, 'Too many active previews. Wait and retry.')
+        change_id = secrets.token_hex(24)
+        self.plans[change_id] = dict(actor=actor, operation=operation,index=index,rule=rule,
+                                     expires=now+PREVIEW_SECONDS, fingerprint=fingerprint(snapshot,lines))
+        return {'changeId':change_id,'operation':operation,'before':lines[index-1] if index else None,
+                'after':rule,'expiresIn':PREVIEW_SECONDS,'rollbackSeconds':ROLLBACK_SECONDS,
+                'protectedPorts':sorted(protected),'warning':'Only simple inbound rules are editable. Verify external reachability before confirmation; out-of-band access required.'}
+
+    def apply(self, actor, change_id):
+        require(not self.pending(), 'A firewall changeset is already pending.')
+        require(change_id in self.plans, 'Preview expired or invalid.')
+        plan = self.plans.pop(change_id)
+        require(plan['actor']==actor and plan['expires'] > self.clock(), 'Preview expired or invalid.')
+        before = self.backend.status()
+        snapshot = self.backend.snapshot()
+        require(fingerprint(snapshot,before)==plan['fingerprint'], 'Firewall changed since preview. Preview again.')
+        # Re-evaluate current protected ports immediately before mutation.
+        protected = self.backend.protected_ports()
+        index, rule, operation = plan['index'],plan['rule'],plan['operation']
+        if index:
+            normalized_rule(parse_rule(before[index-1]), protected)
+        if rule:
+            normalized_rule(rule, protected)
+        pending = dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
+                       deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None)
+        self.save(pending)  # Durable pre-image BEFORE first host mutation.
+        try:
+            self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,before=before)
+            self.backend.apply(operation, rule, index,before)
+            after = self.backend.status()
+            expected = [parse_rule(line) for line in before]
+            if operation=='delete':
+                expected.pop(index-1)
+            elif operation=='update':
+                expected[index-1]=rule
+            else:
+                # IPv4 rules are displayed before IPv6 regardless of creation order.
+                insert_at = next((i for i,line in enumerate(before) if line_family(line)==6),len(before)) if rule['family']==4 else len(before)
+                expected.insert(insert_at, rule)
+            actual = [parse_rule(line) for line in after]
+            require(actual==expected, 'Unexpected resulting rule order or contents; rolling back.')
+            # Unparsed existing rules may not change either (ignore numbering only).
+            strip = lambda line: re.sub(r'^\[\s*\d+\]\s*','',line)
+            require([strip(line) for line in before if parse_rule(line) is None]==[strip(line) for line in after if parse_rule(line) is None], 'Unmanaged rules changed; rolling back.')
+            pending['after'] = after
+            pending['afterFingerprint'] = fingerprint(self.backend.snapshot(),after)
+            self.save(pending)
+            require(self.clock()<pending['deadline'], 'Apply exceeded confirmation window.')
+            self.record('applied-pending',actor,change_id,after=after)
+            return self.public_pending(pending)
+        except Exception:
+            self.recover(force=True)
+            raise
+
+    @staticmethod
+    def public_pending(pending):
+        if not pending:
+            return {'pending':False}
+        return {key:pending[key] for key in ('changeId','actor','deadlineUtc','before','after')} | {'pending':True}
+
+    def confirm(self, actor, change_id):
+        pending = self.pending()
+        require(pending and pending['changeId']==change_id and pending['actor']==actor, 'No matching pending change for this administrator.')
+        require(pending.get('afterFingerprint') and pending['deadline'] > self.clock() and pending['boot']==self.boot(), 'Confirmation window expired.')
+        if fingerprint(self.backend.snapshot(),self.backend.status()) != pending['afterFingerprint']:
+            self.recover(force=True)
+            raise Rejected('Firewall drifted during confirmation; rolled back.')
+        self.record('confirm-validated',actor,change_id,after=pending['after'])
+        self.clear()
+        self.record('confirmed',actor,change_id,required=False,after=pending['after'])
+        return {'pending':False}
+
+    def dispatch(self, actor, request):
+        with self.lock():
+            self.recover()
+            op = request.get('op')
+            if op=='preview':
+                keys(request, ('op','actor','change'))
+                return self.preview(actor,request['change'])
+            if op=='status':
+                keys(request, ('op','actor'))
+                return self.public_pending(self.pending())
+            if op=='history':
+                keys(request, ('op','actor'))
+                return audit_history(self.state)
+            keys(request, ('op','actor','changeId'))
+            change_id = request['changeId']
+            require(isinstance(change_id,str) and re.fullmatch('[0-9a-f]{48}',change_id), 'Invalid changeset ID.')
+            if op=='apply':
+                return self.apply(actor,change_id)
+            if op=='confirm':
+                return self.confirm(actor,change_id)
+            if op=='rollback':
+                pending = self.pending()
+                require(pending and pending['changeId']==change_id, 'No matching pending change.')
+                self.recover(force=True)  # Any authorized admin may make host safer by cancelling.
+                return {'pending':False}
+            raise Rejected('Unsupported agent operation.')
+
+
+def local_record(path,name):
+    with pathlib.Path(path).open(encoding='utf-8') as stream:
+        for line in stream:
+            if line.startswith(name+':'):
+                return line.rstrip('\n').split(':')
+    return None
+
+
+def authorize_actor(actor, passwd_path='/etc/passwd', group_path='/etc/group', shadow_path='/etc/shadow'):
+    require(isinstance(actor,str) and len(actor)<=32 and re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}\$?',actor), 'Invalid administrator identity.')
+    # Match the API's explicit local files, not unrelated NSS/LDAP identities.
+    account=local_record(passwd_path,actor)
+    admin=local_record(group_path,'wallforge-admin')
+    require(account is not None and len(account)==7 and admin is not None and len(admin)==4,'Administrator is not authorized.')
+    uid,gid,admin_gid=int(account[2]),int(account[3]),int(admin[2])
+    require(1000<=uid!=65534 and (gid==admin_gid or actor in admin[3].split(',')), 'Administrator is not authorized.')
+    # The unprivileged API does not read shadow; privileged mutations re-check local account state.
+    # Only the matching entry is retained briefly; never emit/persist password hash.
+    record=local_record(shadow_path,actor)
+    require(record is not None and len(record)>=8 and record[1] and record[1][0] not in '!*', 'Administrator account is locked or unavailable.')
+    record[1]=''
+    today=int(time.time()//86400)
+    require(not record[7] or int(record[7])<0 or int(record[7])>today, 'Administrator account is expired.')
+    require(not record[2] or int(record[2])!=0, 'Administrator password change required.')
+    require(not record[2] or not record[4] or int(record[4])<0 or int(record[2])+int(record[4])>=today, 'Administrator password is expired.')
+
+
+def read_request(conn):
+    data = b''
+    deadline=time.monotonic()+2
+    while b'\n' not in data and len(data) <= MAX_MESSAGE:
+        remaining=deadline-time.monotonic()
+        require(remaining>0,'Request read deadline exceeded.')
+        conn.settimeout(remaining)
+        chunk = conn.recv(min(4096,MAX_MESSAGE+1-len(data)))
+        if not chunk:
+            break
+        data += chunk
+    require(data.endswith(b'\n') and data.count(b'\n')==1 and len(data)<=MAX_MESSAGE, 'Invalid or oversized request.')
+    request = strict_json(data)
+    require(isinstance(request,dict), 'Invalid request.')
+    return request
+
+
+def serve(agent):
+    uid = pwd.getpwnam('wallforge-api').pw_uid
+    gid = grp.getgrnam('wallforge-api').gr_gid
+    SOCKET.parent.mkdir(mode=0o750,exist_ok=True)
+    os.chown(SOCKET.parent,0,gid)
+    os.chmod(SOCKET.parent,0o750)
+    SOCKET.unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as server:
+        server.bind(str(SOCKET))
+        os.chown(SOCKET,0,gid)
+        os.chmod(SOCKET,0o660)
+        server.listen(8)
+        server.settimeout(1)
+        while True:
+            try:
+                with agent.lock():
+                    agent.recover()
+            except Exception:
+                audit('watchdog-recovery-failed','system','')
+            try:
+                conn,_ = server.accept()
+            except socket.timeout:
+                continue
+            with conn:
+                conn.settimeout(2)
+                try:
+                    _,peer_uid,_ = struct.unpack('3i',conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+                    require(peer_uid==uid, 'Unauthorized agent peer.')
+                    request=read_request(conn)
+                    actor=request.get('actor')
+                    authorize_actor(actor)
+                    result={'ok':True,'data':agent.dispatch(actor,request)}
+                except (Rejected,ValueError,TypeError,KeyError,socket.timeout,UnicodeError) as exc:
+                    result={'ok':False,'error':str(exc) if isinstance(exc,Rejected) else 'Invalid request.'}
+                except Exception:
+                    audit('agent-error','system','')
+                    result={'ok':False,'error':'Agent error; see local journal. Pending rollback remains protected.'}
+                try:
+                    conn.sendall(json.dumps(result,separators=(',',':')).encode()+b'\n')
+                except OSError:
+                    pass  # Disconnect cannot cancel a pending rollback.
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--recover',action='store_true')
+    mode.add_argument('--recover-now',action='store_true')
+    mode.add_argument('--restore-before-ufw',action='store_true')
+    options=parser.parse_args()
+    if os.geteuid()!=0:
+        raise SystemExit('WallForge safe apply agent requires root.')
+    os.umask(0o077)
+    STATE.mkdir(mode=0o700,exist_ok=True)
+    info=STATE.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid==0 and stat.S_IMODE(info.st_mode)==0o700,'Untrusted rollback state directory.')
+    agent=SafeApply(Backend())
+    with agent.lock():
+        if options.restore_before_ufw:
+            pending=agent.pending()
+            if pending and pending['boot']!=agent.boot():
+                agent.backend.restore_files(pending['snapshot'])
+                agent.record('boot-preimage-restored',pending['actor'],pending['changeId'],required=False)
+            # Keep journal until live UFW status is checked by agent/recovery after boot.
+            return
+        agent.recover(force=not options.recover)  # restart restores unconfirmed work immediately.
+    if not options.recover and not options.recover_now:
+        serve(agent)
+
+if __name__=='__main__':
+    main()

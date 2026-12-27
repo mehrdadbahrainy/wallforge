@@ -1,0 +1,53 @@
+name: Safe Apply regressions
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  agent-unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests/agent -v
+      - run: python3 -m py_compile ops/agent/wallforge-agent.py tests/e2e/safe-apply-native.py
+      - run: bash -n ops/ubuntu/install.sh
+  api-managed-heap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet run -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -- --managed-heap
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api-managed-heap-report
+          path: managed-heap-report.json
+          if-no-files-found: warn
+  production-browser-memory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm install --no-save --package-lock=false playwright@1.58.2
+      - run: npx playwright install --with-deps chromium
+      - run: node safe-apply-browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: safe-apply-browser-memory
+          path: frontend/safe-apply-browser-report.json
+          if-no-files-found: warn

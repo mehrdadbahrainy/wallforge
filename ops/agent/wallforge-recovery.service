@@ -1,0 +1,19 @@
+[Unit]
+Description=WallForge independent unconfirmed firewall changeset recovery
+After=ufw.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/wallforge-agent.py --recover
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/etc/ufw /var/lib/wallforge-agent
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

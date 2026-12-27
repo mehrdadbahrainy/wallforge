@@ -18,3 +18,12 @@
 
 @media(min-width:701px) and (max-width:1000px){.header-context,.header-session-note{display:none}.header-controls{gap:18px}}
 @media(max-width:350px){.brand-logo{width:128px}.account-name{max-width:62px}.environment{padding:6px 8px}}
+
+.safe-apply-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin:16px 0; }
+.safe-apply-fields label { display:grid; gap:4px; }
+.safe-apply select { width:100%; min-width:0; padding:8px; border:1px solid #718096; border-radius:4px; background:inherit; color:inherit; }
+.safe-apply option {color:#121826;background:#fff;}
+.safe-apply input[type=checkbox] {width:auto; margin:0 6px;}
+.safe-apply .button { margin:6px; }
+
+.audit-id { overflow-wrap:anywhere; }

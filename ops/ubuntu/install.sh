@@ -10,9 +10,14 @@ test -x api/WallForge.Api
 test -f api/wwwroot/index.html
 test -f wallforge-api.service
 test -f wallforge-pam-auth
+test -f wallforge-agent.py
+test -f wallforge-agent.service
+test -f wallforge-recovery.service
+test -f wallforge-recovery.timer
+test -f wallforge-boot-recovery.service
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends ca-certificates sudo ufw libpam0g libpam-modules libpam-runtime openssl libicu74 libssl3t64 zlib1g libgssapi-krb5-2
+apt-get install -y --no-install-recommends ca-certificates sudo ufw libpam0g libpam-modules libpam-runtime openssl libicu74 libssl3t64 zlib1g libgssapi-krb5-2 python3 iproute2
 visudo -cf sudoers-wallforge
 groupadd --system --force wallforge-admin
 groupadd --system --force wallforge-viewer
@@ -20,7 +25,21 @@ if ! id wallforge-api >/dev/null 2>&1; then
   useradd --system --user-group --home-dir /var/lib/wallforge --shell /usr/sbin/nologin wallforge-api
 fi
 [[ $(id -u wallforge-api) -gt 0 && $(id -u wallforge-api) -lt 1000 && $(id -gn wallforge-api) == wallforge-api ]] || { echo 'Conflicting service account'; exit 1; }
+## Refuse upgrade if a pending changeset has not been rolled back; leave current service running.
+if [[ -e /var/lib/wallforge-agent/pending.json ]]; then
+  echo "A firewall changeset is pending. Cancel or wait for rollback before upgrade." >&2
+  exit 1
+fi
 systemctl stop wallforge-api.service 2>/dev/null || true
+systemctl stop wallforge-recovery.timer wallforge-agent.service 2>/dev/null || true
+# A request may have raced the first check. Recover with the installed agent before replacing it.
+if [[ -e /var/lib/wallforge-agent/pending.json ]]; then
+  if ! /usr/bin/python3 -I /usr/local/libexec/wallforge-agent.py --recover-now; then
+    systemctl start wallforge-agent.service wallforge-recovery.timer wallforge-api.service || true
+    echo 'Upgrade refused: rollback requires local recovery.' >&2
+    exit 1
+  fi
+fi
 install -d -o root -g root -m 0755 /opt/wallforge /opt/wallforge/api /usr/local/libexec
 cp -a api/. /opt/wallforge/api/
 chown -R root:root /opt/wallforge/api
@@ -39,8 +58,17 @@ test -f /opt/wallforge/tls/localhost.crt
 chown root:wallforge-api /opt/wallforge/tls/localhost.key /opt/wallforge/tls/localhost.crt
 chmod 0640 /opt/wallforge/tls/localhost.key
 chmod 0644 /opt/wallforge/tls/localhost.crt
+install -d -o root -g root -m 0700 /var/lib/wallforge-agent
+install -o root -g root -m 0755 wallforge-agent.py /usr/local/libexec/wallforge-agent.py
+for unit in wallforge-agent.service wallforge-recovery.service wallforge-recovery.timer wallforge-boot-recovery.service; do
+  install -o root -g root -m 0644 "$unit" "/etc/systemd/system/$unit"
+done
 install -o root -g root -m 0644 wallforge-api.service /etc/systemd/system/wallforge-api.service
 systemctl daemon-reload
+systemctl enable wallforge-boot-recovery.service
+systemctl enable --now wallforge-agent.service wallforge-recovery.timer
+for i in $(seq 1 30); do [[ -S /run/wallforge-agent/control.sock ]] && break; sleep 1; done
+test -S /run/wallforge-agent/control.sock
 systemctl enable --now wallforge-api.service
 echo 'WallForge listens only on https://127.0.0.1:5443. No firewall rules or login accounts were changed.'
 echo 'Explicitly authorize an existing local non-system user in wallforge-admin or wallforge-viewer.'

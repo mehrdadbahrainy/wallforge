@@ -10,3 +10,9 @@
 *.db
 .env
 .DS_Store
+
+**/__pycache__/
+**/.wallforge-component-tests/
+
+managed-heap-report.json
+safe-apply-browser-report.json

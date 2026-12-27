@@ -1,0 +1,161 @@
+import importlib.util
+import pathlib
+import tempfile
+import unittest
+import copy
+import time
+
+spec=importlib.util.spec_from_file_location('agent',pathlib.Path(__file__).parents[2]/'ops/agent/wallforge-agent.py')
+a=importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
+
+
+def rule(port=18080,family=4,action='allow'):
+    net='0.0.0.0/0' if family==4 else '::/0'
+    return dict(family=family,action=action,protocol='tcp',source=net,destination=net,portStart=port,portEnd=port)
+
+
+class Backend:
+    def __init__(self):self.list=[rule(22)];self.failure=False;self.drift=False;self.restore_failure=False
+    def status(self):
+        def line(i,r):
+            v6=' (v6)' if r['family']==6 else ''
+            return f"[{i:2}] {r['portStart']}/{r['protocol']}{v6}     {r['action'].upper()} IN    Anywhere{v6}"
+        return [line(i,r) for i,r in enumerate(self.list,1)]
+    def snapshot(self):return {'rules':copy.deepcopy(self.list)}
+    def protected_ports(self):return {22,2222,5443}
+    def validate_syntax(self,op,r,index,before):return None
+    def apply(self,op,r,index,before):
+        if op=='create':self.list.append(r)
+        elif op=='update':self.list[index-1]=r
+        else:self.list.pop(index-1)
+        if self.failure:raise a.Rejected('simulated failure after mutation')
+        if self.drift:self.list.append(rule(7777))
+    def restore(self,snapshot):
+        if self.restore_failure:raise a.Rejected('simulated restore failure')
+        self.list=copy.deepcopy(snapshot['rules'])
+
+
+class SafeApplyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.backend=Backend();self.now=10;self.boot='boot-a'
+        self.agent=a.SafeApply(self.backend,pathlib.Path(self.temp.name),lambda:self.now,lambda:1000+self.now,lambda:self.boot)
+    def tearDown(self):self.temp.cleanup()
+    def preview(self,r=None,op='create',index=None,actor='alice'):
+        return self.agent.dispatch(actor,{'op':'preview','actor':actor,'change':{'operation':op,'index':index,'rule':r}})
+    def change(self,op,cid,actor='alice'):
+        return self.agent.dispatch(actor,{'op':op,'actor':actor,'changeId':cid})
+    def apply(self,r=None):
+        p=self.preview(r or rule());return p['changeId'],self.change('apply',p['changeId'])
+    def test_create_confirm_and_delete(self):
+        cid,p=self.apply();self.assertTrue(p['pending']);self.assertEqual(len(self.backend.list),2)
+        self.assertFalse(self.change('confirm',cid)['pending']);self.assertFalse(self.agent.journal.exists())
+        p=self.preview(None,'delete',2);self.change('apply',p['changeId']);self.change('confirm',p['changeId'])
+        self.assertEqual(self.backend.list,[rule(22)])
+    def test_update_and_durable_automatic_rollback(self):
+        self.backend.list.append(rule());p=self.preview(rule(18081),'update',2)
+        self.change('apply',p['changeId']);self.assertEqual(self.backend.list[-1],rule(18081))
+        self.now+=91
+        other=a.SafeApply(self.backend,pathlib.Path(self.temp.name),lambda:self.now,lambda:1000+self.now,lambda:self.boot)
+        with other.lock():self.assertTrue(other.recover())
+        self.assertEqual(self.backend.list[-1],rule());self.assertFalse(other.journal.exists())
+    def test_reboot_rollback(self):
+        self.apply();self.boot='boot-b';self.assertTrue(self.agent.recover());self.assertEqual(len(self.backend.list),1)
+    def test_restore_failure_retains_journal(self):
+        self.apply();self.now+=91;self.backend.restore_failure=True
+        with self.assertRaises(a.Rejected):self.agent.recover()
+        self.assertTrue(self.agent.journal.exists());self.backend.restore_failure=False
+        self.assertTrue(self.agent.recover());self.assertFalse(self.agent.journal.exists())
+    def test_expires_and_actor_binding(self):
+        p=self.preview(rule());self.now+=121
+        with self.assertRaises(a.Rejected):self.change('apply',p['changeId'])
+        p=self.preview(rule())
+        with self.assertRaises(a.Rejected):self.change('apply',p['changeId'],'bob')
+        cid,_=self.apply()
+        with self.assertRaises(a.Rejected):self.change('confirm',cid,'bob')
+        self.change('rollback',cid,'bob');self.assertEqual(len(self.backend.list),1)
+    def test_one_pending_and_stale_preview(self):
+        p=self.preview(rule());q=self.preview(rule(18081));self.change('apply',p['changeId'])
+        with self.assertRaises(a.Rejected):self.change('apply',q['changeId'])
+        self.change('confirm',p['changeId'])
+        with self.assertRaises(a.Rejected):self.change('apply',q['changeId'])
+        self.assertEqual(len(self.backend.list),2)
+    def test_partial_apply_failure_rollback(self):
+        p=self.preview(rule());self.backend.failure=True
+        with self.assertRaises(a.Rejected):self.change('apply',p['changeId'])
+        self.assertEqual(self.backend.list,[rule(22)]);self.assertFalse(self.agent.journal.exists())
+    def test_unexpected_postimage_restored(self):
+        p=self.preview(rule());self.backend.drift=True
+        with self.assertRaises(a.Rejected):self.change('apply',p['changeId'])
+        self.assertEqual(len(self.backend.list),1)
+    def test_confirm_detects_drift(self):
+        cid,_=self.apply();self.backend.list.append(rule(7777))
+        with self.assertRaises(a.Rejected):self.change('confirm',cid)
+        self.assertEqual(len(self.backend.list),1)
+    def test_protected_ports_and_conflicts(self):
+        for port in (22,2222,5443):
+            with self.assertRaises(a.Rejected):self.preview(rule(port))
+        with self.assertRaises(a.Rejected):self.preview(None,'delete',1)
+        with self.assertRaises(a.Rejected):self.preview(rule(18080),'update',1)
+        self.backend.list.append(rule())
+        with self.assertRaises(a.Rejected):self.preview(rule(action='deny'))
+    def test_strict_validation_and_ipv6(self):
+        for field,value in [('family',True),('protocol','tcp;sh'),('source','1.2.3.4;echo'),('destination','::1'),('portStart',True),('portEnd',99999),('action','delete')]:
+            with self.subTest(field=field),self.assertRaises(a.Rejected):self.preview(dict(rule(),**{field:value}))
+        with self.assertRaises(a.Rejected):self.preview(dict(rule(),unknown='any'))
+        cid,_=self.apply(rule(18080,6));self.change('confirm',cid);self.assertEqual(self.backend.list[-1],rule(18080,6))
+    def test_ufw_argv_exactly_scoped(self):
+        self.assertEqual(a.Backend.commands('create',rule(),None),[['allow','in','proto','tcp','from','0.0.0.0/0','to','0.0.0.0/0','port','18080']])
+        self.assertEqual(a.Backend.commands('delete',None,2),[['--force','delete','2']])
+        self.assertEqual(a.Backend.commands('update',rule(18081),2),[['--force','delete','2'],['insert','2','allow','in','proto','tcp','from','0.0.0.0/0','to','0.0.0.0/0','port','18081']])
+    def test_replace_tail_uses_family_append(self):
+        lines=['[ 1] 22/tcp   ALLOW IN   Anywhere','[ 2] 18080/tcp   ALLOW IN   Anywhere','[ 3] 22/tcp (v6)   ALLOW IN   Anywhere (v6)']
+        self.assertTrue(a.Backend.append_replacement('update',rule(18081),2,lines))
+        self.assertFalse(a.Backend.append_replacement('update',rule(18081),1,lines))
+        self.assertEqual(a.Backend.commands('update',rule(18081),2,True),[['--force','delete','2'],['allow','in','proto','tcp','from','0.0.0.0/0','to','0.0.0.0/0','port','18081']])
+    def test_parser(self):
+        self.assertEqual(a.parse_rule('[ 2] 192.0.2.10 8000:8002/tcp   ALLOW IN   198.51.100.0/24'),dict(rule(8000),destination='192.0.2.10/32',source='198.51.100.0/24',portEnd=8002))
+        self.assertIsNone(a.parse_rule('[ 1] OpenSSH    ALLOW IN   Anywhere'))
+        self.assertIsNone(a.parse_rule('[ 1] 445/tcp    ALLOW IN   Anywhere # comment'))
+        self.assertEqual(a.parse_rule('[ 1] 18080/tcp (v6)   ALLOW IN   Anywhere (v6)'),rule(18080,6))
+        self.assertEqual(a.parse_rule('[ 1] 2001:db8::1 18080/tcp   ALLOW IN   2001:db8::2'),dict(rule(18080,6),destination='2001:db8::1/128',source='2001:db8::2/128'))
+        self.assertEqual(a.parse_rule('[ 1] 2001:db8:aa:bb:cc:dd:ee:ff 18080/tcp ALLOW IN   2001:db8::2'),dict(rule(18080,6),destination='2001:db8:aa:bb:cc:dd:ee:ff/128',source='2001:db8::2/128'))
+    def test_actual_local_role_and_shadow_boundary(self):
+        root=pathlib.Path(self.temp.name);passwd=root/'passwd';group=root/'group';shadow=root/'shadow';today=int(time.time()//86400)
+        passwd.write_text('alice:x:1001:1001::/home/alice:/bin/bash\nbob:x:1002:1002::/home/bob:/bin/bash\nroot:x:0:0::/root:/bin/bash\n')
+        group.write_text('wallforge-admin:x:1988:alice\n')
+        shadow.write_text(f'alice:$6$fixture:{today}:0:99999:7:::\nbob:$6$fixture:{today}:0:99999:7:::\n')
+        a.authorize_actor('alice',passwd,group,shadow)
+        for user in ('bob','root','missing','bad;argument'):
+            with self.assertRaises(a.Rejected):a.authorize_actor(user,passwd,group,shadow)
+        shadow.write_text(f'alice:!$6$fixture:{today}:0:99999:7:::\n')
+        with self.assertRaises(a.Rejected):a.authorize_actor('alice',passwd,group,shadow)
+        shadow.write_text(f'alice:$6$fixture:{today}:0:99999:7::{today}:\n')
+        with self.assertRaises(a.Rejected):a.authorize_actor('alice',passwd,group,shadow)
+        shadow.write_text(f'alice:$6$fixture:{today-10}:0:2:7:::\n')
+        with self.assertRaises(a.Rejected):a.authorize_actor('alice',passwd,group,shadow)
+    def test_persistent_history_and_storage_denial(self):
+        cid,_=self.apply();self.change('confirm',cid)
+        path=pathlib.Path(self.temp.name)/'audit.ndjson'
+        self.assertEqual(path.stat().st_mode&0o777,0o600)
+        history=self.agent.dispatch('alice',{'op':'history','actor':'alice'})['events']
+        self.assertTrue(any(x['changeId']==cid and x['event']=='confirmed' for x in history))
+        self.assertTrue(all(set(x)=={'whenUtc','event','actor','changeId'} for x in history))
+        old=list(self.backend.list);path.unlink();path.symlink_to(pathlib.Path(self.temp.name)/'unexpected')
+        p=self.preview(rule(18081))
+        with self.assertRaises(a.Rejected):self.change('apply',p['changeId'])
+        self.assertEqual(self.backend.list,old)
+    def test_bounded_audit_rotation(self):
+        old=a.MAX_AUDIT_BYTES;a.MAX_AUDIT_BYTES=512
+        try:
+            for i in range(20):a.persist_audit(pathlib.Path(self.temp.name),{'when':i,'event':'test','actor':'alice','changeId':str(i)})
+            root=pathlib.Path(self.temp.name);self.assertLessEqual((root/'audit.ndjson').stat().st_size,512)
+            self.assertLessEqual((root/'audit.previous.ndjson').stat().st_size,512)
+            self.assertEqual(a.audit_history(root)['events'][0]['changeId'],'19')
+        finally:a.MAX_AUDIT_BYTES=old
+    def test_json_duplicate_keys(self):
+        with self.assertRaises(a.Rejected):a.strict_json('{"op":"apply","op":"confirm"}')
+    def test_lock_and_atomic_snapshot(self):
+        cid,_=self.apply();self.assertEqual(self.agent.journal.stat().st_mode&0o777,0o600)
+        self.assertEqual(self.agent.pending()['changeId'],cid)
+
+if __name__=='__main__':unittest.main()

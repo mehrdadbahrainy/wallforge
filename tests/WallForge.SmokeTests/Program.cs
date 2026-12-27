@@ -1,5 +1,11 @@
 using Microsoft.Extensions.DependencyInjection;
 using WallForge.Api;
+using System.Net.Sockets;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Microsoft.AspNetCore.Hosting;
+using System.Diagnostics;
+using System.Text.Json;
 var count = 0;
 void Verify(bool condition, string message)
 {
@@ -13,6 +19,7 @@ if (args.Contains("--platform-coverage"))
     var status = await new UfwInspector().GetStatusAsync(CancellationToken.None);
     Verify(!OperatingSystem.IsLinux() && !status.Available && status.Status == "unsupported", "unsupported operating system returns safe firewall result");
     Verify(!await new PamAuthenticator().AuthenticateAsync("alex", "test-only", CancellationToken.None), "unsupported operating system rejects PAM");
+    Verify(await new SafeApplyClient().RequestAsync(new {op="status"},CancellationToken.None) is IStatusCodeHttpResult {StatusCode:503},"unsupported operating system rejects Safe Apply");
     return;
 }
 Verify(!LinuxUserNames.IsValid("root"), "root is denied");
@@ -62,6 +69,46 @@ if (repo is null) throw new InvalidOperationException("WallForge source root not
 var apiRoot = Path.Combine(repo.FullName, "src", "WallForge.Api");
 Environment.SetEnvironmentVariable("ASPNETCORE_TEST_CONTENTROOT_WALLFORGE_API", apiRoot);
 Environment.SetEnvironmentVariable("DOTNET_TEST_CONTENTROOT_WALLFORGE_API", apiRoot);
+if(args.Contains("--managed-heap"))
+{
+    // In-process real ASP.NET request pipeline; managed retention isolated from native RSS test.
+    var dir=Path.Combine(Path.GetTempPath(),"wf-memory-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
+    try
+    {
+        var passwd=Path.Combine(dir,"passwd");var group=Path.Combine(dir,"group");
+        File.WriteAllText(passwd,string.Join('\n',Enumerable.Range(0,100).Select(i=>$"wf{i}:x:{1000+i}:{1000+i}::/home/wf{i}:/bin/bash")));
+        File.WriteAllText(group,"wallforge-admin:x:1988:wf0\n"+string.Join('\n',Enumerable.Range(1,49).Select(i=>$"group{i}:x:{2000+i}:wf{i}")));
+        using var rootFactory=new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
+        using var factory=rootFactory.WithWebHostBuilder(builder=>builder.ConfigureServices(services=>services.AddSingleton(new LocalAccountStore(passwd,group))).ConfigureLogging(logging=>logging.ClearProviders()));
+        using var client=factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions{BaseAddress=new Uri("https://localhost"),AllowAutoRedirect=false,HandleCookies=false});
+        var options=factory.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
+        var identity=new System.Security.Claims.ClaimsIdentity(new[]{new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name,"wf0")},"WallForgeCookie");
+        var props=new Microsoft.AspNetCore.Authentication.AuthenticationProperties{IssuedUtc=DateTimeOffset.UtcNow,ExpiresUtc=DateTimeOffset.UtcNow.AddMinutes(10)};
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Cookie","__Host-wallforge-session="+options.TicketDataFormat.Protect(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(new System.Security.Claims.ClaimsPrincipal(identity),props,"WallForgeCookie")));
+        var routes=new[]{"/api/health","/api/auth/me","/api/host/users","/api/audit"};
+        var samples=new List<(int Wave,long Retained,long Heap,long Private,long Working)>();var times=new List<double>();
+        using var process=Process.GetCurrentProcess();
+        for(int wave=0;wave<7;wave++)
+        {
+            for(int i=0;i<100;i++) foreach(var route in routes)
+            {
+                var start=Stopwatch.GetTimestamp();using var response=await client.GetAsync(route);
+                response.EnsureSuccessStatusCode();_ = await response.Content.ReadAsByteArrayAsync();
+                if(wave>0)times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            }
+            GC.Collect(2,GCCollectionMode.Forced,blocking:true,compacting:true);GC.WaitForPendingFinalizers();GC.Collect(2,GCCollectionMode.Forced,blocking:true,compacting:true);
+            process.Refresh();samples.Add((wave,GC.GetTotalMemory(false),GC.GetGCMemoryInfo().HeapSizeBytes,process.PrivateMemorySize64,process.WorkingSet64));
+        }
+        var sorted=times.Order().ToArray();var p95=sorted[(int)Math.Ceiling(sorted.Length*0.95)-1];
+        var report=new{description="ASP.NET HTTPS TestServer with 100 synthetic users and 50 groups, 7 waves x 400 requests, first wave warmup, two full compacting GCs after each wave; native guest PSS/private dirty measured separately",measuredRequests=times.Count,p95Ms=p95,samples=samples.Select(x=>new{wave=x.Wave,managedRetainedBytes=x.Retained,managedHeapBytes=x.Heap,privateBytes=x.Private,workingSetBytes=x.Working})};
+        var output=JsonSerializer.Serialize(report,new JsonSerializerOptions{WriteIndented=true});Console.WriteLine(output);File.WriteAllText("managed-heap-report.json",output);
+        Verify(samples[^1].Retained-samples[1].Retained<4*1024*1024,"managed retained bytes remain bounded after forced GC");
+        Verify(samples.Skip(1).Take(3).Average(x=>x.Retained)+2*1024*1024>samples.TakeLast(3).Average(x=>x.Retained),"managed retained trend stays within 2 MiB budget");
+        Verify(samples[^1].Retained < 12*1024*1024,"absolute managed retained memory within 12 MiB budget");
+        Verify(p95<100,"in-process authenticated API p95 within 100ms budget");
+    }
+    finally{Directory.Delete(dir,true);}return;
+}
 using (var factory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>())
 using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
 {
@@ -71,7 +118,7 @@ using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.We
     var health = await client.GetAsync("/api/health");
     Verify(health.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS health endpoint");
     Verify(health.Headers.CacheControl?.NoStore == true, "API health no-store");
-    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit" })
+    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history" })
     {
         var response = await client.GetAsync(route);
         Verify(response.StatusCode == System.Net.HttpStatusCode.Unauthorized, "anonymous rejected: " + route);
@@ -144,6 +191,21 @@ try
         using var logout = await Send("/api/auth/logout", name, HttpMethod.Post);
         Verify(logout.StatusCode == System.Net.HttpStatusCode.BadRequest, "authenticated logout requires CSRF: " + name);
     }
+    using var viewerHistory = await Send("/api/host/firewall/changes/history", "bob");
+    Verify(viewerHistory.StatusCode == System.Net.HttpStatusCode.Forbidden, "viewer cannot read persistent firewall audit");
+    using var viewerPending = await Send("/api/host/firewall/changes/pending", "bob");
+    Verify(viewerPending.StatusCode == System.Net.HttpStatusCode.Forbidden, "viewer cannot read pending changeset");
+    foreach(var operation in new[]{"preview","apply","confirm","rollback"})
+    {
+        foreach(var name in new[]{"alex","bob"})
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post,"/api/host/firewall/changes/"+operation);
+            request.Headers.TryAddWithoutValidation("Cookie",Cookie(name));
+            request.Content = new StringContent("{\"changeId\":\"invalid\"}",System.Text.Encoding.UTF8,"application/json");
+            using var result=await client.SendAsync(request);
+            Verify(result.StatusCode==(name=="alex"?System.Net.HttpStatusCode.BadRequest:System.Net.HttpStatusCode.Forbidden), "Safe Apply role/CSRF gate: "+operation+" "+name);
+        }
+    }
     using var firewall = await Send("/api/host/firewall", "alex");
     Verify(firewall.IsSuccessStatusCode, "authenticated read-only firewall endpoint");
     using var snapshot = System.Text.Json.JsonDocument.Parse(await firewall.Content.ReadAsStringAsync());
@@ -175,6 +237,28 @@ try
     using var csrfJson = System.Text.Json.JsonDocument.Parse(await csrfResponse.Content.ReadAsStringAsync());
     var csrfToken = csrfJson.RootElement.GetProperty("token").GetString();
     var csrfCookie = csrfResponse.Headers.GetValues("Set-Cookie").First(x => x.StartsWith("__Host-wallforge-xsrf=", StringComparison.Ordinal)).Split(';')[0];
+    using var adminHistory = await Send("/api/host/firewall/changes/history", "alex");
+    Verify(adminHistory.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable, "authorized history endpoint fails closed without test agent");
+    using var adminPending = await Send("/api/host/firewall/changes/pending", "alex");
+    Verify(adminPending.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable, "authorized pending endpoint fails closed without test agent");
+    foreach(var operation in new[]{"preview","apply","confirm","rollback"})
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Post,"/api/host/firewall/changes/"+operation);
+        request.Headers.TryAddWithoutValidation("Cookie",sessionCookie+"; "+csrfCookie);
+        request.Headers.Add("X-WallForge-CSRF",csrfToken!);
+        var payload=operation=="preview"?"{\"operation\":\"create\"}":JsonSerializer.Serialize(new{changeId=new string('a',48)});
+        request.Content=new StringContent(payload,System.Text.Encoding.UTF8,"application/json");
+        using var response=await client.SendAsync(request);
+        Verify(response.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"valid CSRF reaches isolated unavailable broker: "+operation);
+    }
+    using(var request=new HttpRequestMessage(HttpMethod.Post,"/api/host/firewall/changes/apply"))
+    {
+        request.Headers.TryAddWithoutValidation("Cookie",sessionCookie+"; "+csrfCookie);
+        request.Headers.Add("X-WallForge-CSRF",csrfToken!);
+        request.Content=new StringContent("{\"changeId\":\"invalid\"}",System.Text.Encoding.UTF8,"application/json");
+        using var response=await client.SendAsync(request);
+        Verify(response.StatusCode==System.Net.HttpStatusCode.BadRequest,"invalid token rejected even with authorized CSRF");
+    }
     using var logoutRequest = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout");
     logoutRequest.Headers.TryAddWithoutValidation("Cookie", sessionCookie + "; " + csrfCookie);
     logoutRequest.Headers.Add("X-WallForge-CSRF", csrfToken!);
@@ -388,6 +472,44 @@ if (OperatingSystem.IsLinux())
         return false;
     }), CancellationToken.None);
     Verify(!refused.Available && refused.Status == "unavailable", "UFW process start refusal returns unavailable");
+}
+if(OperatingSystem.IsLinux())
+{
+    var path=Path.Combine(Path.GetTempPath(),"wf-socket-"+Guid.NewGuid().ToString("N"));
+    using var listener=new Socket(AddressFamily.Unix,SocketType.Stream,ProtocolType.Unspecified);
+    listener.Bind(new UnixDomainSocketEndPoint(path));listener.Listen(4);
+    var broker=new SafeApplyClient(path);
+    try
+    {
+        async Task<IResult> Exchange(string response)
+        {
+            var request=broker.RequestAsync(new {op="status",actor="alice"},CancellationToken.None);
+            using var peer=await listener.AcceptAsync();
+            using var stream=new NetworkStream(peer,false);
+            using var reader=new StreamReader(stream);
+            var line=await reader.ReadLineAsync();
+            Verify(line=="{\"op\":\"status\",\"actor\":\"alice\"}","fixed local agent JSON protocol");
+            await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(response));
+            peer.Shutdown(SocketShutdown.Send);
+            return await request;
+        }
+        Verify(await Exchange("{\"ok\":true,\"data\":{\"pending\":false}}\n") is IValueHttpResult {Value:System.Text.Json.JsonElement state} && !state.GetProperty("pending").GetBoolean(),"agent success response parsed");
+        Verify(await Exchange("{\"ok\":false,\"error\":\"conflict\"}\n") is IStatusCodeHttpResult {StatusCode:409},"agent conflict translated safely");
+        Verify(await Exchange("invalid\n") is IStatusCodeHttpResult {StatusCode:503},"invalid agent JSON fails closed");
+        Verify(await Exchange("{}\n") is IStatusCodeHttpResult {StatusCode:503},"missing agent protocol fields fail closed");
+        Verify(await Exchange("partial") is IStatusCodeHttpResult {StatusCode:503},"truncated agent protocol fails closed");
+        var first=broker.RequestAsync(new {op="status",actor="alice"},CancellationToken.None);
+        using(var peer=await listener.AcceptAsync())
+        {
+            Verify(await broker.RequestAsync(new {op="status",actor="bob"},CancellationToken.None) is IStatusCodeHttpResult {StatusCode:409},"parallel broker requests are bounded");
+            peer.Shutdown(SocketShutdown.Both);
+        }
+        Verify(await first is IStatusCodeHttpResult {StatusCode:503},"interrupted broker request fails closed");
+        var large=broker.RequestAsync(new {large=new string('x',17000)},CancellationToken.None);
+        using(var peer=await listener.AcceptAsync()) Verify(await large is IStatusCodeHttpResult {StatusCode:400},"oversize broker payload rejected");
+    }
+    finally {listener.Dispose();File.Delete(path);}
+    Verify(await broker.RequestAsync(new {op="status"},CancellationToken.None) is IStatusCodeHttpResult {StatusCode:503},"unavailable local agent fails closed");
 }
 Console.WriteLine($"{count} WallForge smoke tests passed.");
 

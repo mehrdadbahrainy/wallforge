@@ -2,6 +2,8 @@
 
 نسخه پایدار [0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) در ۵ دسامبر ۲۰۲۶ UTC منتشر شده است. نیازمندی: Ubuntu 24.04 LTS با معماری x86_64، systemd به عنوان PID 1 (خارج از Docker)، sudo و اتصال اینترنت برای وابستگی‌های apt. نصب SDK دات‌نت و Node.js لازم نیست. برای نصب نخست از ماشین مجازی قابل بازیابی استفاده کنید.
 
+برای نصب نسخه جدید دارای Safe Apply، [راهنمای نسخه 0.2.0](INSTALL_v0.2.0.fa.md) و وضعیت واقعی [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest) را بررسی کنید. این راهنما مخصوص نسخه فقط‌خواندنی 0.1.0 است.
+
 ## دانلود و نصب
 بسته نصب را دریافت کنید، نه فایل‌های Source code گیت‌هاب.
 

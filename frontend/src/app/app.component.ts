@@ -2,6 +2,7 @@ import { Component, OnInit, signal } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
+import { SafeApplyComponent, SafeApplyHistoryComponent } from './safe-apply.component';
 
 interface Session { userName: string; role: 'admin' | 'viewer'; }
 interface Firewall { available: boolean; status: string; rules: string[]; error: string | null; }
@@ -14,7 +15,7 @@ type View = 'overview' | 'firewall' | 'users' | 'activity';
 @Component({
   selector: 'wf-root',
   standalone: true,
-  imports: [FormsModule],
+  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent],
   templateUrl: './app.component.html'
 })
 export class AppComponent implements OnInit {
@@ -28,7 +29,7 @@ export class AppComponent implements OnInit {
   readonly error = signal('');
   readonly loginName = signal('');
   readonly loginPassword = signal('');
-  private csrf = '';
+  protected csrf = '';
 
   constructor(private readonly http: HttpClient) {}
 

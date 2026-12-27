@@ -4,6 +4,22 @@ All notable changes to WallForge will be documented here.
 
 This project follows [Semantic Versioning](https://semver.org/) and a versioned [roadmap](docs/ROADMAP.md). Use the categories **Added**, **Changed**, **Fixed**, **Security**, **Breaking**, and **Known issues** where relevant.
 
+## [0.2.0] — Safe Apply
+
+Release status, date, exact source and completed CI evidence are authoritative on the [v0.2.0 GitHub release](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.2.0) (unavailable until the publication gate passes).
+
+### Added
+- Admin-only Safe Apply for explicit IPv4/IPv6 inbound TCP/UDP UFW rule create/replace/delete, preview, confirm and timed host-side rollback.
+- Root-owned Unix socket broker, durable snapshot, independent systemd recovery timer and pre-UFW boot recovery.
+- Bounded persistent root-only firewall audit history, admin-only Activity view and audit storage failure protection.
+- Production Angular Chromium lifecycle/GC memory regression, native process-memory and latency tests, and exact package acceptance/release gates.
+
+### Security
+- Reject protected management ports, unsupported rule changes, overlapping rules, stale previews and unauthorized operations; preserve previous tags and packages.
+- Native installation or upgrade requires recoverable host, active UFW for mutations and verified checksums. No independent security audit.
+
+See [scope and verification](docs/V0.2.0_VALIDATION.md). Actual release provenance and gate results are attached on the release page after CI passes.
+
 ## [0.1.0] - 2026-12-05 UTC
 
 Published [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0), native Ubuntu 24.04 x64 stable read-only foundation, source `8bb2bcb967862976676439cd8edf02fa158d9dcd`. The binary archive is the exact validated candidate, SHA256 `a7700c212fd3476c2a6fc29660463e23d6989c2d8526591d453659f798a79be6`.

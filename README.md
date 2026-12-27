@@ -4,7 +4,10 @@
 
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall and local Linux access management**.
 
-## Latest release — v0.1.0
+
+> v0.2.0 source adds Safe Apply. See [v0.2.0 English guide](docs/INSTALL_v0.2.0.en.md), [راهنمای فارسی](docs/INSTALL_v0.2.0.fa.md), and [verification/security boundaries](docs/V0.2.0_VALIDATION.md). The latest **published** version remains the one listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); v0.2.0 requires the exact-main CI and native package gates.
+
+## v0.1.0 stable read-only foundation
 
 [Download native Ubuntu installer](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) · [English guide](docs/INSTALL.en.md) · [راهنمای فارسی](docs/INSTALL.fa.md) · [Verified CI](https://github.com/mehrdadbahrainy/wallforge/actions/runs/47576547655)
 
@@ -17,7 +20,7 @@ Stable read-only foundation, Ubuntu 24.04 LTS x86_64 with systemd. Verify SHA256
 
 - **Frontend:** Angular + TypeScript
 - **API:** ASP.NET Core (unprivileged service)
-- **Host read boundary (v0.1):** unprivileged API invokes two fixed, argument-exact root operations: a tiny native PAM verifier and read-only `sudo -n /usr/bin/timeout --signal=TERM --kill-after=1s 6s /usr/sbin/ufw status numbered`; a dedicated privileged host agent is planned for safe writes later
+- **Host read boundary (v0.1):** unprivileged API invokes two fixed, argument-exact root operations: a tiny native PAM verifier and read-only `sudo -n /usr/bin/timeout --signal=TERM --kill-after=1s 6s /usr/sbin/ufw status numbered`; v0.2 adds a separate root-owned constrained mutation agent and independent host recovery.
 - **Firewall:** UFW initially; nftables backend planned after v1.0
 - **Authentication:** Linux PAM, with independent authorization via `wallforge-admin` and `wallforge-viewer` OS groups
 - **Deployment:** single Ubuntu host at first, trusted HTTPS management network only
@@ -38,7 +41,7 @@ Local Linux accounts authenticate to WallForge through PAM; there is **no second
 | 1.1.0 | Firewall backend expansion | nftables backend after parity/security review |
 | 1.2.0 | Multi-host operations | Authenticated agent connectivity, per-host policies and health |
 
-Only 0.1.0 is released. Subsequent versions are **targets, not shipped features**. The complete acceptance criteria and order of work are in [ROADMAP.md](docs/ROADMAP.md).
+The release list is authoritative for publication; v0.2.0 Safe Apply requires exact-main acceptance before stable publication. Actual release provenance and completed gate links are attached to the GitHub release. Later versions are **targets, not shipped features**. The complete acceptance criteria and order of work are in [ROADMAP.md](docs/ROADMAP.md).
 
 ## Security priorities
 
@@ -59,14 +62,14 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 
 **وال‌فورج** یک پروژه متن‌باز برای مدیریت امن فایروال اوبونتو و دسترسی کاربران محلی لینوکس است.
 
-**وضعیت فعلی: نسخه پایدار فقط‌خواندنی [0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) برای نصب بومی Ubuntu 24.04 منتشر شده است.** [راهنمای نصب فارسی](docs/INSTALL.fa.md) را بخوانید؛ این نسخه ممیزی مستقل امنیتی نشده و نباید مستقیما در اینترنت عمومی قرار گیرد.
+**نسخه پایه فقط‌خواندنی [0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) برای نصب بومی Ubuntu 24.04 منتشر شده است.** [راهنمای نصب فارسی](docs/INSTALL.fa.md) را بخوانید؛ این نسخه ممیزی مستقل امنیتی نشده و نباید مستقیما در اینترنت عمومی قرار گیرد.
 
 - رابط کاربری: Angular و TypeScript
 - API: ASP.NET Core
 - احراز هویت: کاربران لینوکس از طریق PAM، بدون پایگاه داده رمز عبور مستقل
 - مجوزها: گروه‌های `wallforge-admin` و `wallforge-viewer`
 - اولین هدف: مشاهده وضعیت UFW و کاربران/گروه‌های محلی
-- هدف بعدی: تغییر امن قوانین فایروال با بازگشت خودکار در صورت تایید نشدن
+- نسخه 0.2.0: تغییر امن قوانین فایروال با بازگشت خودکار در صورت تایید نشدن؛ وضعیت انتشار را در [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest) ببینید
 - قابلیت‌های مدیریت کاربران، کلیدهای SSH و دسترسی sudo در نسخه‌های بعدی
 
 برای مشاهده امکانات دقیق هر نسخه، فایل [نقشه راه](docs/ROADMAP.md) را ببینید.

@@ -1,6 +1,6 @@
 # WallForge — Product roadmap
 
-**Status:** [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) released 2026-12-05 UTC as a read-only native Ubuntu foundation; v0.2.0 is next (not released). Later milestones remain planned. See [release checklist](RELEASE_CHECKLIST_v0.1.0.md) and [remaining risks](SECURITY.md).
+**Status:** [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) released 2026-12-05 UTC as a read-only native Ubuntu foundation; v0.2.0 implementation and its exact-main validation are tracked in [PR #8](https://github.com/mehrdadbahrainy/wallforge/pull/8); publication status is authoritative in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest). Later milestones remain planned. See [release checklist](RELEASE_CHECKLIST_v0.1.0.md) and [remaining risks](SECURITY.md).
 
 Our guiding rule is **security before feature count**. Each version has an explicit scope, exclusions, and exit criteria. Target versions may be adjusted before their implementation, but changes must be reflected here and in release notes.
 
@@ -42,6 +42,7 @@ Our guiding rule is **security before feature count**. Each version has an expli
 - Changeset preview and explicit validation, including probable SSH access impact.
 - Host-side snapshot + independent scheduled rollback (survives browser disconnect and API process restart); explicit acknowledgement to cancel rollback.
 - One in-flight pending change per host, with tamper-resistant change ID and complete audit record.
+- CI regression baseline for production Chromium lifecycle/GC memory, native process resource/latency and managed .NET forced-GC retention; exact package upgrade/reinstall and reboot recovery. [Acceptance/security matrix](V0.2.0_VALIDATION.md).
 
 **DoD:** run on disposable VMs and prove rollback works after lost browser, timeout, and API/agent failure; document residual risks, including reboot/scheduler behavior and any UFW/Docker interactions.
 

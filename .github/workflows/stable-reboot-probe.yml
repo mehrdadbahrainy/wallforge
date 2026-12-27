@@ -1,7 +1,9 @@
 name: Ubuntu reboot and UFW persistence
 on:
   push:
-    branches: [test/stable-readiness, 'release/**']
+    branches: [main, test/stable-readiness, 'release/**']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read

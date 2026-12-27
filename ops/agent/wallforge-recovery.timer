@@ -1,0 +1,11 @@
+[Unit]
+Description=Check unconfirmed WallForge changeset independent of API/agent
+
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=5s
+AccuracySec=1s
+Unit=wallforge-recovery.service
+
+[Install]
+WantedBy=timers.target

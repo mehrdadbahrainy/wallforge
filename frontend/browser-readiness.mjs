@@ -48,7 +48,7 @@ try {
     if(role==='admin'){await page.getByRole('button',{name:'Activity'}).click();await page.getByRole('heading',{name:/Recent events/}).waitFor();assert.ok(audits>0);}
     else {assert.equal(await page.getByRole('button',{name:'Activity'}).count(),0);assert.equal(audits,0);}
     await page.setViewportSize({width:390,height:844});
-    await page.getByRole('button',{name:'Overview'}).click(); await page.getByText('Read-only mode',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Overview'}).click(); await page.getByText(role==='admin'?'Firewall Safe Apply':'Read-only mode',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Sign out'}).click(); await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
     await page.close(); console.log('PASS browser UI: '+role);
   }
