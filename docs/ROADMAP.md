@@ -56,8 +56,8 @@ Our guiding rule is **security before feature count**. Each version has an expli
 
 ### Local v0.3.1 candidate (unreleased, separate from published 0.3.0)
 - Candidate scope: approved visual system [#16](https://github.com/mehrdadbahrainy/wallforge/issues/16), better installed-service filtering/sorting [#20](https://github.com/mehrdadbahrainy/wallforge/issues/20), separate read-only dynamic local APT catalogue [#19](https://github.com/mehrdadbahrainy/wallforge/issues/19), selected APT metadata race handling [#25](https://github.com/mehrdadbahrainy/wallforge/issues/25), and experimental host-attested isolated writable lab [#21](https://github.com/mehrdadbahrainy/wallforge/issues/21).
-- Honor existing native selected-package install allowlist and Docker read-only security unless a separately isolated lab capability is qualified. Independent audit #7, representative pre-production #11 and memory stability #17 remain open.
-- Version/packaging uses 0.3.1 local candidate; qualification separate and incomplete; no public 0.3.1 release is asserted. Preserve v0.4.0 user management and later milestone sequence. See [catalogue candidate help](APT_CATALOGUE.md).
+- Honor existing native selected-package install allowlist and Docker read-only security except the separately host-attested experimental writable local lab, which passed fresh exact local acceptance; production qualification remains separate. Independent audit #7, representative pre-production #11 and memory stability #17 remain open.
+- Version/packaging uses 0.3.1 local candidate. Exact installed bd338cd7 accepted on isolated Windows and native VM; CI 18/20 (two hosted cgroup startup blockers). See [exact acceptance and open gates](LOCAL_CANDIDATE_0.3.1_ACCEPTANCE.md). Full qualification remains incomplete; no public 0.3.1 release is asserted. Preserve v0.4.0 user management and later milestone sequence. See [catalogue candidate help](APT_CATALOGUE.md).
 
 ### v0.4.0 — Linux account administration
 **Added**

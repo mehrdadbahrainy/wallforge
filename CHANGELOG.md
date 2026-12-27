@@ -2,8 +2,10 @@
 
 ## [Unreleased — local 0.3.1 candidate]
 
+Exact installed candidate bd338cd7, local Windows and native VM acceptance passed; CI 18/20 (two hosted systemd cgroup startup blockers). [Verified artifact/provenance and remaining gates](docs/LOCAL_CANDIDATE_0.3.1_ACCEPTANCE.md). Documentation only; no public release/tag/production qualification.
+
 ### Added
-- Experimental opt-in host-attested writable isolated Docker lab ([#21](https://github.com/mehrdadbahrainy/wallforge/issues/21)), separate from default read-only Docker; same allowlist, role/CSRF/recovery protections and no host configuration changes. Qualification incomplete.
+- Experimental opt-in host-attested writable isolated Docker lab ([#21](https://github.com/mehrdadbahrainy/wallforge/issues/21)), separate from default read-only Docker; same allowlist, role/CSRF/recovery protections and no host configuration changes. Fresh exact local Windows and native VM acceptance passed; full qualification incomplete.
 - Candidate-only separate admin APT catalogue ([#19](https://github.com/mehrdadbahrainy/wallforge/issues/19)): bounded literal package-name search/page, local description and installed/candidate state, observed index mtimes, evidenced installed-package unit files (candidate relationship unknown without verified Contents), explicit changed/unavailable/empty states, no network/privilege/new installation permission. Existing native operations and Docker read-only mode preserved. [Help](docs/APT_CATALOGUE.md).
 - Installed service units: combined case-insensitive name, runtime, exact load/boot policy filters; deterministic accessible column sorting, result count and reset without changing service authorization or inventing inactive state ([#20](https://github.com/mehrdadbahrainy/wallforge/issues/20)). See [guide](docs/SERVICE_INVENTORY_FILTERS.md).
 

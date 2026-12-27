@@ -54,3 +54,5 @@ Candidate local build initial 267.86 kB raw /70.59 kB estimated wire compared to
 See [installed-service inventory guide](SERVICE_INVENTORY_FILTERS.md) for user-visible filter and sorting semantics. Runtime active/inactive/failed/transitioning/unknown are distinct; absent or other values never become inactive. APT package discovery is separate from systemd inventory.
 
 Integrated Services and APT Catalogue panels have native in-page jump links with visible keyboard focus and focusable heading targets. Keep the two views' state independent; at desktop only the main viewport scrolls, mobile uses natural document scrolling.
+
+**Integrated 0.3.1 actual acceptance:** exact bd338cd7 installed Chrome in isolated Windows lab verified fixed shell, filter/sort/reset and separate catalogue search/pagination, actual service/firewall actions and audit. See [exact acceptance and qualification limits](LOCAL_CANDIDATE_0.3.1_ACCEPTANCE.md); visual evidence does not alone qualify production.
