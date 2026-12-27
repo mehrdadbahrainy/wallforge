@@ -1,3 +1,15 @@
+# Branding release status — 2026-12-27
+
+The latest stable release is [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0), published 2026-12-05 UTC (6 December Tehran). Release source `8bb2bcb967862976676439cd8edf02fa158d9dcd`. The native Ubuntu 24.04 x86_64 installer is read-only and uses a systemd service bound to localhost. It is not independently security audited; do not expose it directly on the Internet. v0.2.0 is a separate development milestone.
+
+Approved logo assets/derivatives are retained; main brand verification was successful. The historical review below documents the earlier candidate, not current publication status.
+
+---
+
+## Historical records — superseded for current release status
+
+The dated pre-release evidence below is preserved unmodified. Any statements that publication, installation, or CI were blocked apply only to that prior candidate, not the current stable release. Independent security review and other limitations remain as stated above.
+
 # WallForge v0.1.0 — approved brand asset integration
 
 The project owner approved the flat navy/orange shield, firewall-brick and flame WallForge logo on 2026-11-27.

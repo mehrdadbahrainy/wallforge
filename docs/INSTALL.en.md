@@ -1,144 +1,65 @@
-# WallForge RC2 — installation and operation
+# WallForge v0.1.0 — native Ubuntu installation
 
-Released 2026-12-04: [v0.1.0-rc.2](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0-rc.2). Experimental read-only preview, Ubuntu 24.04 x86_64 Docker only. Do not run installer directly on a host or expose publicly. No SDK or Node required for the binary package.
+The latest stable release is [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0), published 2026-12-05 UTC (6 December Tehran). Release source `8bb2bcb967862976676439cd8edf02fa158d9dcd`. The native Ubuntu 24.04 x86_64 installer is read-only and uses a systemd service bound to localhost. It is not independently security audited; do not expose it directly on the Internet. v0.2.0 is a separate development milestone.
 
-## Download and verify
-```bash
-mkdir -p wallforge-rc2 && cd wallforge-rc2
-curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0-rc.2/wallforge-local-preview-linux-x64.tar.gz
-curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0-rc.2/SHA256SUMS.txt
-sha256sum -c SHA256SUMS.txt
-mkdir bundle
-tar -xzf wallforge-local-preview-linux-x64.tar.gz -C bundle
-```
-Expected archive SHA256: `593312bfd6e833501595eff0fec9494e753f50c99ec745df626a7b6a5a00364b`. Stop on mismatch.
-
-## Install and start
-On a disposable Linux Docker host with Docker installed, run:
-```bash
-docker run -d --name wallforge-rc2 --cap-add NET_ADMIN \
-  -p 127.0.0.1:5443:5443 -v "$PWD/bundle:/bundle:ro" \
-  ubuntu:24.04 sleep infinity
-docker exec -it wallforge-rc2 bash /bundle/install.sh
-docker exec -d wallforge-rc2 bash /opt/wallforge/start.sh
-docker cp wallforge-rc2:/opt/wallforge/tls/localhost.crt ./localhost.crt
-curl --cacert localhost.crt https://localhost:5443/api/health
-```
-Set a unique disposable password when prompted for wfadmin. Verify the local certificate and trust it only for the test browser/profile; open https://localhost:5443 and sign in as wfadmin. Never disable TLS verification. The certificate is self-signed, valid 14 days. The installer preserves existing wfadmin credentials on reinstall. Admin can view audit; viewer can view inventory only. Neither can modify UFW or users. Root is denied. To authorize another existing local non-system account inside the container use `docker exec wallforge-rc2 usermod -aG wallforge-viewer USERNAME`.
-
-## Troubleshooting and rollback
-Check `docker ps -a`, `docker exec wallforge-rc2 ufw status numbered`, and the HTTPS health command above. If startup fails, run the start script in foreground after stopping the existing service/container process. HTTP 429 means wait at least one minute before retrying login; do not weaken the limiter. 401 means verify credentials/group membership; 403 means insufficient role or HTTPS requirement. To stop: `docker stop wallforge-rc2`. To restart: `docker start wallforge-rc2` then `docker exec -d wallforge-rc2 bash /opt/wallforge/start.sh`. To remove the disposable installation: `docker rm -f wallforge-rc2` (destroys container-local state and keys; retain only necessary evidence securely). Remove the test certificate from the browser trust store. No host firewall changes are required.
-
-## Verification and limitations
-[Main CI run 93](https://github.com/mehrdadbahrainy/wallforge/actions/runs/47364967856): all six jobs succeeded, including checksum verification, install/reinstall and exact artifact tests, followed by publication of the same archive. Source commit 6b46926046d9c98bcd58143a34ce3597a2b98500. Independent review, measured full coverage, external IPv6 traffic, actual systemd boot/reboot and durable journald remain unverified. In-memory audit resets on service restart. No production deployment, firewall editing, LDAP/AD or user management. Earlier lab evidence is historical, not a new RC2 test.
-
----
-
-## Historical source-build guide (pre-release)
-
-# WallForge v0.1.0 development installation (Ubuntu)
-
-> **Developer preview only — not a public production release.** All host-affecting tests must use a disposable Ubuntu VM or a machine with out-of-band console access. This version is read-only and must never be opened directly to the public Internet.
-
-## Requirements
-
-- Ubuntu 24.04 LTS or another explicitly tested Ubuntu release
-- .NET 10 SDK/runtime and Node.js 24, npm
-- `ufw`, `sudo`, `libpam0g` available; `gcc` and `libpam0g-dev` required when building the helper
-- A local non-root Ubuntu user with a password and UID >= 1000
-- A **trusted HTTPS reverse proxy** on the same host, or run the API with a correctly configured HTTPS endpoint for local development
-
-## Build
+## Requirements and installation
+Ubuntu 24.04 LTS x86_64, systemd as PID 1 (not Docker), sudo and Internet access for apt packages, a local non-system account with password. No .NET SDK or Node.js required. First use a recoverable VM with console access. Download the installer bundle, not GitHub source archives.
 
 ```bash
-git clone https://github.com/mehrdadbahrainy/wallforge.git
-cd wallforge
-git checkout feature/v0.1.0-foundation
-
-dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -o ./out/api
-cd frontend
-npm install
-npm run build
-cd ..
-mkdir -p out/api/wwwroot
-cp -a frontend/dist/wallforge/browser/. out/api/wwwroot/
+mkdir -p ~/wallforge-v0.1.0
+cd ~/wallforge-v0.1.0
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/wallforge-v0.1.0-linux-x64.tar.gz
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/SHA256SUMS.txt
+sha256sum --check SHA256SUMS.txt && \
+mkdir bundle && \
+tar -xzf wallforge-v0.1.0-linux-x64.tar.gz -C bundle && \
+test "$(cat bundle/SOURCE_COMMIT.txt)" = '8bb2bcb967862976676439cd8edf02fa158d9dcd' && \
+sudo bash bundle/install-ubuntu.sh
 ```
 
-## Ubuntu identity and privileges
+Expected SHA256: `a7700c212fd3476c2a6fc29660463e23d6989c2d8526591d453659f798a79be6`. Stop on any mismatch. Use `install-ubuntu.sh`; the separate `install.sh` is for the disposable Docker lab only.
 
-Create two **WallForge-specific Linux groups** and grant access only to accounts you intend to authorize:
+The installer creates the dedicated noninteractive service identity and WallForge groups, installs PAM and restricted sudoers files, activates systemd, and stores app files under `/opt/wallforge/api`, session keys under `/var/lib/wallforge/keys`. It does not create an interactive account/password or change UFW rules.
+
+## Login and health
+Replace YOUR_USERNAME with an existing local human user, UID >=1000. Use only one appropriate group: the example grants admin; use `wallforge-viewer` for inventory-only access.
 
 ```bash
-sudo groupadd --system --force wallforge-admin
-sudo groupadd --system --force wallforge-viewer
-sudo usermod -aG wallforge-admin YOUR_UBUNTU_USERNAME
+id YOUR_USERNAME
+sudo usermod -aG wallforge-admin YOUR_USERNAME
+sudo systemctl is-enabled wallforge-api.service
+sudo systemctl is-active wallforge-api.service
+curl --fail --show-error --cacert /opt/wallforge/tls/localhost.crt \
+  https://127.0.0.1:5443/api/health
 ```
 
-A member of `wallforge-admin` can view the audit view; `wallforge-viewer` has inventory-only access. **Neither role can modify host state in v0.1.0.** Linux root and system users are rejected by the application. Local memberships in `/etc/group` and local accounts in `/etc/passwd` are the only role/account inventory sources in v0.1.0. This does not support LDAP/AD identity in this release.
+Health must report status ok and version 0.1.0. Open https://localhost:5443/ on the server. No default credentials; local Linux PAM checks apply; root/system users denied. Admin sees recent audit, viewer cannot; both read inventory only. Group removal revokes access on the next authenticated request.
 
-Install the PAM service used to authenticate a local Ubuntu username/password and check account status:
+## TLS and remote access
+The listener is 127.0.0.1:5443. Initial self-signed localhost/127.0.0.1 certificate is valid 90 days, preserved on reinstall and not automatically renewed. Verify the SHA256 fingerprint via a trusted channel before trusting the public certificate in the intended browser; never disable TLS checking or copy the private key.
 
 ```bash
-sudo install -o root -g root -m 0644 ops/pam.d/wallforge /etc/pam.d/wallforge
+openssl x509 -in /opt/wallforge/tls/localhost.crt -noout -subject -dates -fingerprint -sha256
 ```
 
-Build the minimal **native root-owned PAM verifier** and create the dedicated **unprivileged API** identity. The sudoers file permits exactly two fixed commands: the verifier with no arguments, and read-only UFW status:
+To use a workstation, if SSH is already available, keep an SSH tunnel open:
 
 ```bash
-sudo useradd --system --home-dir /var/lib/wallforge --shell /usr/sbin/nologin wallforge-api
-sudo apt-get install -y gcc libpam0g-dev
-gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 \
-  -o /tmp/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
-sudo mkdir -p /usr/local/libexec
-sudo install -o root -g root -m 0755 /tmp/wallforge-pam-auth /usr/local/libexec/wallforge-pam-auth
-sudo install -o root -g root -m 0440 ops/sudoers.d/wallforge /etc/sudoers.d/wallforge
+ssh -N -L 127.0.0.1:5443:127.0.0.1:5443 YOUR_SSH_USER@SERVER
+```
+
+Open https://localhost:5443 locally; retrieve the public certificate over trusted SSH and compare fingerprint. Never expose 5443 publicly.
+
+## Troubleshooting and operations
+
+```bash
+sudo systemctl status wallforge-api.service --no-pager
+sudo journalctl -u wallforge-api.service -n 100 --no-pager
 sudo visudo -cf /etc/sudoers.d/wallforge
+sudo ufw status numbered
+sudo systemctl restart wallforge-api.service
 ```
 
-The API never receives arbitrary shell/command arguments from clients. Its PAM verifier is exactly `/usr/bin/sudo -n /usr/local/libexec/wallforge-pam-auth` and receives credentials through a length-prefixed private stdin protocol, never argv. Its UFW inspection command is exactly:
-`/usr/bin/sudo -n /usr/bin/timeout --signal=TERM --kill-after=1s 6s /usr/sbin/ufw status numbered`.
+401: check local account/password/group. 403 for viewer audit is expected. 429: wait at least one minute; do not weaken the limiter. TLS errors: check name, expiry and trust. Re-running the same verified installer reinstalls and restarts the service, with temporary interruption; this is not cross-version rollback. Stop/disable with `sudo systemctl disable --now wallforge-api.service` (files and state remain). Plan backups and removal separately. Recent audit is memory-only; journal retention depends on the host.
 
-> PAM authentication is delegated to a narrowly scoped, root-owned native verifier. The API remains unprivileged. PAM configuration must still be tested using actual local Ubuntu accounts before calling this release ready. Do not weaken `/etc/shadow` permissions.
-
-## Run behind trusted HTTPS
-
-For a local developer experiment, run the API with a valid .NET developer certificate, e.g.:
-
-```bash
-ASPNETCORE_URLS=https://localhost:5443 dotnet out/api/WallForge.Api.dll
-```
-
-Visit `https://localhost:5443/` after trusting the development certificate. All cookies are `Secure`, `HttpOnly`, `SameSite=Strict`, and login/logout requests require an antiforgery token. Do not try to authenticate over plain HTTP.
-
-For a systemd deployment, copy `out/api` to `/opt/wallforge/api`, install `ops/systemd/wallforge-api.service` to `/etc/systemd/system`, then put a trusted localhost reverse proxy with TLS in front of `http://127.0.0.1:5080`. Ensure it forwards `Host` and `X-Forwarded-Proto` from a **trusted loopback** proxy and restrict inbound access to your management VPN/network.
-
-```bash
-sudo mkdir -p /opt/wallforge
-sudo cp -a out/api /opt/wallforge/api
-sudo chown -R root:root /opt/wallforge/api
-sudo install -o root -g root -m 0644 ops/systemd/wallforge-api.service /etc/systemd/system/wallforge-api.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now wallforge-api
-sudo journalctl -u wallforge-api -f
-```
-
-The systemd unit creates `/var/lib/wallforge` and persists cookie protection keys under `/var/lib/wallforge/keys`. Only the API identity must have write access. The unit cannot enable `NoNewPrivileges` while using restricted sudo for PAM and UFW status. This is a **v0.1 limitation requiring security review**; a dedicated host agent will replace the sudo inspection boundary when safe firewall writes are implemented.
-
-## Verification (release blockers)
-
-1. Run `dotnet run --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj` and `cd frontend && npm run typecheck && npm run build`.
-2. Test PAM password success/failure with a disposable non-root Ubuntu account.
-3. Confirm root, expired/locked accounts, service users and non-members cannot log in.
-4. Confirm admin and viewer can view their permitted routes, while viewers cannot view audit events.
-5. Remove a user's WallForge group membership and confirm authorization is revoked on a subsequent request.
-6. Check that all firewall/user endpoints are GET-only. Confirm no authenticated action changes UFW state.
-7. Confirm HTTPS, CSRF, cookies, login rate limiting, restart behavior and UFW status on a real Ubuntu host.
-8. Record test evidence in Google Drive project tracker and the release PR **before tagging**.
-
-## Known limitations
-
-- No write features, Safe Apply, account changes, sudo/SSH management or Docker exposure detection.
-- No LDAP or AD directory account source. UFW output is presented as plain read-only lines.
-- Audit UI shows a bounded **in-memory** event buffer; server logs are emitted to the host journal. Logging persistence depends on the host's journald configuration.
-- A password lock imposed after sign-in may not revoke an existing short-lived session immediately; OS-group removal is rechecked on every authenticated request. Account lockout semantics require real PAM stack testing.
-- HTTPS reverse proxy, PAM stack, sudoers and correct Linux group membership are local admin responsibilities. Do not expose WallForge outside a trusted management network.
+See [release verification and limitations](CI_STATUS_v0.1.0.md) and [complete Persian guide asset](https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/INSTALL-v0.1.0.fa.md). Historical [RC2 Docker guide](INSTALL_v0.1.0-rc.2.en.md) is not current installation guidance.

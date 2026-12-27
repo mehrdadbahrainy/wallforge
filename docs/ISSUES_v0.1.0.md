@@ -1,3 +1,17 @@
+# WallForge v0.1.0 current known limitations (2026-12-27)
+
+The latest stable release is [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0), published 2026-12-05 UTC (6 December Tehran). Release source `8bb2bcb967862976676439cd8edf02fa158d9dcd`. The native Ubuntu 24.04 x86_64 installer is read-only and uses a systemd service bound to localhost. It is not independently security audited; do not expose it directly on the Internet. v0.2.0 is a separate development milestone.
+
+Resolved former release blockers: stable tag and bundle exist; exact archive native installer accepts Ubuntu 24.04 systemd and reboot on disposable VM; separate isolated network tests verify IPv4/IPv6. See [CI evidence](CI_STATUS_v0.1.0.md) for precise scope.
+
+Still open: independent security audit; real deployment-specific verification including proxy rate limits and durable journald; broader browser and host matrix. No firewall/user modifications available; password locks during existing sessions are not proven to revoke immediately. Existing RC1/RC2 assets immutable. See [SECURITY.md](SECURITY.md).
+
+---
+
+## Historical records — superseded for current release status
+
+The dated pre-release evidence below is preserved unmodified. Any statements that publication, installation, or CI were blocked apply only to that prior candidate, not the current stable release. Independent security review and other limitations remain as stated above.
+
 # Current active-UFW issues — 2026-11-27
 UFW active inventory gate is now PASS within Docker for both IPv4/IPv6;83 final active-lab assertions passed. No new reproducible application failure remains in executed cases. See TEST_REPORT_v0.1.0.md.
 

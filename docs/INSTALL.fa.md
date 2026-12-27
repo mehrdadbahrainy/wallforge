@@ -1,112 +1,63 @@
-# راهنمای نصب و راه‌اندازی وال‌فورج RC2
+# راهنمای نصب WallForge v0.1.0 روی اوبونتو
 
-نسخه آزمایشی فقط‌خواندنی [v0.1.0-rc.2](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0-rc.2) در ۴ دسامبر ۲۰۲۶ منتشر شد. بسته فقط برای محیط آزمایشی Docker روی Ubuntu 24.04 معماری x86_64 است؛ روی میزبان مستقیم نصب نکنید و در اینترنت عمومی قرار ندهید. برای بسته آماده نیازی به SDK دات‌نت یا Node نیست.
+نسخه پایدار [0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) در ۵ دسامبر ۲۰۲۶ UTC منتشر شده است. نیازمندی: Ubuntu 24.04 LTS با معماری x86_64، systemd به عنوان PID 1 (خارج از Docker)، sudo و اتصال اینترنت برای وابستگی‌های apt. نصب SDK دات‌نت و Node.js لازم نیست. برای نصب نخست از ماشین مجازی قابل بازیابی استفاده کنید.
 
-## دریافت و اعتبارسنجی
-```bash
-mkdir -p wallforge-rc2 && cd wallforge-rc2
-curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0-rc.2/wallforge-local-preview-linux-x64.tar.gz
-curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0-rc.2/SHA256SUMS.txt
-sha256sum -c SHA256SUMS.txt
-mkdir bundle
-tar -xzf wallforge-local-preview-linux-x64.tar.gz -C bundle
-```
-هش مورد انتظار: `593312bfd6e833501595eff0fec9494e753f50c99ec745df626a7b6a5a00364b`. در صورت عدم تطابق ادامه ندهید.
-
-## نصب و اجرا
-روی میزبان آزمایشی دارای Docker:
-```bash
-docker run -d --name wallforge-rc2 --cap-add NET_ADMIN \
-  -p 127.0.0.1:5443:5443 -v "$PWD/bundle:/bundle:ro" \
-  ubuntu:24.04 sleep infinity
-docker exec -it wallforge-rc2 bash /bundle/install.sh
-docker exec -d wallforge-rc2 bash /opt/wallforge/start.sh
-docker cp wallforge-rc2:/opt/wallforge/tls/localhost.crt ./localhost.crt
-curl --cacert localhost.crt https://localhost:5443/api/health
-```
-هنگام درخواست رمز، برای wfadmin رمز آزمایشی یکتا تعیین کنید. گواهی محلی خودامضا (اعتبار ۱۴ روز) را پس از بررسی فقط در مرورگر آزمایشی مورد اعتماد قرار دهید. نشانی https://localhost:5443 را باز کنید و با wfadmin وارد شوید. بررسی TLS را غیرفعال نکنید. نصب مجدد رمز موجود را حفظ می‌کند. مدیر مشاهده گزارش رخدادها و بازدیدکننده مشاهده اطلاعات را دارد؛ هیچ‌کدام اجازه تغییر فایروال یا کاربران ندارند. ورود root ممنوع است. برای دادن مجوز مشاهده به حساب محلی غیرسیستمی موجود داخل کانتینر: `docker exec wallforge-rc2 usermod -aG wallforge-viewer USERNAME`.
-
-## عیب‌یابی و حذف
-با `docker ps -a` وضعیت کانتینر و با `docker exec wallforge-rc2 ufw status numbered` وضعیت فایروال آزمایشی را بررسی کنید. دستور health بالا اتصال HTTPS را بررسی می‌کند. خطای 429: حداقل یک دقیقه صبر و دوباره تلاش کنید؛ محدودیت امنیتی را تغییر ندهید. خطای 401: رمز و گروه کاربر؛ خطای 403: سطح دسترسی یا HTTPS را بررسی کنید. توقف: `docker stop wallforge-rc2`. اجرای مجدد: `docker start wallforge-rc2` و سپس `docker exec -d wallforge-rc2 bash /opt/wallforge/start.sh`. حذف کامل محیط آزمایشی: `docker rm -f wallforge-rc2` (اطلاعات و کلیدهای داخل کانتینر حذف می‌شوند). گواهی آزمایشی را از فهرست اعتماد مرورگر حذف کنید. نیازی به تغییر فایروال میزبان نیست.
-
-## نتیجه تست و محدودیت‌ها
-[اجرای ۹۳ گیت‌هاب](https://github.com/mehrdadbahrainy/wallforge/actions/runs/47364967856): هر شش مرحله موفق، شامل بررسی هش، نصب و نصب مجدد و تست خود بسته، سپس انتشار همان بسته. کامیت انتشار: 6b46926046d9c98bcd58143a34ce3597a2b98500. پوشش کامل کد، بررسی مستقل امنیتی، ترافیک خارجی IPv6، بوت و ریبوت واقعی systemd و ماندگاری journald تأیید نشده‌اند. گزارش رخدادهای پنل در حافظه است و با اجرای مجدد سرویس پاک می‌شود. مدیریت نوشتنی فایروال و کاربران و LDAP/AD وجود ندارد. این نسخه برای محیط عملیاتی نیست.
-
----
-
-## آرشیو راهنمای ساخت از سورس (پیش از انتشار)
-
-# نصب آزمایشی WallForge نسخه 0.1.0 روی اوبونتو
-
-> این نسخه هنوز برای انتشار عمومی و استفاده روی سرور عملیاتی تایید نشده است. آزمایش‌های واقعی PAM و UFW را روی ماشین مجازی اوبونتو انجام دهید.
-
-## پیش‌نیازها
-
-اوبونتو، SDK نسخه 10 دات‌نت، Node.js نسخه 24، ابزارهای UFW و sudo و کتابخانه PAM. برای ساخت Helper بومی PAM به gcc و libpam0g-dev نیاز داریم.
-
-## ساخت نرم‌افزار
+## دانلود و نصب
+بسته نصب را دریافت کنید، نه فایل‌های Source code گیت‌هاب.
 
 ```bash
-git clone https://github.com/mehrdadbahrainy/wallforge.git
-cd wallforge
-git checkout feature/v0.1.0-foundation
-
-dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -o ./out/api
-cd frontend
-npm install
-npm run build
-cd ..
-mkdir -p out/api/wwwroot
-cp -a frontend/dist/wallforge/browser/. out/api/wwwroot/
+mkdir -p ~/wallforge-v0.1.0
+cd ~/wallforge-v0.1.0
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/wallforge-v0.1.0-linux-x64.tar.gz
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/SHA256SUMS.txt
+sha256sum --check SHA256SUMS.txt && \
+mkdir bundle && \
+tar -xzf wallforge-v0.1.0-linux-x64.tar.gz -C bundle && \
+test "$(cat bundle/SOURCE_COMMIT.txt)" = '8bb2bcb967862976676439cd8edf02fa158d9dcd' && \
+sudo bash bundle/install-ubuntu.sh
 ```
 
-## احراز هویت با حساب‌های اوبونتو
+SHA256 مورد انتظار: `a7700c212fd3476c2a6fc29660463e23d6989c2d8526591d453659f798a79be6`. در صورت عدم تطابق ادامه ندهید. فایل `install-ubuntu.sh` مخصوص میزبان بومی است و `install.sh` برای آزمایش Docker. نصب‌کننده سرویس systemd، حساب غیرتعاملی wallforge-api و گروه‌های WallForge، تنظیم PAM و sudoers محدود را ایجاد می‌کند؛ حساب ورود پیش‌فرض یا رمز عبور نمی‌سازد و UFW را تغییر نمی‌دهد.
+
+## ورود و بررسی سلامت
+به جای YOUR_USERNAME نام حساب محلی غیرسیستمی با UID حداقل 1000 و رمز معتبر را قرار دهید. برای کاربر فقط‌خواندنی بدون مشاهده ممیزی، به جای wallforge-admin از wallforge-viewer استفاده کنید.
 
 ```bash
-sudo groupadd --system --force wallforge-admin
-sudo groupadd --system --force wallforge-viewer
-sudo usermod -aG wallforge-admin YOUR_UBUNTU_USERNAME
-sudo install -o root -g root -m 0644 ops/pam.d/wallforge /etc/pam.d/wallforge
+id YOUR_USERNAME
+sudo usermod -aG wallforge-admin YOUR_USERNAME
+sudo systemctl is-enabled wallforge-api.service
+sudo systemctl is-active wallforge-api.service
+curl --fail --show-error --cacert /opt/wallforge/tls/localhost.crt \
+  https://127.0.0.1:5443/api/health
 ```
 
-ورود با PAM انجام می‌شود و نرم‌افزار پایگاه داده رمز عبور جداگانه ندارد. فقط کاربران محلی عضو یکی از دو گروه بالا اجازه ورود دارند. ورود root ممنوع است. در نسخه 0.1.0 حتی مدیر هم نمی‌تواند تنظیمات فایروال یا کاربران را تغییر دهد.
+انتظار: سرویس enabled و active و پاسخ health شامل status=ok و version=0.1.0 باشد. نشانی https://localhost:5443/ را روی میزبان باز کنید. هر دو نقش تنها اطلاعات را می‌خوانند؛ admin گزارش ممیزی اخیر را هم می‌بیند. حذف عضویت گروه در درخواست بعدی اعمال می‌شود. حساب root یا سیستمی نمی‌تواند وارد شود.
 
-## مجوز محدود خواندن وضعیت UFW
+## امنیت TLS و دسترسی از راه دور
+سرویس فقط روی 127.0.0.1:5443 گوش می‌دهد. گواهی خودامضای localhost/127.0.0.1، ۹۰ روز اعتبار دارد و خودکار تمدید نمی‌شود؛ نصب مجدد آن را حفظ می‌کند. ابتدا اثرانگشت عمومی را از مسیر مطمئن بررسی کنید، سپس تنها در مرورگر موردنظر اعتماد کنید؛ اعتبارسنجی TLS را غیرفعال نکنید و کلید خصوصی را انتقال ندهید.
 
 ```bash
-sudo useradd --system --home-dir /var/lib/wallforge --shell /usr/sbin/nologin wallforge-api
-sudo apt-get install -y gcc libpam0g-dev
-gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 \
-  -o /tmp/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
-sudo mkdir -p /usr/local/libexec
-sudo install -o root -g root -m 0755 /tmp/wallforge-pam-auth /usr/local/libexec/wallforge-pam-auth
-sudo install -o root -g root -m 0440 ops/sudoers.d/wallforge /etc/sudoers.d/wallforge
+openssl x509 -in /opt/wallforge/tls/localhost.crt -noout -subject -dates -fingerprint -sha256
+```
+
+در صورت وجود SSH از قبل، برای اتصال از رایانه دیگر:
+
+```bash
+ssh -N -L 127.0.0.1:5443:127.0.0.1:5443 YOUR_SSH_USER@SERVER
+```
+
+گواهی عمومی را از مسیر SSH مطمئن دریافت و اثرانگشت را تطبیق دهید. در رایانه خود https://localhost:5443/ را باز کنید؛ پورت 5443 را در اینترنت عمومی باز نکنید.
+
+## عیب‌یابی و نگهداری
+
+```bash
+sudo systemctl status wallforge-api.service --no-pager
+sudo journalctl -u wallforge-api.service -n 100 --no-pager
 sudo visudo -cf /etc/sudoers.d/wallforge
+sudo ufw status numbered
+sudo systemctl restart wallforge-api.service
 ```
 
-مجوز sudo فقط دو فرمان مشخص را پوشش می‌دهد: Helper بومی احراز هویت PAM بدون آرگومان و فرمان ثابت و فقط‌خواندنی `ufw status numbered`. رمز عبور از طریق ورودی استاندارد به Helper ارسال می‌شود، نه آرگومان فرمان. از تغییر مجوزهای `/etc/shadow` یا دادن دسترسی نامحدود sudo به سرویس خودداری کنید.
+401: رمز، وضعیت حساب محلی و گروه را بررسی کنید. 403 برای ممیزی viewer طبیعی است. 429: حداقل یک دقیقه صبر کنید. خطای TLS: اعتبار گواهی و نام و اعتماد را بررسی کنید. نصب مجدد همان بسته سرویس را راه‌اندازی مجدد می‌کند و راهکار برگشت بین نسخه‌ها نیست. برای توقف و غیرفعال‌کردن شروع خودکار: `sudo systemctl disable --now wallforge-api.service`. داده‌ها و فایل‌ها باقی می‌مانند. گزارش ممیزی داخلی حافظه‌ای است و با restart پاک می‌شود؛ ماندگاری journal به تنظیمات میزبان وابسته است.
 
-## اجرای آزمایشی با HTTPS
-
-```bash
-ASPNETCORE_URLS=https://localhost:5443 dotnet out/api/WallForge.Api.dll
-```
-
-گواهی TLS باید روی سیستم مورد اعتماد باشد. ورود از طریق HTTP عادی کار نخواهد کرد، چون کوکی‌ها فقط در اتصال امن ارسال می‌شوند.
-
-برای اجرای سرویس systemd، فایل `ops/systemd/wallforge-api.service` در مخزن وجود دارد. بعد از نصب در `/opt/wallforge/api`، یک reverse proxy دارای TLS در شبکه مدیریت راه‌اندازی کنید. برنامه نباید مستقیما در اینترنت عمومی باز باشد.
-
-## تست‌های ضروری پیش از انتشار
-
-- موفق و ناموفق بودن ورود از طریق PAM با حساب واقعی اوبونتو
-- منع ورود root، کاربران قفل‌شده و حساب‌های خارج از گروه‌های مجاز
-- تفکیک مدیر و بازدیدکننده و بررسی دسترسی Audit
-- لغو فوری مجوز بعد از خروج کاربر از گروه‌های WallForge
-- مشاهده دقیق UFW روی ماشین مجازی و اطمینان از نبود مسیر تغییر فایروال
-- اجرای موفق Build، تست‌ها و ثبت نتیجه در فایل مدیریت پروژه
-
-**محدودیت‌ها:** مدیریت قوانین و کاربران هنوز فقط‌خواندنی است. قابلیت Safe Apply در نسخه 0.2.0 اضافه خواهد شد. گزارش رخدادهای پنل در حافظه نگهداری می‌شود و بعد از راه‌اندازی مجدد پاک می‌شود. گزارش سیستمی در journal ثبت می‌شود. تغییر قفل حساب پس از ورود ممکن است تا پایان نشست کوتاه فعلی اثر نکند. این موضوع باید پیش از انتشار روی اوبونتو آزمایش شود.
-
-## اصلاح امنیتی محدودیت زمان UFW
-
-فرمان sudo فقط‌خواندنی جدید از timeout متعلق به root استفاده می‌کند: `/usr/bin/timeout --signal=TERM --kill-after=1s 6s /usr/sbin/ufw status numbered`. فایل sudoers و API را با هم به‌روز کنید و مجوز مستقیم قدیمی UFW را حذف کنید. هیچ wildcard یا فرمان timeout دلخواه مجاز نیست. تنظیمات جدید systemd شامل منع core dump، umask0077 و خروجی صریح journal است؛ پذیرش زمان اجرا و ماندگاری journal به آزمون VM واقعی نیاز دارد.
+[راهنمای کامل فارسی همراه ریلیز](https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/INSTALL-v0.1.0.fa.md) و [شواهد آزمون](CI_STATUS_v0.1.0.md) را ببینید. ممیزی امنیتی مستقل انجام نشده است. [راهنمای تاریخی RC2](INSTALL_v0.1.0-rc.2.fa.md) فقط برای آزمایش Docker نگه داشته شده است.

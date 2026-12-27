@@ -4,6 +4,22 @@ All notable changes to WallForge will be documented here.
 
 This project follows [Semantic Versioning](https://semver.org/) and a versioned [roadmap](docs/ROADMAP.md). Use the categories **Added**, **Changed**, **Fixed**, **Security**, **Breaking**, and **Known issues** where relevant.
 
+## [0.1.0] - 2026-12-05 UTC
+
+Published [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0), native Ubuntu 24.04 x64 stable read-only foundation, source `8bb2bcb967862976676439cd8edf02fa158d9dcd`. The binary archive is the exact validated candidate, SHA256 `a7700c212fd3476c2a6fc29660463e23d6989c2d8526591d453659f798a79be6`.
+
+### Added
+- Native Ubuntu bundle and systemd installation, HTTPS loopback health, local PAM authentication, Linux-group roles, UFW and user/group inventory, admin-only recent audit.
+- Native VM install/reinstall/reboot and live role revocation checks; isolated IPv4/IPv6 enforcement and browser/coverage workflows.
+
+### Security
+- Restricted root helper and UFW reader; no host mutation operations, no default interactive account, no direct Internet exposure. Independent security review remains outstanding.
+
+### Known issues
+- In-memory audit resets on restart; journal persistence is host dependent. Fixed initial certificate is not automatically renewed. Only documented Ubuntu 24.04 x86_64 systemd support is verified; no universal compatibility.
+
+See [release evidence](docs/CI_STATUS_v0.1.0.md). Older entries below are historical.
+
 ## [0.1.0-rc.2] - 2026-12-04
 
 Published [v0.1.0-rc.2](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0-rc.2) by GitHub Actions on main commit `6b46926046d9c98bcd58143a34ce3597a2b98500`. [Run 93](https://github.com/mehrdadbahrainy/wallforge/actions/runs/47364967856): six successful jobs (API, Angular, Linux integration, package build, exact artifact validation, publication). Archive 48,901,399 bytes; SHA256 `593312bfd6e833501595eff0fec9494e753f50c99ec745df626a7b6a5a00364b`. The earlier HTTP 429 test collision was resolved by isolating the login-budget suite in a fresh service process; security limits retained. Independent security review, full measured coverage, external IPv6 traffic and real systemd/reboot/journal persistence remain unverified. Historical RC1 evidence below is not RC2 evidence.

@@ -1,6 +1,6 @@
 # WallForge — Product roadmap
 
-**Status:** Proposed plan. **None of the versions below has been released.**
+**Status:** [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) released 2026-12-05 UTC as a read-only native Ubuntu foundation; v0.2.0 is next (not released). Later milestones remain planned. See [release checklist](RELEASE_CHECKLIST_v0.1.0.md) and [remaining risks](SECURITY.md).
 
 Our guiding rule is **security before feature count**. Each version has an explicit scope, exclusions, and exit criteria. Target versions may be adjusted before their implementation, but changes must be reflected here and in release notes.
 
@@ -8,7 +8,7 @@ Our guiding rule is **security before feature count**. Each version has an expli
 
 | Release | Theme | Changes / deliverables | Exit criteria |
 | --- | --- | --- | --- |
-| **v0.1.0** | Foundation / read-only | Angular + ASP.NET Core structure, local privileged agent boundary, Linux PAM login, `wallforge-admin`/`wallforge-viewer` authorization, UFW status & current rule inventory, local user/group inventory, read-only dashboard, audit trail groundwork, English/Persian docs, unit tests + GitHub Actions | Nonprivileged services, default-deny access, no arbitrary command endpoint, locked/expired accounts rejected, repeatable CI and manual installation |
+| **v0.1.0 (released)** | Foundation / read-only | Angular + ASP.NET Core structure, local privileged agent boundary, Linux PAM login, `wallforge-admin`/`wallforge-viewer` authorization, UFW status & current rule inventory, local user/group inventory, read-only dashboard, audit trail groundwork, English/Persian docs, unit tests + GitHub Actions | Nonprivileged services, default-deny access, no arbitrary command endpoint, locked/expired accounts rejected, repeatable CI and manual installation |
 | **v0.2.0** | Firewall management with recovery | Create/update/remove UFW rules, IPv4/IPv6 representation, input & conflict checks, plan/diff before apply, timed host-side rollback, explicit confirmation, concurrency lock, pre-change snapshot and audit records | Tested on disposable Ubuntu VMs: valid apply, unsafe apply rejection, timeout, browser disconnect, agent/API crash, restore after reboot where feasible; SSH lockout drill with out-of-band recovery |
 | **v0.3.0** | Linux users and groups | Create local human users, lock/unlock accounts, controlled group membership, account details, protected-user detection, carefully constrained delete/deactivate workflows | Never allow deletion/lockout of root, service/system accounts, self/last admin, or the only reachable admin path; PAM/role changes enforced on next privileged request; state-change tests |
 | **v0.4.0** | SSH keys & sudo policies | View/add/revoke `authorized_keys`, preserve Unix ownership/modes, SSH access preview, privileged group/sudo rights with validation and review | SSH and sudo changes validated before commit; recoverable changes; deny removing last approved admin authentication path; require elevated confirmation and audit |
@@ -27,7 +27,7 @@ Our guiding rule is **security before feature count**. Each version has an expli
 - PAM authentication using a tightly scoped privileged authentication helper, without storing Linux passwords in the WallForge database.
 - Authorization: `wallforge-admin` (read/write when supported), `wallforge-viewer` (read-only); explicitly assigned OS group membership is mandatory. PAM success alone does not authorize access.
 - Protected session cookies (HttpOnly, Secure, SameSite), CSRF defenses, brute-force protection, safe logout/session expiration, and fresh group/account-state verification for privileged requests.
-- Separate local privileged agent boundary for narrowly defined host inspection operations.
+- Fixed-command sudoers boundary for local PAM authentication and UFW inspection; dedicated mutation agent deferred to v0.2.0.
 - UFW status/rule list and POSIX account/group inventory (no changes permitted in this release).
 - Basic audit events: authentication result, denied actions, and agent calls.
 - Unit/integration checks, CI, architecture and security documentation.
@@ -118,11 +118,11 @@ A version is not complete merely because its UI exists.
 
 ## خلاصه نقشه راه فارسی
 
-این نقشه راه، **برنامه توسعه** است و به معنی انتشار نسخه‌های جدول نیست.
+نسخه 0.1.0 به صورت فقط‌خواندنی برای نصب بومی اوبونتو منتشر شده است. نسخه 0.2.0 گام بعدی توسعه است و نسخه‌های بعدی هنوز منتشر نشده‌اند.
 
 | نسخه | امکانات و تغییرات |
 | --- | --- |
-| **0.1.0** | ساختار Angular و ASP.NET Core، ورود با PAM، نقش‌های گروهی لینوکس، نمایش فقط‌خواندنی UFW و کاربران و گروه‌ها، ثبت رخدادها، تست و CI |
+| **0.1.0 (منتشر شده)** | ساختار Angular و ASP.NET Core، ورود با PAM، نقش‌های گروهی لینوکس، نمایش فقط‌خواندنی UFW و کاربران و گروه‌ها، ثبت رخدادها، تست و CI |
 | **0.2.0** | افزودن، ویرایش و حذف قانون UFW، بررسی اثر تغییر روی SSH، پیش‌نمایش تغییرات، بازگشت خودکار در صورت تایید نشدن، پشتیبانی IPv4/IPv6 |
 | **0.3.0** | ایجاد و غیرفعال‌سازی کاربران محلی، مدیریت عضویت گروه‌ها، حذف کنترل‌شده با محافظت از مدیر اصلی و کاربران سیستمی |
 | **0.4.0** | مدیریت کلیدهای SSH، دسترسی‌های sudo با اعتبارسنجی و حفاظت در برابر قطع مسیر مدیریت سرور |
