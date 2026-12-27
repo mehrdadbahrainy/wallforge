@@ -3,9 +3,9 @@ import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {isIP} from 'node:net';
 const url=new URL(process.env.WF_NATIVE_URL??'https://invalid.invalid');
-const ip=url.hostname;
+const ip=process.env.WF_NATIVE_GUEST_IP??'';
 const privateIp=isIP(ip)===4 && (/^10\./.test(ip)||/^192\.168\./.test(ip)||/^172\.(1[6-9]|2[0-9]|3[01])\./.test(ip));
-assert.ok(process.env.GITHUB_ACTIONS==='true'&&privateIp&&url.protocol==='https:'&&url.port==='15443','Disposable native GitHub Actions guest only.');
+assert.ok(process.env.GITHUB_ACTIONS==='true'&&privateIp&&url.protocol==='https:'&&url.hostname==='127.0.0.1'&&url.port==='15443','Disposable native GitHub Actions guest only.');
 const pin=process.env.WF_NATIVE_SPKI,password=process.env.WF_NATIVE_PASSWORD;
 assert.match(pin??'',/^[A-Za-z0-9+/]{43}=$/);assert.ok(password?.length>=24);
 // Pin only this ephemeral guest certificate (verified separately via curl CA); no blanket TLS bypass.

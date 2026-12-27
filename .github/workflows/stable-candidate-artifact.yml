@@ -122,6 +122,7 @@ jobs:
           m() { sudo multipass exec wf-native -- "$@"; }
           collect_failure() {
             rc=$?
+            if [[ -n "${browser_relay_pid:-}" ]]; then kill "$browser_relay_pid" 2>/dev/null || true; fi
             if [ "$rc" -ne 0 ]; then
               m sudo journalctl -u wallforge-agent -u wallforge-recovery -u wallforge-boot-recovery --no-pager -n 120 | tee safe-apply-journal.txt || true
               m sudo systemctl status wallforge-agent wallforge-recovery.timer wallforge-api --no-pager || true
@@ -215,17 +216,23 @@ jobs:
           m sudo apt-get install -y --no-install-recommends socat
           m sudo ufw allow proto tcp from "$host_ip" to "$guest_ip" port 15443
           m sudo systemd-run --unit=wf-browser-relay --collect --uid=ubuntu /usr/bin/socat "TCP4-LISTEN:15443,bind=$guest_ip,reuseaddr,fork,range=$host_ip/32" TCP4:127.0.0.1:5443
+          # Mirror the documented loopback/SSH forwarding topology without changing AllowedHosts.
+          sudo apt-get install -y --no-install-recommends socat
+          socat TCP4-LISTEN:15443,bind=127.0.0.1,reuseaddr,fork "TCP4:$guest_ip:15443" &
+          browser_relay_pid=$!
           m sudo cat /opt/wallforge/tls/localhost.crt > browser-guest-cert.pem
           pin=$(openssl x509 -in browser-guest-cert.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64 -w0)
-          curl --noproxy '*' --cacert browser-guest-cert.pem --resolve "localhost:15443:$guest_ip" --retry 5 --retry-connrefused -fsS https://localhost:15443/api/health
-          curl --noproxy '*' --cacert browser-guest-cert.pem --resolve "localhost:15443:$guest_ip" -fsS https://localhost:15443/ | grep -q "wf-root"
+          curl --noproxy '*' --cacert browser-guest-cert.pem --retry 5 --retry-connrefused -fsS https://127.0.0.1:15443/api/health
+          curl --noproxy '*' --cacert browser-guest-cert.pem -fsS https://127.0.0.1:15443/ | grep -q "wf-root"
           browser_password=$(openssl rand -hex 24)
           echo "::add-mask::$browser_password"
           m sudo useradd -m -s /bin/bash -G wallforge-admin wf-browser-admin
           printf 'wf-browser-admin:%s\n' "$browser_password" | m sudo chpasswd
           (cd frontend && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
-          (cd frontend && WF_NATIVE_URL="https://$guest_ip:15443" WF_NATIVE_SPKI="$pin" WF_NATIVE_PASSWORD="$browser_password" node native-safe-apply-browser.mjs) | tee native-browser-results.txt
+          (cd frontend && WF_NATIVE_URL="https://127.0.0.1:15443" WF_NATIVE_GUEST_IP="$guest_ip" WF_NATIVE_SPKI="$pin" WF_NATIVE_PASSWORD="$browser_password" node native-safe-apply-browser.mjs) | tee native-browser-results.txt
           unset browser_password
+          kill "$browser_relay_pid"
+          browser_relay_pid=
           m sudo test ! -e /var/lib/wallforge-agent/pending.json
           m sudo systemctl stop wf-browser-relay
           relay_rule=$(m sudo ufw status numbered | awk -v src="$host_ip" -v dst="$guest_ip" '$0 ~ /15443\/tcp/ && index($0,src) && index($0,dst) {line=$0; sub(/^\[ */, "",line); sub(/\].*$/, "",line); print line}')
