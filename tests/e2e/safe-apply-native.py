@@ -413,7 +413,14 @@ while True:
 s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM)
 s.bind((sys.argv[2],int(sys.argv[3])))
 s.settimeout(2)
-s.sendto(b'wf-direction',(sys.argv[4],int(sys.argv[5])))
+# Linux OUTPUT DROP may synchronously return EPERM at sendto, with bind
+# already successful. Distinguish that exact stage from fixture bind errors.
+try:
+    s.sendto(b'wf-direction',(sys.argv[4],int(sys.argv[5])))
+except PermissionError as e:
+    if e.errno!=1:raise
+    print('WF_OUTPUT_SENDTO_EPERM',file=sys.stderr)
+    sys.exit(77)
 assert s.recv(64)==b'wf-direction'
 """
     def packet(f,proto,direction,src,dst):
@@ -428,7 +435,9 @@ assert s.recv(64)==b'wf-direction'
         result=system(*prefix,*args,check=False)
         if result.returncode:
             assert not any(token in result.stderr.lower() for token in ('bind failed','failed to bind','could not bind','address already in use')),(f,proto,src,dst,result.returncode,result.stderr)
-            assert (proto=='tcp' and result.returncode in (7,28)) or (proto=='udp' and ('TimeoutError' in result.stderr or 'ConnectionRefusedError' in result.stderr)),(f,proto,direction,src,dst,result.returncode,result.stderr)
+            assert ((proto=='tcp' and result.returncode in (7,28)) or
+                    (proto=='udp' and ('TimeoutError' in result.stderr or 'ConnectionRefusedError' in result.stderr)) or
+                    (proto=='udp' and direction=='out' and result.returncode==77 and result.stderr.strip()=='WF_OUTPUT_SENDTO_EPERM')),(f,proto,direction,src,dst,result.returncode,result.stderr)
         print(json.dumps(dict(directionProbeFamily=f,protocol=proto,direction=direction,sourcePort=src,destinationPort=dst,exit=result.returncode,stderr=result.stderr[:240])),flush=True)
         return result.returncode==0
     def locate(r):
