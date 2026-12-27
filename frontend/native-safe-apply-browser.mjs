@@ -9,9 +9,13 @@ assert.ok(process.env.GITHUB_ACTIONS==='true'&&privateIp&&url.protocol==='https:
 const pin=process.env.WF_NATIVE_SPKI,password=process.env.WF_NATIVE_PASSWORD;
 assert.match(pin??'',/^[A-Za-z0-9+/]{43}=$/);assert.ok(password?.length>=24);
 // Pin only this ephemeral guest certificate (verified separately via curl CA); no blanket TLS bypass.
-const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${pin}`]});
+const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${pin}`,'--no-proxy-server']});
+let page;
 try {
- const page=await browser.newPage({viewport:{width:1280,height:800}});
+ page=await browser.newPage({viewport:{width:1280,height:800}});
+ page.on('pageerror',e=>console.error('native UI exception:',e.message));
+ page.on('requestfailed',r=>console.error('native request failure:',new URL(r.url()).pathname,r.failure()?.errorText));
+ page.on('response',r=>console.log('native response:',new URL(r.url()).pathname,r.status()));
  await page.goto(url.href);await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  await page.locator('#loginName').fill('wf-browser-admin');await page.locator('#loginPassword').fill(password);
  await page.getByRole('button',{name:'Sign in'}).click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
@@ -25,7 +29,13 @@ try {
  await page.getByRole('button',{name:'Firewall',exact:true}).click();await page.getByText(/Confirmation pending/).waitFor();
  await page.getByRole('button',{name:'Roll back now'}).click();await page.getByRole('button',{name:'Preview change'}).waitFor();
  await page.locator('.rule-list').getByText(/18090\/tcp/).waitFor({state:'hidden'});
+ await page.getByRole('button',{name:'Activity',exact:true}).click();
+ await page.getByRole('heading',{name:'Persistent firewall audit'}).waitFor();
+ await page.getByRole('row').filter({hasText:'wf-browser-admin'}).filter({hasText:'rolled-back'}).waitFor();
  await page.getByRole('button',{name:'Sign out'}).click();await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  console.log('PASS actual installed native production browser login, preview, apply, pending recovery and explicit rollback');
  await page.close();
+} catch(error) {
+ console.error('Native UI diagnosis:',page?.url(),(await page?.locator('body').innerText().catch(()=>'unavailable'))?.replaceAll(password,'[redacted]').slice(0,2000));
+ throw error;
 } finally {await browser.close();}

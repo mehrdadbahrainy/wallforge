@@ -25,3 +25,5 @@
 .safe-apply option {color:#121826;background:#fff;}
 .safe-apply input[type=checkbox] {width:auto; margin:0 6px;}
 .safe-apply .button { margin:6px; }
+
+.audit-id { overflow-wrap:anywhere; }

@@ -34,6 +34,8 @@ Use a trusted workstation's SSH tunnel if available: `ssh -N -L 127.0.0.1:5443:1
 3. Preview exact proposed change; check the current rule/target and acknowledge recovery access. Apply with rollback, then test access from a separate intended connection. Confirm before the 90-second deadline only if verified. Otherwise choose Roll back now or allow the timer to restore the previous snapshot. Another administrator may cancel a pending change; only its initiating administrator may confirm it.
 4. Check pending status following any interrupted response. Agent restart immediately restores unconfirmed work; timer runs independently every five seconds; reboot restoration is attempted before UFW loads. Do not treat local HTTP success as proof of external connectivity. A manual change during the window can be overwritten by rollback; journal is retained on recovery failure for local remediation.
 
+The Activity page includes the latest 100 durable firewall audit summaries; complete bounded root-only JSONL segments are under `/var/lib/wallforge-agent/`. History persists across restart/reboot, subject to disk availability and bounded rotation.
+
 ## Local recovery and operational checks
 
 ```bash

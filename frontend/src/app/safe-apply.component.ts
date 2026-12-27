@@ -106,3 +106,25 @@ export class SafeApplyComponent implements OnInit, OnDestroy {
     this.error.set(e instanceof HttpErrorResponse && typeof e.error?.error==='string' ? e.error.error : 'Safe Apply service unavailable. Unconfirmed changes roll back independently.');
   }
 }
+
+interface DurableAudit {whenUtc:string;event:string;actor:string;changeId:string;}
+@Component({selector:'wf-safe-apply-history',standalone:true,template:`
+<section class="panel"><h2>Persistent firewall audit</h2>
+<p class="muted">Root-owned bounded host records survive API and agent restart. Journal and local recovery logs may contain more detail.</p>
+<button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh firewall audit</button>
+@if(error()){<p role="status">{{error()}}</p>}
+@else {<div class="table-wrap"><table><thead><tr><th>UTC</th><th>Event</th><th>Actor</th><th>Changeset</th></tr></thead><tbody>
+@for(item of events();track $index){<tr><td>{{item.whenUtc}}</td><td>{{item.event}}</td><td>{{item.actor}}</td><td class="audit-id">{{item.changeId}}</td></tr>}
+</tbody></table></div>}
+</section>`})
+export class SafeApplyHistoryComponent implements OnInit,OnDestroy {
+  readonly events=signal<DurableAudit[]>([]);readonly error=signal('');readonly busy=signal(false);
+  private destroyed=false;
+  constructor(private readonly http:HttpClient){}
+  ngOnInit():void{void this.refresh();}
+  ngOnDestroy():void{this.destroyed=true;}
+  async refresh():Promise<void>{if(this.busy()||this.destroyed)return;this.busy.set(true);
+    try{const response=await firstValueFrom(this.http.get<{events:DurableAudit[]}>('/api/host/firewall/changes/history'));if(!this.destroyed){this.events.set(response.events??[]);this.error.set('');}}
+    catch{if(!this.destroyed){this.events.set([]);this.error.set('Persistent firewall audit unavailable in this environment.');}}
+    finally{this.busy.set(false);}}
+}

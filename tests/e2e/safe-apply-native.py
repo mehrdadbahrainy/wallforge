@@ -133,6 +133,7 @@ def setup_and_validate():
         admin=Client();admin.login('wf-safe-admin','admin');viewer=Client();viewer.login('wf-safe-view','viewer')
         Client().call(PREFIX+'pending',status=401)
         viewer.call(PREFIX+'pending',status=403)
+        viewer.call(PREFIX+'history',status=403)
         viewer.preview(rule(),status=403)
         admin.call(PREFIX+'preview',{'operation':'create','index':None,'rule':rule()},status=400,csrf=False)
         for op in ('apply','confirm','rollback'):viewer.change(op,'a'*48,status=403)
@@ -203,6 +204,11 @@ def post_reboot():
     assert snapshot()==before
     assert '18080' not in system('ufw','status','numbered').stdout
     assert 'boot-preimage-restored' in system('journalctl','-b','-u','wallforge-boot-recovery.service','--no-pager').stdout
+    audit_file=pathlib.Path('/var/lib/wallforge-agent/audit.ndjson')
+    assert audit_file.stat().st_uid==0 and audit_file.stat().st_mode&0o777==0o600
+    records=[json.loads(line) for line in audit_file.read_text().splitlines()]
+    assert any(item['event']=='boot-preimage-restored' for item in records) and any(item['event']=='confirmed' for item in records)
+    evidence('persistent root-owned firewall audit survived native reboot')
     evidence('native reboot restores durable pending snapshot and SSH remains reachable')
 
 
@@ -218,7 +224,7 @@ def performance():
     apid=int(system('systemctl','show','wallforge-api','-p','MainPID','--value').stdout)
     agentpid=int(system('systemctl','show','wallforge-agent','-p','MainPID','--value').stdout)
     samples=[];latencies={};count=0;mutation_ms=[];baseline=snapshot()
-    routes=['/api/health','/api/auth/me','/api/host/users','/api/audit',PREFIX+'pending','/api/host/firewall']
+    routes=['/api/health','/api/auth/me','/api/host/users','/api/audit',PREFIX+'pending',PREFIX+'history','/api/host/firewall']
     for wave in range(7):
         start=time.monotonic();cid=begin(c,rule());c.change('rollback',cid)
         assert snapshot()==baseline and not JOURNAL.exists()
@@ -231,7 +237,7 @@ def performance():
         assert int(system('systemctl','show','wallforge-api','-p','MainPID','--value').stdout)==apid
         assert int(system('systemctl','show','wallforge-agent','-p','MainPID','--value').stdout)==agentpid
         samples.append({'wave':wave,'api':memory_kib(apid),'agent':memory_kib(agentpid)})
-    report={'description':'Native Ubuntu HTTPS; first wave warmed; 6 measured waves of 150 reads plus one real preview/apply/rollback per wave; no GC forced; PSS/private dirty after idle',
+    report={'description':'Native Ubuntu HTTPS; first wave warmed; 6 measured waves of 175 reads plus one real preview/apply/rollback per wave; no GC forced; PSS/private dirty after idle',
             'measuredRequests':count,'mutationWorkflowMs':mutation_ms,'memory':samples,'p95Ms':{path:statistics.quantiles(values,n=20)[18] for path,values in latencies.items()}}
     print(json.dumps(report,indent=2),flush=True)
     pathlib.Path('/tmp/wf-perf-native.json').write_text(json.dumps(report,indent=2))

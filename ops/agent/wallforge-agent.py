@@ -23,6 +23,7 @@ import time
 MAX_MESSAGE = 16384
 MAX_RULES = 256
 MAX_FILE = 2 * 1024 * 1024
+MAX_AUDIT_BYTES = 4 * 1024 * 1024
 PREVIEW_SECONDS = 120
 ROLLBACK_SECONDS = 90
 FILES = ('user.rules', 'user6.rules')
@@ -249,11 +250,65 @@ def audit(action, actor, change_id, **detail):
     print(json.dumps({'when':time.time(),'event':action,'actor':actor,'changeId':change_id,**detail},sort_keys=True), flush=True)
 
 
+def persist_audit(state, record):
+    """Append root-owned bounded JSONL; retain one previous segment. Caller owns state lock."""
+    path=state/'audit.ndjson';previous=state/'audit.previous.ndjson'
+    data=json.dumps(record,separators=(',',':'),sort_keys=True).encode()+b'\n'
+    require(len(data)<MAX_AUDIT_BYTES,'Audit event too large.')
+    if path.exists():
+        info=path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600,'Untrusted audit file.')
+        if info.st_size+len(data)+1>MAX_AUDIT_BYTES:
+            os.replace(path,previous)
+            fd=os.open(state,os.O_RDONLY|os.O_DIRECTORY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+    fd=os.open(path,os.O_RDWR|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        info=os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600,'Untrusted audit file.')
+        # A power loss can interrupt a record; isolate a partial final line from the next record.
+        if info.st_size and os.pread(fd,1,info.st_size-1)!=b'\n':data=b'\n'+data
+        while data:
+            count=os.write(fd,data)
+            require(count>0,'Audit append failed.')
+            data=data[count:]
+        os.fsync(fd)
+    finally:os.close(fd)
+    fd=os.open(state,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+
+def audit_history(state):
+    entries=[]
+    for path in (state/'audit.previous.ndjson',state/'audit.ndjson'):
+        if not path.exists():continue
+        info=path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600 and info.st_size<=MAX_AUDIT_BYTES,'Untrusted audit history.')
+        for line in path.read_bytes().splitlines()[-100:]:
+            try:
+                item=strict_json(line)
+                entries.append({'whenUtc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(item['when'])),
+                                'event':item['event'],'actor':item['actor'],'changeId':item['changeId']})
+            except (Rejected,ValueError,TypeError,KeyError,OverflowError,OSError):
+                continue  # Preserve truncated local evidence; do not expose invalid content.
+    return {'events':entries[-100:][::-1]}
+
+
 class SafeApply:
     def __init__(self, backend, state=STATE, clock=time.monotonic, wall=time.time, boot=boot_id):
         self.backend, self.state, self.clock, self.wall, self.boot = backend, state, clock, wall, boot
         self.journal = state/'pending.json'
         self.plans = {}
+
+    def record(self,action,actor,change_id,required=True,**detail):
+        record={'when':self.wall(),'event':action,'actor':actor,'changeId':change_id,**detail}
+        try:persist_audit(self.state,record)
+        except (OSError,Rejected):
+            audit('audit-persist-failed',actor,change_id,failedEvent=action)
+            if required:raise Rejected('Persistent audit storage unavailable; refusing mutation.')
+        print(json.dumps(record,sort_keys=True),flush=True)
 
     @contextlib.contextmanager
     def lock(self):
@@ -285,9 +340,9 @@ class SafeApply:
                 self.backend.restore(pending['snapshot'])
                 require(self.backend.status() == pending['before'], 'Rollback rule inventory differs from original.')
             except Exception:
-                audit('rollback-failed',pending['actor'],pending['changeId'])
+                self.record('rollback-failed',pending['actor'],pending['changeId'],required=False)
                 raise
-            audit('rolled-back',pending['actor'],pending['changeId'],before=pending['before'])
+            self.record('rolled-back',pending['actor'],pending['changeId'],required=False,before=pending['before'])
             self.clear()
             return True
         return False
@@ -351,8 +406,8 @@ class SafeApply:
         pending = dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
                        deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None)
         self.save(pending)  # Durable pre-image BEFORE first host mutation.
-        audit('apply-start',actor,change_id,operation=operation,index=index,rule=rule,before=before)
         try:
+            self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,before=before)
             self.backend.apply(operation, rule, index,before)
             after = self.backend.status()
             expected = [parse_rule(line) for line in before]
@@ -373,7 +428,7 @@ class SafeApply:
             pending['afterFingerprint'] = fingerprint(self.backend.snapshot(),after)
             self.save(pending)
             require(self.clock()<pending['deadline'], 'Apply exceeded confirmation window.')
-            audit('applied-pending',actor,change_id,after=after)
+            self.record('applied-pending',actor,change_id,after=after)
             return self.public_pending(pending)
         except Exception:
             self.recover(force=True)
@@ -392,8 +447,9 @@ class SafeApply:
         if fingerprint(self.backend.snapshot(),self.backend.status()) != pending['afterFingerprint']:
             self.recover(force=True)
             raise Rejected('Firewall drifted during confirmation; rolled back.')
+        self.record('confirm-validated',actor,change_id,after=pending['after'])
         self.clear()
-        audit('confirmed',actor,change_id,after=pending['after'])
+        self.record('confirmed',actor,change_id,required=False,after=pending['after'])
         return {'pending':False}
 
     def dispatch(self, actor, request):
@@ -406,6 +462,9 @@ class SafeApply:
             if op=='status':
                 keys(request, ('op','actor'))
                 return self.public_pending(self.pending())
+            if op=='history':
+                keys(request, ('op','actor'))
+                return audit_history(self.state)
             keys(request, ('op','actor','changeId'))
             change_id = request['changeId']
             require(isinstance(change_id,str) and re.fullmatch('[0-9a-f]{48}',change_id), 'Invalid changeset ID.')
@@ -527,7 +586,7 @@ def main():
             pending=agent.pending()
             if pending and pending['boot']!=agent.boot():
                 agent.backend.restore_files(pending['snapshot'])
-                audit('boot-preimage-restored',pending['actor'],pending['changeId'])
+                agent.record('boot-preimage-restored',pending['actor'],pending['changeId'],required=False)
             # Keep journal until live UFW status is checked by agent/recovery after boot.
             return
         agent.recover(force=not options.recover)  # restart restores unconfirmed work immediately.

@@ -133,6 +133,25 @@ class SafeApplyTests(unittest.TestCase):
         with self.assertRaises(a.Rejected):a.authorize_actor('alice',passwd,group,shadow)
         shadow.write_text(f'alice:$6$fixture:{today-10}:0:2:7:::\n')
         with self.assertRaises(a.Rejected):a.authorize_actor('alice',passwd,group,shadow)
+    def test_persistent_history_and_storage_denial(self):
+        cid,_=self.apply();self.change('confirm',cid)
+        path=pathlib.Path(self.temp.name)/'audit.ndjson'
+        self.assertEqual(path.stat().st_mode&0o777,0o600)
+        history=self.agent.dispatch('alice',{'op':'history','actor':'alice'})['events']
+        self.assertTrue(any(x['changeId']==cid and x['event']=='confirmed' for x in history))
+        self.assertTrue(all(set(x)=={'whenUtc','event','actor','changeId'} for x in history))
+        old=list(self.backend.list);path.unlink();path.symlink_to(pathlib.Path(self.temp.name)/'unexpected')
+        p=self.preview(rule(18081))
+        with self.assertRaises(a.Rejected):self.change('apply',p['changeId'])
+        self.assertEqual(self.backend.list,old)
+    def test_bounded_audit_rotation(self):
+        old=a.MAX_AUDIT_BYTES;a.MAX_AUDIT_BYTES=512
+        try:
+            for i in range(20):a.persist_audit(pathlib.Path(self.temp.name),{'when':i,'event':'test','actor':'alice','changeId':str(i)})
+            root=pathlib.Path(self.temp.name);self.assertLessEqual((root/'audit.ndjson').stat().st_size,512)
+            self.assertLessEqual((root/'audit.previous.ndjson').stat().st_size,512)
+            self.assertEqual(a.audit_history(root)['events'][0]['changeId'],'19')
+        finally:a.MAX_AUDIT_BYTES=old
     def test_json_duplicate_keys(self):
         with self.assertRaises(a.Rejected):a.strict_json('{"op":"apply","op":"confirm"}')
     def test_lock_and_atomic_snapshot(self):

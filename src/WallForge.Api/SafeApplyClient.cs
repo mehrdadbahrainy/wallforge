@@ -58,6 +58,8 @@ public static class SafeApplyEndpoints
         var firewall = session.MapGroup("/host/firewall/changes");
         firewall.MapGet("/pending", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
             Admin(context) ? agent.RequestAsync(new {op="status",actor=context.User.Identity!.Name!},ct) : Task.FromResult<IResult>(Results.Forbid()));
+        firewall.MapGet("/history", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
+            Admin(context) ? agent.RequestAsync(new {op="history",actor=context.User.Identity!.Name!},ct) : Task.FromResult<IResult>(Results.Forbid()));
         firewall.MapPost("/preview", async (HttpContext context, IAntiforgery antiforgery, SafeApplyClient agent, JsonElement change, CancellationToken ct) =>
         {
             if (!Admin(context)) return Results.Forbid();

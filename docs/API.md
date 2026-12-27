@@ -21,6 +21,7 @@ Every route below is admin-only and rechecks authorization. Every POST requires 
 
 | Method | Path | Payload | Result |
 |---|---|---|---|
+| GET | `/api/host/firewall/changes/history` | none | Admin-only last 100 durable host event summaries, UTC/actor/event/change ID |
 | GET | `/api/host/firewall/changes/pending` | none | `{pending:false}` or pending change ID, actor, epoch-seconds `deadlineUtc`, before/after rule lists |
 | POST | `/api/host/firewall/changes/preview` | `{operation,index,rule}` | actor-bound preview with `changeId`, old/new rule, expiry and protected ports |
 | POST | `/api/host/firewall/changes/apply` | `{changeId}` | pending change, before/after and confirm deadline |

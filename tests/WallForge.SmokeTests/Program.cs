@@ -118,7 +118,7 @@ using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.We
     var health = await client.GetAsync("/api/health");
     Verify(health.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS health endpoint");
     Verify(health.Headers.CacheControl?.NoStore == true, "API health no-store");
-    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending" })
+    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history" })
     {
         var response = await client.GetAsync(route);
         Verify(response.StatusCode == System.Net.HttpStatusCode.Unauthorized, "anonymous rejected: " + route);
@@ -191,6 +191,8 @@ try
         using var logout = await Send("/api/auth/logout", name, HttpMethod.Post);
         Verify(logout.StatusCode == System.Net.HttpStatusCode.BadRequest, "authenticated logout requires CSRF: " + name);
     }
+    using var viewerHistory = await Send("/api/host/firewall/changes/history", "bob");
+    Verify(viewerHistory.StatusCode == System.Net.HttpStatusCode.Forbidden, "viewer cannot read persistent firewall audit");
     using var viewerPending = await Send("/api/host/firewall/changes/pending", "bob");
     Verify(viewerPending.StatusCode == System.Net.HttpStatusCode.Forbidden, "viewer cannot read pending changeset");
     foreach(var operation in new[]{"preview","apply","confirm","rollback"})
@@ -235,6 +237,8 @@ try
     using var csrfJson = System.Text.Json.JsonDocument.Parse(await csrfResponse.Content.ReadAsStringAsync());
     var csrfToken = csrfJson.RootElement.GetProperty("token").GetString();
     var csrfCookie = csrfResponse.Headers.GetValues("Set-Cookie").First(x => x.StartsWith("__Host-wallforge-xsrf=", StringComparison.Ordinal)).Split(';')[0];
+    using var adminHistory = await Send("/api/host/firewall/changes/history", "alex");
+    Verify(adminHistory.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable, "authorized history endpoint fails closed without test agent");
     using var adminPending = await Send("/api/host/firewall/changes/pending", "alex");
     Verify(adminPending.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable, "authorized pending endpoint fails closed without test agent");
     foreach(var operation in new[]{"preview","apply","confirm","rollback"})

@@ -218,6 +218,7 @@ jobs:
           m sudo cat /opt/wallforge/tls/localhost.crt > browser-guest-cert.pem
           pin=$(openssl x509 -in browser-guest-cert.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64 -w0)
           curl --noproxy '*' --cacert browser-guest-cert.pem --resolve "localhost:15443:$guest_ip" --retry 5 --retry-connrefused -fsS https://localhost:15443/api/health
+          curl --noproxy '*' --cacert browser-guest-cert.pem --resolve "localhost:15443:$guest_ip" -fsS https://localhost:15443/ | grep -q "app-root"
           browser_password=$(openssl rand -hex 24)
           echo "::add-mask::$browser_password"
           m sudo useradd -m -s /bin/bash -G wallforge-admin wf-browser-admin
