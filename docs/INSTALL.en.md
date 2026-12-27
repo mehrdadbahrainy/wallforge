@@ -1,5 +1,5 @@
-> Latest published guide: [v0.3.0](INSTALL_v0.3.0.en.md). Older instructions below are historical. For the **unreleased local 0.3.1 candidate**, see [candidate installation and qualification](LOCAL_CANDIDATE_0.3.1.md), [APT catalogue](APT_CATALOGUE.md) and [experimental isolated writable Docker lab](DOCKER_LAB_WRITABLE.md); no public 0.3.1 install artifact exists.
-> Next proposed local 0.3.2 package transaction UI scope: [guide](PACKAGE_TRANSACTIONS_CANDIDATE.md); backend and real transaction qualification pending, not an installed/public version.
+> Current unpublished local 0.3.2 integrated candidate: [installation and qualification checklist](LOCAL_CANDIDATE_0.3.2.md), [package transactions help](PACKAGE_TRANSACTIONS_CANDIDATE.md), [signed APT safety contract](APT_TRANSACTIONS.md). Public stable remains v0.3.0. This source is not production-qualified, and no existing local instance should be overwritten.
+> Latest published installation guide: [v0.3.0](INSTALL_v0.3.0.en.md).
 
 # WallForge v0.1.0 — native Ubuntu installation
 

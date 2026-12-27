@@ -62,7 +62,7 @@ def reach(url, cert):
         try:
             with opener.open(url + '/api/health', timeout=3) as response:
                 body=json.load(response)
-                check(response.status==200 and body.get('status')=='ok' and body.get('version')=='0.3.1' and body.get('channel')=='local-candidate', 'Unexpected candidate health response')
+                check(response.status==200 and body.get('status')=='ok' and body.get('version')=='0.3.2' and body.get('channel')=='local-candidate', 'Unexpected candidate health response')
             return
         except (OSError, ValueError):
             time.sleep(2)
@@ -81,8 +81,8 @@ def main():
     check(hashlib.sha256(args.archive.read_bytes()).hexdigest() == args.sha256.lower(), 'Archive integrity mismatch')
     with tarfile.open(args.archive, 'r:gz') as archive:
         version=archive.getmember('./VERSION.txt')
-        check(version.isfile() and version.size<=64 and archive.extractfile(version).read().decode('ascii').strip()=='0.3.1',
-              'Expected unpublished local candidate VERSION 0.3.1')
+        check(version.isfile() and version.size<=64 and archive.extractfile(version).read().decode('ascii').strip()=='0.3.2',
+              'Expected unpublished local candidate VERSION 0.3.2')
     import os
     check(not os.environ.get('DOCKER_HOST'), 'Explicit remote daemon override is unsupported')
     endpoint = inspect('context', 'inspect')['Endpoints']['docker']['Host']
@@ -134,6 +134,7 @@ def main():
                 docker('restart', name)
                 reach(url, cert)
                 docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/docker-writable-acceptance.py', 'post-restart')
+                docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/package-transactions-native.py')
                 reach(url, cert)
             verify(inspect('inspect', name), inspect('network','inspect',name), name, args.port, image)
             print(f'PASS local TLS health and isolation contract: {url}; container={name}; user=wfadmin')

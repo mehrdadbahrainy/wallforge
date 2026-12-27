@@ -1,12 +1,15 @@
 # Changelog
 
-## [Development — proposed local 0.3.2, not integrated/published]
+## [Unreleased — local 0.3.2 integrated candidate]
 
-### Planned / UI candidate
+### Added
 - Installed package updates with current/candidate, eligibility, blocked reasons, bounded search/page, single/selected/all-eligible preview; catalogue package installation preview ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31), [#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)).
-- Shared exact package change/dependency/origin/size plan, explicit confirmation, expiry/conflict and actor-bound server job status; no unconditional package mutation, safe-cancel or rollback guarantee. Separate backend/real installer qualification pending; no version bump or public release. See [help](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md) and [epic #34](https://github.com/mehrdadbahrainy/wallforge/issues/34).
+- Shared exact package change/dependency/origin/size plan, explicit confirmation, expiry/conflict and actor-bound server job status; no unconditional package mutation, safe-cancel or rollback guarantee. Integrated bounded signed-source API/worker with actor-bound expiring plans, exact dependency revalidation under locks, package result verification, and explicit failure/interruption state; real exact installer/qualification gates remain separate. Version metadata synchronized to 0.3.2, no public release. See [help](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md) and [epic #34](https://github.com/mehrdadbahrainy/wallforge/issues/34).
 
-## [Unreleased — local 0.3.1 candidate]
+### Security / limitations
+- Generalized transaction policy denies unsafe/protected, held, pinned, removal or untrusted changes and serializes with the host operations. Preserve a separately named, explicitly consented selected initial install for absent UFW/OpenSSH with signed new-only dependency restrictions, not a bypass for upgrades. No universal APT rollback.
+
+## [Historical local 0.3.1 candidate — owner accepted, unpublished]
 
 ### Added
 - Experimental opt-in host-attested writable isolated Docker lab ([#21](https://github.com/mehrdadbahrainy/wallforge/issues/21)), separate from default read-only Docker; same allowlist, role/CSRF/recovery protections and no host configuration changes. Qualification incomplete.

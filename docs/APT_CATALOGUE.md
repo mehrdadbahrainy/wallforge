@@ -1,6 +1,6 @@
 # Dynamic APT package catalogue — development candidate
 
-**Status:** source candidate for [#19](https://github.com/mehrdadbahrainy/wallforge/issues/19), local integrated 0.3.1 development candidate, not in the published 0.3.0 archive. Version metadata is local candidate only; no public publication is implied. Existing released install guides and tags remain immutable.
+**Status:** source candidate for [#19](https://github.com/mehrdadbahrainy/wallforge/issues/19), owner-accepted local 0.3.1 baseline, preserved in local integrated 0.3.2 candidate, not in the published 0.3.0 archive. Version metadata is local candidate only; no public publication is implied. Existing released install guides and tags remain immutable.
 
 ## Use
 
@@ -10,7 +10,7 @@ In Services, the installed systemd table shows actual runtime/load/boot states. 
 - "No candidate", "Not installed" and "Unknown" are distinct observations. Local package indexes must be present; absent, unreadable, malformed or over-budget data reports unavailable, not an empty success.
 - Package name and short description come from local package metadata. Search is literal package-name substring (case-insensitive ASCII letters, digits, dot, plus and hyphen; max 64). Never enter a shell command or regex.
 - For an installed package, only directly listed `.service` files in dpkg's own systemd unit-file paths are ownership evidence (up to 12 shown), not proof of running service state. A package without a listed unit may still influence services indirectly. **Uninstalled candidate service relationships are unknown unless verified local Contents evidence is available; this candidate does not inspect or fetch Contents, and never infers names.**
-- WallForge installation support is a separate column. Existing native selected operations support only `ufw`, `openssh-server`, and `nginx` with existing protections, and must be initiated through the selected-package operations panel. The catalogue itself never installs anything. Docker and restricted modes do not acquire new mutation privileges.
+- The separate installation column does not confer permission. In local 0.3.2 native/attested writable mode, a known absent package with a candidate can request a [reviewed APT plan](PACKAGE_TRANSACTIONS_CANDIDATE.md); the catalogue GET itself never installs anything. The historical `installationSupported` flag refers to the selected allowlist, not general eligibility. Fixed UFW/OpenSSH initial installs have an explicitly named separate guarded path; general preview can block protected packages. Default read-only Docker and restricted mode cannot mutate.
 
 ## Cache and resource safety
 
@@ -37,3 +37,5 @@ Read-only lab qualification, independent audit [#7](https://github.com/mehrdadba
 **Navigation in the integrated candidate:** choose APT package catalogue at the service panel header or Go to catalogue in the sticky installed-unit controls; Back to service inventory returns to the service section without clearing either view. No new installation permissions.
 
 **Integrated deployment compatibility:** listing is read-only for native, standard explicitly enabled read-only Docker lab and host-attested opt-in writable lab. Restricted, missing-attestation or conflicting flags are denied. InstallationSupported only identifies the existing allowlist in modes already permitted to mutate; it is not an install control or an expansion of the allowlist. Writable lab acceptance is still separate.
+
+Local 0.3.2 candidate: [installation and updates UX](PACKAGE_TRANSACTIONS_CANDIDATE.md) · [signed source and worker safety](APT_TRANSACTIONS.md) · [qualification](LOCAL_CANDIDATE_0.3.2.md).

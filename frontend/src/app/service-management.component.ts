@@ -26,7 +26,7 @@ interface ServiceLog {timestamp:string;message:string;}
     <details class="package-details" [open]="!readOnly()">
       <summary><span>Selected packages</span><span class="text-small">{{packages().length}} records · View package details</span></summary>
       @if(readOnly()){<p class="section-caption">Versions come from the container’s local package database and APT cache, which may be incomplete or out of date.</p>}
-      @else {<p class="section-caption">Installation uses Ubuntu's configured APT repositories and may start network listeners automatically. Review exposure and verify the resulting status. No arbitrary packages, removals or upgrades.</p>}
+      @else {<p class="section-caption">Selected service package information. Other package installation and updates use reviewed APT plans below. Package scripts may start network listeners; review exposure and verify resulting state.</p>}
       <div class="table-wrap sticky-table" tabindex="0" role="region" aria-label="Selected packages table">
       <table><thead><tr><th scope="col">Package</th><th scope="col">Installed version</th><th scope="col">Candidate</th>@if(!readOnly()){<th scope="col">Install job</th><th scope="col">Action</th>}</tr></thead><tbody>
       @for(p of packages();track p.package){
@@ -34,7 +34,7 @@ interface ServiceLog {timestamp:string;message:string;}
           @if(p.metadataState==='retryable'){<p class="muted text-small" role="status">Package metadata is temporarily unavailable. Refresh after the package operation.</p>}
           @else if(p.metadataState==='unavailable'){<p class="muted text-small" role="status">Package metadata unavailable. Inspect local APT.</p>}</td>
         @if(!readOnly()){<td>{{p.job.join(' / ')}}</td><td><div class="action-group">
-          @if(canInstall(p)){<button type="button" class="button outline compact" [disabled]="busy()||transactions.transactionBlocked()" (click)="transactions.previewInstall(p.package)">Preview install</button>}
+          @if(canInstall(p)){@if(legacyInstall(p)){<button type="button" class="button outline compact" [disabled]="busy()||transactions.transactionBlocked()" (click)="choose(p.package,'install')">{{p.package==='ufw'?'Install UFW':'Install OpenSSH Server'}}</button><span class="text-small muted">Fixed initial install only</span>}@else {<button type="button" class="button outline compact" [disabled]="busy()||transactions.transactionBlocked()" (click)="transactions.previewInstall(p.package)">Preview install</button>}}
           <button type="button" class="button outline compact" [disabled]="busy()" (click)="loadLogs(p.unit)">Logs</button>
         </div></td>}</tr>
       } @empty {<tr><td class="empty-state" [attr.colspan]="readOnly()?3:5">No selected package records reported.</td></tr>}
@@ -90,9 +90,9 @@ interface ServiceLog {timestamp:string;message:string;}
   @if(selection();as s){
     <div class="notice warning">
       <h3>Confirm {{s.action}}: {{s.unit}}</h3>
-      <p>Changes may affect network exposure or running applications. Installation is asynchronous; use Refresh services to verify completion. They are audited but are not generally reversible.</p>
+      @if(s.action==='install'){<p>This fixed, named initial installation is for an absent selected package only, not an upgrade or removal. It may add dependencies and start network listeners or services. If safe signed-source dependencies cannot be resolved without upgrades, use authorized local maintenance. Installation is asynchronous; refresh services to verify installed state. There is no guaranteed rollback.</p>}@else {<p>Changes may affect network exposure or running applications. They are audited but are not generally reversible.</p>}
       <label class="checkline"><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)"> I understand and approve this operation.</label>
-      <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()||transactions.isRunning()">Apply service operation</button><button type="button" class="button outline" (click)="selection.set(null)">Cancel</button></div>
+      <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()||transactions.isRunning()||(s.action==='install'&&transactions.transactionBlocked())">{{s.action==='install'?'Confirm initial installation':'Apply service operation'}}</button><button type="button" class="button outline" (click)="selection.set(null)">Cancel</button></div>
     </div>
   }
   @if(logUnit()){
@@ -101,10 +101,10 @@ interface ServiceLog {timestamp:string;message:string;}
     <div class="journal">@for(l of logs();track $index){<article class="journal-entry"><time>{{l.timestamp}}</time><pre>{{l.message}}</pre></article>} @empty {<p class="state-message">No journal entries reported for this unit.</p>}</div>
   }
 </section>
-<wf-package-transactions #transactions [token]="token()" [deploymentMode]="deploymentMode()" [writeAllowed]="!readOnly()" (operationFinished)="refresh()" />
+<wf-package-transactions #transactions [token]="token()" [deploymentMode]="deploymentMode()" [writeAllowed]="!readOnly()" [externalBusy]="legacyInstallPending()||legacyInstallRunning()" (operationFinished)="refresh()" />
 <wf-apt-catalogue [deploymentMode]="deploymentMode()" [transactionBlocked]="transactions.transactionBlocked()" (previewInstall)="transactions.previewInstall($event)" />`})
 export class ServiceManagementComponent implements OnInit,OnDestroy {
-  readonly token=input.required<string>();readonly deploymentMode=input("native");readonly loaded=signal(false);readonly loading=signal(false);readonly responseReadOnly=signal(false);readonly units=signal<ServiceUnit[]>([]);readonly packages=signal<ServicePackage[]>([]);readonly logs=signal<ServiceLog[]>([]);readonly logUnit=signal('');readonly filter=signal('');readonly error=signal('');readonly message=signal('');readonly busy=signal(false);readonly acknowledged=signal(false);readonly selection=signal<{unit:string;action:string}|null>(null);
+  readonly token=input.required<string>();readonly deploymentMode=input("native");readonly loaded=signal(false);readonly loading=signal(false);readonly responseReadOnly=signal(false);readonly units=signal<ServiceUnit[]>([]);readonly packages=signal<ServicePackage[]>([]);readonly logs=signal<ServiceLog[]>([]);readonly logUnit=signal('');readonly filter=signal('');readonly error=signal('');readonly message=signal('');readonly busy=signal(false);readonly legacyInstallPending=signal(false);readonly acknowledged=signal(false);readonly selection=signal<{unit:string;action:string}|null>(null);
   private destroyed=false;
   constructor(private readonly http:HttpClient){}
   ngOnInit():void{void this.refresh();}
@@ -126,11 +126,13 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
     this.busy.set(true);this.loading.set(true);this.loaded.set(false);this.error.set('');this.message.set('');
     this.units.set([]);this.packages.set([]);this.logs.set([]);this.logUnit.set('');this.selection.set(null);
     try{const data=await firstValueFrom(this.http.get<{units:ServiceUnit[];catalog:ServicePackage[];readOnly?:boolean}>('/api/host/services/inventory'));
-      if(!this.destroyed){this.units.set(data.units);this.packages.set(data.catalog);this.responseReadOnly.set(data.readOnly===true);this.loaded.set(true);}
+      if(!this.destroyed){this.units.set(data.units);this.packages.set(data.catalog);this.responseReadOnly.set(data.readOnly===true);this.legacyInstallPending.set(false);this.loaded.set(true);}
     }catch(e){this.showError(e);}finally{this.busy.set(false);this.loading.set(false);}
   }
-  canInstall(p:ServicePackage):boolean{return (p.metadataState===undefined||p.metadataState==='ready')&&p.installed==='(none)'&&p.candidate!=='(none)'&&p.candidate!=='unknown'&&p.candidate!==''&&!this.packages().some(x=>x.job.some(state=>['active','activating','deactivating','reloading'].includes(state)));}
-  choose(unit:string,action:string):void{if(this.readOnly()||!this.loaded()||action==='install')return;this.selection.set({unit,action});this.acknowledged.set(false);}
-  async apply():Promise<void>{const s=this.selection();if(!s||!this.acknowledged()||this.busy()||this.readOnly()||!this.loaded())return;this.busy.set(true);this.error.set('');this.message.set('');try{await firstValueFrom(this.http.post('/api/host/services/action',{...s,acknowledged:true},{headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));if(!this.destroyed){this.selection.set(null);this.message.set('Operation accepted. Verify resulting service or package state.');}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
+  legacyInstall(p:ServicePackage):boolean{return ['ufw','openssh-server'].includes(p.package);}
+  legacyInstallRunning():boolean{return this.packages().some(x=>x.job.some(state=>['active','activating','deactivating','reloading'].includes(state)));}
+  canInstall(p:ServicePackage):boolean{return (p.metadataState==='ready'||(!this.legacyInstall(p)&&p.metadataState===undefined))&&p.installed==='(none)'&&p.candidate!=='(none)'&&p.candidate!=='unknown'&&p.candidate!==''&&!this.legacyInstallPending()&&!this.legacyInstallRunning();}
+  choose(unit:string,action:string):void{if(this.readOnly()||!this.loaded()||(action==='install'&&!this.packages().some(p=>p.package===unit&&this.legacyInstall(p)&&p.metadataState==='ready'&&this.canInstall(p))))return;this.selection.set({unit,action});this.acknowledged.set(false);}
+  async apply():Promise<void>{const s=this.selection();if(!s||!this.acknowledged()||this.busy()||this.readOnly()||!this.loaded()||(s.action==='install'&&!this.packages().some(p=>p.package===s.unit&&this.legacyInstall(p)&&p.metadataState==='ready'&&this.canInstall(p))))return;this.busy.set(true);if(s.action==='install')this.legacyInstallPending.set(true);this.error.set('');this.message.set('');try{await firstValueFrom(this.http.post('/api/host/services/action',{...s,acknowledged:true},{headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));if(!this.destroyed){this.selection.set(null);this.message.set('Operation accepted. Verify resulting service or package state.');}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
   async loadLogs(unit:string):Promise<void>{if(this.busy()||this.destroyed||this.readOnly()||!this.loaded())return;this.busy.set(true);this.error.set('');this.logs.set([]);this.logUnit.set('');try{const result=await firstValueFrom(this.http.get<{entries:ServiceLog[]}>('/api/host/services/logs',{params:{unit}}));if(!this.destroyed){this.logs.set(result.entries);this.logUnit.set(unit);}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
 }

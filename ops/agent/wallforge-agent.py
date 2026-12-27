@@ -7,6 +7,7 @@ import fcntl
 import grp
 import hashlib
 import ipaddress
+import importlib.util
 import json
 import os
 import pathlib
@@ -28,6 +29,12 @@ PREVIEW_SECONDS = 120
 ROLLBACK_SECONDS = 90
 FILES = ('user.rules', 'user6.rules')
 STATE = pathlib.Path('/var/lib/wallforge-agent')
+APT_HELPER = pathlib.Path(__file__).with_name('wallforge-apt-transactions.py')
+PACKAGE_PLAN_SECONDS = 120
+PACKAGE_PLAN_ACTORS = 16
+PACKAGE_JOB_LIMIT = 48
+PACKAGE_JOB_MAX = 512 * 1024
+PACKAGE_ID = re.compile(r'[0-9a-f]{48}\Z')
 SOCKET = pathlib.Path('/run/wallforge-agent/control.sock')
 UFW = pathlib.Path('/etc/ufw')
 
@@ -377,11 +384,174 @@ def audit_history(state):
     return {'events':entries[-100:][::-1]}
 
 
+def package_utc(value=None):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time() if value is None else value))
+
+
+def package_query(payload):
+    data=json.dumps(payload,separators=(',',':')).encode()
+    require(len(data)<=MAX_MESSAGE,'Package query too large.')
+    proc=subprocess.run(['/usr/bin/python3','-I',str(APT_HELPER),'--query'],input=data,
+                        stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=35,check=False,
+                        env={'PATH':'/usr/sbin:/usr/bin','LC_ALL':'C'})
+    require(proc.returncode==0 and len(proc.stdout)<=400000,'Local APT planner unavailable; inspect system journal.')
+    response=strict_json(proc.stdout)
+    require(isinstance(response,dict) and type(response.get('ok')) is bool,'Invalid APT planner response.')
+    if not response['ok']:
+        require(isinstance(response.get('error'),str) and len(response['error'])<=500,'Local APT planner unavailable.')
+        raise Rejected(response['error'])
+    return response['data']
+
+
+def package_jobs_dir(agent,create=False):
+    path=agent.state/'package-jobs'
+    if create:path.mkdir(mode=0o700,exist_ok=True)
+    if path.exists() or path.is_symlink():
+        info=path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o700,
+                'Untrusted package job directory.')
+    return path
+
+
+def read_package_job(agent,job_id):
+    require(isinstance(job_id,str) and PACKAGE_ID.fullmatch(job_id),'Invalid package job ID.')
+    path=package_jobs_dir(agent)/f'{job_id}.json'
+    if not path.exists():return None
+    info=path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600 and info.st_size<=PACKAGE_JOB_MAX,
+            'Untrusted package job record.')
+    job=strict_json(path.read_bytes())
+    require(isinstance(job,dict) and job.get('jobId')==job_id,'Invalid package job record.')
+    return job
+
+
+def save_package_job(agent,job):
+    path=package_jobs_dir(agent,create=True)/f"{job['jobId']}.json"
+    data=json.dumps(job,separators=(',',':'),sort_keys=True).encode()
+    require(len(data)<=PACKAGE_JOB_MAX,'Package job record exceeds limit.')
+    write_atomic(path,data)
+
+
+def package_active_id(agent):
+    path=agent.state/'package-active.json'
+    if not path.exists():return None
+    info=path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600 and info.st_size<=256,
+            'Untrusted active package operation record.')
+    record=strict_json(path.read_bytes())
+    keys(record,('jobId',))
+    require(isinstance(record['jobId'],str) and PACKAGE_ID.fullmatch(record['jobId']),'Invalid active package operation record.')
+    return record['jobId']
+
+
+def clear_package_active(agent,job_id):
+    if package_active_id(agent)==job_id:
+        (agent.state/'package-active.json').unlink()
+        fd=os.open(agent.state,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+
+
+def reconcile_package_active(agent):
+    job_id=package_active_id(agent)
+    if job_id is None:return False
+    job=read_package_job(agent,job_id)
+    require(job is not None,'Active package operation requires local recovery.')
+    if job['state'] not in ('queued','running'):
+        clear_package_active(agent,job_id);return False
+    # A queued or running job reserves the host against firewall/lifecycle/legacy package
+    # mutations. Once its worker is conclusively gone, report interruption; never retry it.
+    if job['boot']==agent.boot():
+        state=run_fixed('/usr/bin/systemctl',['show',f'wallforge-package@{job_id}.service','--property=ActiveState','--value'],timeout=3).strip()
+        if state in ('active','activating','deactivating','reloading'):return True
+        if job['state']=='queued' and agent.wall()-job['queuedEpoch']<30:return True
+    job.update(state='interrupted',finishedAtUtc=package_utc(),error='Package worker interrupted. Inspect local APT/dpkg state before another operation.')
+    save_package_job(agent,job)
+    agent.record('package-transaction-interrupted',job['actor'],job_id,required=False)
+    clear_package_active(agent,job_id)
+    return False
+
+
+def public_package_job(job):
+    if job is None:return dict(jobId=None,state='none',changes=[],startedAtUtc=None,finishedAtUtc=None,error=None)
+    return {key:job.get(key) for key in ('jobId','state','changes','startedAtUtc','finishedAtUtc','error')}
+
+
+def package_job_records(agent):
+    path=package_jobs_dir(agent)
+    if not path.exists():return []
+    files=[p for p in path.iterdir() if p.name.endswith('.json')]
+    require(len(files)<=PACKAGE_JOB_LIMIT+1,'Package job history exceeds safe limit; inspect locally.')
+    return [read_package_job(agent,p.stem) for p in files]
+
+
+def prune_package_jobs(agent):
+    records=sorted(package_job_records(agent),key=lambda j:j['queuedEpoch'])
+    while len(records)>=PACKAGE_JOB_LIMIT:
+        old=next((x for x in records if x['state'] not in ('queued','running')),None)
+        require(old is not None,'Package job retention limit reached.')
+        (package_jobs_dir(agent)/f"{old['jobId']}.json").unlink()
+        records.remove(old)
+
+
+def legacy_package_busy():
+    for name in INSTALLABLE:
+        state=run_fixed('/usr/bin/systemctl',['show',f'wallforge-install@{name}.service','--property=ActiveState','--value'],timeout=3).strip()
+        if state in ('active','activating','deactivating','reloading'):return True
+    return False
+
+
+def run_package_job(agent,job_id):
+    """Fixed root systemd worker; uses the same legacy package lock and APT/dpkg system lock."""
+    require(isinstance(job_id,str) and PACKAGE_ID.fullmatch(job_id),'Invalid package worker job ID.')
+    handle=None;job=None;start=False
+    try:
+        with agent.lock():
+            job=read_package_job(agent,job_id)
+            require(job is not None and job['state']=='queued' and package_active_id(agent)==job_id,'Package job is not queued.')
+            require(job['boot']==agent.boot(),'Package job belongs to previous boot.')
+            require(not agent.pending(),'A firewall changeset is pending.')
+            authorize_actor(job['actor'])
+            handle=(agent.state/'package.lock').open('a+b')
+            try:fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:raise Rejected('Another package operation holds the lock.')
+            require(job['expiresEpoch']>agent.wall(),'Package plan expired before execution; preview again.')
+            job.update(state='running',startedAtUtc=package_utc())
+            save_package_job(agent,job)
+            agent.record('package-transaction-started',job['actor'],job_id,operation=job['request']['operation'],count=len(job['changes']))
+            start=True
+        spec=importlib.util.spec_from_file_location('wallforge_apt_transactions',APT_HELPER)
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        try:
+            job['changes']=module.apply_verified(job)
+            job.update(state='succeeded',error=None)
+        except Exception as exc:
+            # Debian packages may already have run partial scripts. Do not claim rollback.
+            try:job['changes']=module.verify_versions(job['changes'])
+            except Exception:pass
+            description=str(exc) if isinstance(exc,module.PlanRejected) else 'APT transaction failed or was interrupted.'
+            job.update(state='failed',error=description[:500]+' Inspect local APT/dpkg state; no automatic rollback.')
+    except Exception as exc:
+        if job is not None and job['state'] in ('queued','running'):
+            job.update(state='failed',error=str(exc)[:500] if isinstance(exc,Rejected) else 'Package worker failed; inspect local journal.')
+    finally:
+        if job is not None and job['state'] in ('succeeded','failed'):
+            with agent.lock():
+                job['finishedAtUtc']=package_utc()
+                save_package_job(agent,job)
+                agent.record('package-transaction-'+job['state'],job['actor'],job_id,required=False,
+                             operation=job['request']['operation'],count=len(job['changes']),started=start)
+                clear_package_active(agent,job_id)
+        if handle is not None:handle.close()
+    return bool(job and job['state']=='succeeded')
+
+
 class SafeApply:
     def __init__(self, backend, state=STATE, clock=time.monotonic, wall=time.time, boot=boot_id):
         self.backend, self.state, self.clock, self.wall, self.boot = backend, state, clock, wall, boot
         self.journal = state/'pending.json'
         self.plans = {}
+        self.package_plans = {}
 
     def record(self,action,actor,change_id,required=True,**detail):
         record={'when':self.wall(),'event':action,'actor':actor,'changeId':change_id,**detail}
@@ -398,6 +568,7 @@ class SafeApply:
             yield
 
     def package_busy(self):
+        if reconcile_package_active(self):return True
         with (self.state/'package.lock').open('a+b') as handle:
             try: fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError: return True
@@ -577,10 +748,82 @@ class SafeApply:
         self.record('confirmed',actor,change_id,required=False,after=pending['after'])
         return {'pending':False}
 
+    def package_plan(self,actor,request):
+        with self.lock():
+            self.recover()
+            require(not self.pending() and not self.package_busy() and not legacy_package_busy(),
+                    'Wait for pending firewall or package operations before previewing.')
+            # The UI reviews one preview at a time. Supersede only this actor's old
+            # plan; never evict another actor's unexpired plan to make room.
+            now=self.clock()
+            self.package_plans={k:v for k,v in self.package_plans.items() if v['expires']>now and v['actor']!=actor}
+            require(len(self.package_plans)<PACKAGE_PLAN_ACTORS,
+                    'Too many active package plan administrators; wait for another preview to expire.')
+        result=package_query({'kind':'plan','request':request})
+        public=result['public']
+        with self.lock():
+            self.recover()
+            require(not self.pending() and not self.package_busy() and not legacy_package_busy(),
+                    'Operations changed during preview; retry when idle.')
+            if not public['canConfirm']:return public
+            now=self.clock()
+            self.package_plans={k:v for k,v in self.package_plans.items() if v['expires']>now}
+            require(len(self.package_plans)<PACKAGE_PLAN_ACTORS,'Too many active package plan administrators; wait for a preview to expire.')
+            plan_id=secrets.token_hex(24)
+            expiry=self.wall()+PACKAGE_PLAN_SECONDS
+            public.update(planId=plan_id,expiresAtUtc=package_utc(expiry))
+            self.package_plans[plan_id]=dict(actor=actor,request=request,public=public,fingerprint=result['fingerprint'],
+                                            expires=now+PACKAGE_PLAN_SECONDS,expiresEpoch=expiry)
+            return public
+
+    def package_confirm(self,actor,plan_id):
+        require(isinstance(plan_id,str) and PACKAGE_ID.fullmatch(plan_id),'Invalid package plan ID.')
+        require(not self.pending() and not self.package_busy() and not legacy_package_busy(),
+                'Wait for pending firewall or package operations.')
+        plan=self.package_plans.get(plan_id)
+        require(plan and plan['actor']==actor and plan['expires']>self.clock() and plan['expiresEpoch']>self.wall(),
+                'Package plan expired or does not belong to this administrator; preview again.')
+        prune_package_jobs(self)
+        job_id=secrets.token_hex(24)
+        job=dict(jobId=job_id,actor=actor,boot=self.boot(),state='queued',queuedEpoch=self.wall(),
+                 request=plan['request'],fingerprint=plan['fingerprint'],expiresEpoch=plan['expiresEpoch'],
+                 changes=plan['public']['changes'],startedAtUtc=None,finishedAtUtc=None,error=None)
+        self.record('package-transaction-requested',actor,job_id,operation=job['request']['operation'],
+                    count=len(job['changes']))
+        save_package_job(self,job)
+        write_atomic(self.state/'package-active.json',json.dumps({'jobId':job_id}).encode())
+        self.package_plans.pop(plan_id,None)
+        try:run_fixed('/usr/bin/systemctl',['start','--no-block',f'wallforge-package@{job_id}.service'],timeout=8)
+        except (Rejected,OSError):
+            # Dispatch failure is ambiguous: leave reserved until worker status is reconciled.
+            self.record('package-transaction-dispatch-uncertain',actor,job_id,required=False)
+        return {'jobId':job_id,'state':'queued'}
+
+    def package_status(self,actor,job_id):
+        reconcile_package_active(self)
+        if job_id is None:
+            jobs=[j for j in package_job_records(self) if j['actor']==actor]
+            job=max(jobs,key=lambda j:j['queuedEpoch'],default=None)
+        else:
+            job=read_package_job(self,job_id)
+            require(job is not None and job['actor']==actor,'Package job not found for this administrator.')
+        if job and job['state'] in ('queued','running') and package_active_id(self)!=job['jobId']:
+            # Power loss between durable job record and lease creation/dispatch.
+            job.update(state='interrupted',finishedAtUtc=package_utc(),error='Package job reservation was interrupted; inspect local package state.')
+            save_package_job(self,job)
+            self.record('package-transaction-interrupted',actor,job['jobId'],required=False)
+        return public_package_job(job)
+
     def dispatch(self, actor, request):
         op = request.get('op')
         # Read-only systemd/APT/journal calls must not hold the firewall rollback lock.
         # The independent timer can recover a pending mutation even if a slow inventory is running.
+        if op=='packages-upgradable':
+            keys(request,('op','actor','q','limit','offset'))
+            return package_query({'kind':'list','q':request['q'],'limit':request['limit'],'offset':request['offset']})
+        if op=='packages-plan':
+            keys(request,('op','actor','request'))
+            return self.package_plan(actor,request['request'])
         if op=='services-inventory':
             keys(request,('op','actor'))
             return services_inventory()
@@ -589,6 +832,12 @@ class SafeApply:
             return service_logs(request['unit'])
         with self.lock():
             self.recover()
+            if op=='packages-confirm':
+                keys(request,('op','actor','planId'))
+                return self.package_confirm(actor,request['planId'])
+            if op=='packages-job':
+                keys(request,('op','actor','jobId'))
+                return self.package_status(actor,request['jobId'])
             if op in ('preview','apply','services-action'):
                 require(not self.package_busy(),'A package installation is in progress.')
             if op=='services-action':
@@ -694,6 +943,16 @@ def service_logs(unit):
     return {'entries':entries[-50:]}
 
 
+def fixed_initial_absent(package):
+    require(package in INSTALLABLE,'Package not in fixed initial-install list.')
+    proc=subprocess.run(['/usr/bin/dpkg-query','-W','-f=${Status}',package],stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5,check=False,
+                        env={'PATH':'/usr/sbin:/usr/bin','LC_ALL':'C'})
+    if proc.returncode==1 and not proc.stdout:return True
+    require(proc.returncode==0 and len(proc.stdout)<=128,'Unable to verify fixed package is absent.')
+    return proc.stdout.decode('utf-8').strip() in ('deinstall ok config-files','unknown ok not-installed')
+
+
 def service_mutation(agent,actor,request):
     keys(request,('op','actor','unit','action','acknowledged'))
     require(request['acknowledged'] is True,'Explicit confirmation required.')
@@ -702,6 +961,7 @@ def service_mutation(agent,actor,request):
     require(not agent.pending(),'A firewall changeset is pending; wait for confirmation or rollback.')
     if action=='install':
         require(unit in INSTALLABLE,'Package not in selected catalogue.')
+        require(fixed_initial_absent(unit),'Fixed selected package must be absent; use reviewed upgrade or local maintenance.')
         # Package installs are delegated to a fixed root-owned systemd unit, not an unrestricted shell.
         for package in INSTALLABLE:
             state=run_fixed('/usr/bin/systemctl',['show',f'wallforge-install@{package}.service','--property=ActiveState','--value']).strip()
@@ -814,6 +1074,7 @@ def main():
     mode.add_argument('--recover',action='store_true')
     mode.add_argument('--recover-now',action='store_true')
     mode.add_argument('--restore-before-ufw',action='store_true')
+    mode.add_argument('--package-job')
     options=parser.parse_args()
     if os.geteuid()!=0:
         raise SystemExit('WallForge safe apply agent requires root.')
@@ -826,6 +1087,8 @@ def main():
         agent=SafeApply(DockerLabBackend(), boot=docker_boot_id)
     else:
         agent=SafeApply(Backend())
+    if options.package_job is not None:
+        raise SystemExit(0 if run_package_job(agent,options.package_job) else 1)
     with agent.lock():
         if options.restore_before_ufw:
             pending=agent.pending()

@@ -8,14 +8,14 @@ interface UpdatePage {items:UpgradablePackage[];observedAtUtc:string;readOnly:bo
 type Operation='install'|'upgrade';
 type Selection='selected'|'all';
 interface PlanRequest {operation:Operation;selection:Selection;packages:string[];}
-interface PackageChange {name:string;action:Operation;installedVersion:string|null;candidateVersion:string;origin:string;requested:boolean;}
+interface PackageChange {name:string;action:Operation;installedVersion:string|null;candidateVersion:string;origin:string;requested:boolean;observedVersion?:string|null;verification?:'matched'|'unverified';}
 interface PackagePlan {planId:string|null;expiresAtUtc:string|null;operation:Operation;requested:string[];changes:PackageChange[];blocked:{name:string;reason:string}[];downloadBytes:number|null;additionalDiskBytes:number|null;restartRisk:string;warning:string;canConfirm:boolean;}
 interface PackageJob {jobId:string|null;state:'none'|'queued'|'running'|'succeeded'|'failed'|'interrupted';changes:PackageChange[];startedAtUtc:string|null;finishedAtUtc:string|null;error:string|null;}
 const MAX_SELECTED=100;
 const PATH='/api/host/packages';
 const activeJob=(job:PackageJob|null)=>job?.state==='queued'||job?.state==='running';
 function validChanges(changes:PackageChange[]):boolean{
-  return Array.isArray(changes)&&changes.length<=200&&changes.every(c=>!!c&&typeof c.name==='string'&&(c.action==='install'||c.action==='upgrade')&&(c.installedVersion===null||typeof c.installedVersion==='string')&&typeof c.candidateVersion==='string'&&c.candidateVersion.length>0&&typeof c.origin==='string'&&typeof c.requested==='boolean');
+  return Array.isArray(changes)&&changes.length<=200&&changes.every(c=>!!c&&typeof c.name==='string'&&(c.action==='install'||c.action==='upgrade')&&(c.installedVersion===null||typeof c.installedVersion==='string')&&typeof c.candidateVersion==='string'&&c.candidateVersion.length>0&&typeof c.origin==='string'&&typeof c.requested==='boolean'&&(c.observedVersion===undefined||c.observedVersion===null||typeof c.observedVersion==='string')&&(c.verification===undefined||c.verification==='matched'||c.verification==='unverified'));
 }
 export function validPackagePlan(value:PackagePlan,request:PlanRequest):boolean{
   if(!value||value.operation!==request.operation||typeof value.canConfirm!=='boolean'||!Array.isArray(value.requested)||value.requested.length>200||!value.requested.every(x=>typeof x==='string')||!validChanges(value.changes)||!Array.isArray(value.blocked)||value.blocked.length>200||!value.blocked.every(b=>!!b&&typeof b.name==='string'&&typeof b.reason==='string')||typeof value.restartRisk!=='string'||!value.restartRisk.trim()||typeof value.warning!=='string'||!(value.downloadBytes===null||Number.isFinite(value.downloadBytes)&&value.downloadBytes>=0)||!(value.additionalDiskBytes===null||Number.isFinite(value.additionalDiskBytes)))return false;
@@ -40,6 +40,7 @@ export function packageBytes(value:number|null):string{
     <div class="action-group"><a href="#service-inventory-heading" class="button ghost compact jump-link">Service inventory</a><a href="#apt-package-catalogue" class="button ghost compact jump-link">APT catalogue</a></div>
   </div>
   @if(!canWrite()){<p class="notice">Read-only environment. You can inspect available update information where supported; package changes are unavailable.</p>}
+  @if(externalBusy()){<p role="status" class="notice">A fixed selected package installation is active or its result has not been verified. Refresh services before starting another package operation.</p>}
   @if(jobError()){<p class="alert" role="alert">{{jobError()}} Package changes remain disabled until job status is verified.</p>}
   @if(canWrite()){
     <div class="section-toolbar transaction-status">
@@ -57,7 +58,7 @@ export function packageBytes(value:number|null):string{
         @if(isRunning()){<p class="notice" role="status">Operation {{j.state}} on the server. No percentage or safe cancellation is available. You can leave this view; return to check status. Do not interrupt the host.</p>}
         @else if(j.state==='succeeded'){<p class="state-message success">Package job reports success. Refresh installed packages/services and verify application state.</p>}
         @else if(j.state==='failed'||j.state==='interrupted'){<p class="notice warning">Job did not complete successfully. Do not repeat blindly. Inspect package state and local APT/dpkg; rollback is not guaranteed.</p>}
-        @if(j.changes.length){<details><summary>{{j.changes.length}} planned package changes</summary><ul class="plain-list">@for(c of j.changes;track $index){<li class="mono">{{c.name}} · {{c.action}} → {{c.candidateVersion}}</li>}</ul></details>}
+        @if(j.changes.length){<details [open]="j.state==='failed'||j.state==='interrupted'"><summary>{{j.changes.length}} planned package changes and observed results</summary><ul class="plain-list">@for(c of j.changes;track $index){<li><span class="mono">{{c.name}} · {{c.action}} → {{c.candidateVersion}}</span> @if(c.verification){<span class="text-small"> · Observed: {{c.observedVersion??'Unknown'}} · {{c.verification==='matched'?'Verified match':'Unverified'}}</span>}@else if(!isRunning()){<span class="text-small muted"> · No observed verification</span>}</li>}</ul></details>}
       </div>
     }}
   }
@@ -77,6 +78,7 @@ export function packageBytes(value:number|null):string{
       </dl>
       @if(p.requested.length){<details><summary>Requested packages ({{p.requested.length}})</summary><ul class="plain-list">@for(name of p.requested;track $index){<li class="mono">{{name}}</li>}</ul></details>}
       @if(p.blocked.length){<div class="notice warning"><strong>Blocked packages / conditions</strong><ul class="plain-list">@for(b of p.blocked;track $index){<li><strong class="mono">{{b.name}}</strong> · {{b.reason}}</li>}</ul><p>{{p.canConfirm?'These exclusions will not be changed by this plan. Only the exact requested eligible subset and listed dependencies can be confirmed.':'This plan cannot be confirmed. Review the blocked conditions and create a fresh preview.'}}</p></div>}
+      @if(!p.canConfirm&&!p.changes.length&&!p.blocked.length){<p class="state-message" role="status">No eligible package changes were found for this request.</p>}
       @if(p.changes.length){<div class="table-wrap sticky-table" tabindex="0" role="region" aria-label="APT transaction plan">
         <table class="plan-table"><thead><tr><th scope="col">Package</th><th scope="col">Change</th><th scope="col">Current</th><th scope="col">Candidate</th><th scope="col">Origin</th><th scope="col">Reason</th></tr></thead><tbody>
           @for(c of p.changes;track $index){<tr><td class="mono">{{c.name}}</td><td>{{c.action}}</td><td>{{c.installedVersion??'Not installed'}}</td><td>{{c.candidateVersion}}</td><td>{{c.origin||'Unknown'}}</td><td>{{c.requested?'Requested':'Dependency'}}</td></tr>}
@@ -133,7 +135,7 @@ export function packageBytes(value:number|null):string{
 export class PackageTransactionsComponent implements OnInit,OnDestroy{
   readonly token=input.required<string>();
   readonly deploymentMode=input('native');
-  readonly writeAllowed=input(false);
+  readonly writeAllowed=input(false);readonly externalBusy=input(false);
   readonly operationFinished=output<void>();
   @ViewChild('heading',{read:ElementRef})private heading?:ElementRef<HTMLElement>;
   readonly canWrite=computed(()=>this.writeAllowed()&&['native','docker-writable-lab'].includes(this.deploymentMode()));
@@ -144,11 +146,11 @@ export class PackageTransactionsComponent implements OnInit,OnDestroy{
   readonly lastRequest=signal<PlanRequest|null>(null);
   readonly job=signal<PackageJob|null>(null);readonly jobLoading=signal(false);readonly jobError=signal('');readonly jobChecked=signal(false);
   readonly isRunning=computed(()=>activeJob(this.job()));
-  readonly canStart=computed(()=>this.canWrite()&&this.page()?.readOnly!==true&&this.jobChecked()&&!this.jobError()&&!this.isRunning()&&!this.jobLoading()&&!this.planLoading()&&!this.confirming()&&!this.listLoading());
+  readonly canStart=computed(()=>this.canWrite()&&!this.externalBusy()&&this.page()?.readOnly!==true&&this.jobChecked()&&!this.jobError()&&!this.isRunning()&&!this.jobLoading()&&!this.planLoading()&&!this.confirming()&&!this.listLoading());
   readonly planLocked=computed(()=>this.plan()?.canConfirm===true&&!this.expired());
   readonly canStartNew=computed(()=>this.canStart()&&!this.planLocked());
   readonly canConfirmPlan=computed(()=>this.canStart()&&this.plan()?.canConfirm===true&&!!this.plan()?.planId&&!this.expired());
-  readonly transactionBlocked=computed(()=>!this.canWrite()||this.page()?.readOnly===true||!this.jobChecked()||!!this.jobError()||this.isRunning()||this.jobLoading()||this.planLoading()||this.confirming()||this.planLocked());
+  readonly transactionBlocked=computed(()=>!this.canWrite()||this.externalBusy()||this.page()?.readOnly===true||!this.jobChecked()||!!this.jobError()||this.isRunning()||this.jobLoading()||this.planLoading()||this.confirming()||this.planLocked());
   readonly bytes=packageBytes;
   query='';private activeQuery='';private offsets:number[]=[0];private destroyed=false;
   private expiryTimer?:ReturnType<typeof setTimeout>;private jobTimer?:ReturnType<typeof setTimeout>;

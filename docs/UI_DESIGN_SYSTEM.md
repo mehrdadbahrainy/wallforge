@@ -1,6 +1,6 @@
-# WallForge UI design system — unreleased local v0.3.1 candidate
+# WallForge UI design system — unreleased local v0.3.2 candidate
 
-This guide describes source in the unpublished local v0.3.1 candidate, not the published v0.3.0 package. No release or production qualification is implied. [Brand artwork](BRANDING.md) remains approved and byte-preserved. The design is a compact, calm, dark host administration console, with orange reserved for intentional focus and primary actions. Avoid decorative chrome and repeated status prose; do not remove an operational warning, acknowledgment or role boundary merely to save space.
+This guide describes source in the unpublished local v0.3.2 candidate (owner-approved visual baseline from local 0.3.1), not the published v0.3.0 package. No release or production qualification is implied. [Brand artwork](BRANDING.md) remains approved and byte-preserved. The design is a compact, calm, dark host administration console, with orange reserved for intentional focus and primary actions. Avoid decorative chrome and repeated status prose; do not remove an operational warning, acknowledgment or role boundary merely to save space.
 
 ## Reusable framework
 
@@ -55,6 +55,8 @@ See [installed-service inventory guide](SERVICE_INVENTORY_FILTERS.md) for user-v
 
 Integrated Services and APT Catalogue panels have native in-page jump links with visible keyboard focus and focusable heading targets. Keep the two views' state independent; at desktop only the main viewport scrolls, mobile uses natural document scrolling.
 
-## Next proposed local 0.3.2 — package transaction composition
+## Local 0.3.2 candidate — package transaction composition
 
 In-page Installed package updates, APT catalogue and service inventory navigation preserve existing systemd filters and fixed desktop shell. Reuse shared panel, notice, alert, button/ghost/outline/primary, label/input/checkbox, state-pill and table classes. Package plan facts use four desktop/two mobile cards; exact dependency/versions/origin table scrolls horizontally only on narrow screens. Server availability/blocked/expired/error states, explicit consent, queued/running/failed/interrupted/succeeded text and explicit no guaranteed rollback; known blocked entries never silently become eligible. Status is read again on navigation, no percentage invented, no cancel affordance. Separate UI fixture evidence is not real APT execution. [Feature help](PACKAGE_TRANSACTIONS_CANDIDATE.md).
+
+For the explicitly named UFW/OpenSSH absent-only operation, preserve distinct warning and confirmation in the selected-package panel, never label the operation an upgrade or generalized install; lock further package operations until fresh inventory. Terminal transaction status should show observed version and verified match vs unverified/unknown where available, including partial failure.

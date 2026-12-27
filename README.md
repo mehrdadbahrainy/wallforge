@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: unpublished local v0.3.1 development candidate; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
+> Current source: unpublished local v0.3.2 integrated development candidate; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -37,18 +37,18 @@ Service administration is admin-only. SSH and control-plane disruption is refuse
 
 ## Unreleased local candidate capabilities (not in public v0.3.0)
 
-The local 0.3.1 development candidate includes independent service-discovery improvements:
+The owner accepted the previous unpublished local 0.3.1 lab. Those service-discovery and visual improvements are preserved in local 0.3.2:
 
 - **Installed systemd services:** combined name/runtime/load/boot filtering, reversible accessible column sorting, counts and reset. See [installed service filters and sorting](docs/SERVICE_INVENTORY_FILTERS.md) and [Issue #20](https://github.com/mehrdadbahrainy/wallforge/issues/20).
 - **Local APT package catalogue:** bounded, admin-only search/page of names, descriptions, installed and candidate versions and verified installed package file evidence; never updates repositories or installs packages. See [catalogue help, prerequisites and limitations](docs/APT_CATALOGUE.md) and [Issue #19](https://github.com/mehrdadbahrainy/wallforge/issues/19).
 
-Existing selected installation allowlist and default Docker read-only boundary remain unchanged; [#21 opt-in isolated writable lab](docs/DOCKER_LAB_WRITABLE.md) is a separate host-attested experimental mode, with no arbitrary installation permissions. See [local candidate version/installation/test checklist](docs/LOCAL_CANDIDATE_0.3.1.md). Exact integrated acceptance remains pending; latest published release is 0.3.0.
+Existing selected service lifecycle allowlist and default Docker read-only boundary remain unchanged; [#21 opt-in isolated writable lab](docs/DOCKER_LAB_WRITABLE.md) is a separate host-attested experimental mode, with no arbitrary commands or unreviewed installation permissions. See [local candidate version/installation/test checklist](docs/LOCAL_CANDIDATE_0.3.1.md). Previous 0.3.1 was accepted in an isolated Windows lab; this new integrated 0.3.2 requires its own exact acceptance. Latest public release is 0.3.0.
 
 Development candidate only: [#25 selected package metadata race handling](docs/API.md#selected-package-metadata-failure--development-candidate-25-not-shipped) preserves actual service/job status while APT metadata is unavailable, with bounded retry and honest unknown states. No new install permission or public release.
 
-### Next development candidate: verified package transactions (not yet integrated)
+### Local 0.3.2 candidate: verified package transactions (unpublished)
 
-The proposed local 0.3.2 scope adds installed-package update discovery with single/selected/all-eligible preview ([#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)) and safe installation preview from the local APT catalogue ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31)), explicit consent, revalidation and server job status. This isolated UI branch relies on separate backend qualification and does not change the accepted local 0.3.1 package or claim a release. See [candidate package transactions help](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md) and [the staged package/service roadmap #34](https://github.com/mehrdadbahrainy/wallforge/issues/34). No arbitrary package commands or unconditional bulk upgrades.
+Local 0.3.2 source adds installed-package update discovery with single/selected/all-eligible preview ([#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)) and safe installation preview from the local APT catalogue ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31)), explicit consent, revalidation and server job status. The integrated API, root-owned worker and UI require their own exact artifact and real disposable acceptance; they do not change the accepted 0.3.1 lab or claim a release. See [candidate package transactions help](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md) and [the staged package/service roadmap #34](https://github.com/mehrdadbahrainy/wallforge/issues/34). No arbitrary package commands or unconditional bulk upgrades. Fixed named initial installation for absent UFW/OpenSSH remains separately guarded with explicit consent and signed new-only dependency checks; protected upgrades remain blocked. See [integration/install checklist](docs/LOCAL_CANDIDATE_0.3.2.md) and [APT safety contract](docs/APT_TRANSACTIONS.md).
 
 ## Security priorities
 
@@ -81,6 +81,8 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 - قابلیت‌های مدیریت کاربران، کلیدهای SSH و دسترسی sudo در نسخه‌های بعدی
 
 نامزد توسعه (#25، هنوز منتشر نشده): خطای موقت cache بسته‌های منتخب APT باعث حذف فهرست واقعی سرویس‌ها نمی‌شود؛ نسخه نامشخص و وضعیت job نمایش داده شده و نصب تا بازیابی اطلاعات معتبر در رابط غیرفعال است. هیچ مجوز نصب جدید یا اجرای خودکار نصب وجود ندارد.
+
+نامزد محلی منتشرنشدهٔ 0.3.2: پیش‌نمایش نصب بسته‌های واجد شرایط از منابع پیکربندی‌شدهٔ امضاشده، ارتقای یک/چند/همهٔ بسته‌های واجد شرایط، تأیید صریح و اعتبارسنجی دوباره، نمایش وضعیت واقعی و نتیجهٔ مشاهده‌شدهٔ Job. عملیات محافظت‌شده و rollback تضمینی نداریم؛ نصب اولیهٔ ثابت UFW/OpenSSH مسیر جداگانه و محدود دارد. [راهنما](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md). آزمون مستقل نسخهٔ جدید و صلاحیت محیط عملیاتی هنوز لازم است.
 
 برای مشاهده امکانات دقیق هر نسخه، فایل [نقشه راه](docs/ROADMAP.md) را ببینید.
 

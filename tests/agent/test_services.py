@@ -16,7 +16,7 @@ class ServiceTests(unittest.TestCase):
         c=self.dispatch('preview',change={'operation':'disable','index':None,'rule':None})['changeId'];self.dispatch('apply',changeId=c);self.dispatch('confirm',changeId=c);self.assertEqual(self.backend.state(),'inactive')
         c=self.dispatch('preview',change={'operation':'enable','index':None,'rule':None})['changeId'];self.dispatch('apply',changeId=c);self.dispatch('confirm',changeId=c);self.assertEqual(self.backend.state(),'active')
     def test_control_allowlist(self):
-        with patch.object(a,'run_fixed',return_value='inactive') as run:
+        with patch.object(a,'run_fixed',return_value='inactive') as run,patch.object(a,'fixed_initial_absent',return_value=True):
             for unit,op in [('ssh.service','stop'),('wallforge-api.service','stop'),('nginx.service;id','start'),('evil','install')]:
                 with self.assertRaises(a.Rejected):self.dispatch('services-action',unit=unit,action=op,acknowledged=True)
             with self.assertRaises(a.Rejected):self.dispatch('services-action',unit='nginx.service',action='start',acknowledged=False)

@@ -21,7 +21,7 @@ jobs:
       - name: Build candidate once
         run: |
           set -euo pipefail
-          test "$(python3 ops/check-version.py)" = "0.3.1"
+          test "$(python3 ops/check-version.py)" = "0.3.2"
           dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -o preview/api
           (cd frontend && npm ci --no-audit --no-fund && npm run build)
           mkdir -p preview/api/wwwroot
@@ -36,22 +36,23 @@ jobs:
           cp ops/docker-writable/install.sh preview/install-docker-writable.sh
           cp ops/docker-writable/launch.py preview/launch-docker-writable.py
           cp tests/e2e/docker-writable-acceptance.py tests/e2e/safe-apply-native.py preview/
+          cp tests/e2e/package-transactions-native.py tests/e2e/apt-transaction-engine.py preview/
           bash -n preview/install-docker-writable.sh
           cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
-          cp ops/agent/wallforge-agent.py ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
+          cp ops/agent/wallforge-agent.py ops/agent/wallforge-apt-transactions.py ops/agent/wallforge-package@.service ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
           cp VERSION preview/VERSION.txt
           bash -n preview/install-ubuntu.sh
           bash -n preview/install.sh
           test -x preview/api/WallForge.Api
           test -f preview/api/wwwroot/index.html
           printf '%s\n' "$GITHUB_SHA" > preview/SOURCE_COMMIT.txt
-          tar -czf wallforge-v0.3.1-linux-x64.tar.gz -C preview .
-          sha256sum wallforge-v0.3.1-linux-x64.tar.gz > SHA256SUMS.txt
+          tar -czf wallforge-v0.3.2-linux-x64.tar.gz -C preview .
+          sha256sum wallforge-v0.3.2-linux-x64.tar.gz > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: wallforge-candidate-unpublished
           path: |
-            wallforge-v0.3.1-linux-x64.tar.gz
+            wallforge-v0.3.2-linux-x64.tar.gz
             SHA256SUMS.txt
           if-no-files-found: error
   validate:
@@ -75,9 +76,9 @@ jobs:
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           mkdir -p unpacked
-          tar -xzf bundle/wallforge-v0.3.1-linux-x64.tar.gz -C unpacked
+          tar -xzf bundle/wallforge-v0.3.2-linux-x64.tar.gz -C unpacked
           test "$(cat unpacked/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
-          test "$(cat unpacked/VERSION.txt)" = "0.3.1"
+          test "$(cat unpacked/VERSION.txt)" = "0.3.2"
           dotnet publish tests/WallForge.LinuxIntegration/WallForge.LinuxIntegration.csproj -c Release -r linux-x64 --self-contained true -o harness
           docker run -d --name wf-ci --cap-add NET_ADMIN -p 127.0.0.1:16444:5443 -v "$PWD/unpacked:/bundle:ro" -v "$PWD/harness:/tmp/wallforge-validation-integration:ro" -v "$PWD/tests/e2e:/tests:ro" ubuntu:24.04 sleep infinity
           trap 'docker rm -f wf-ci' EXIT
@@ -103,7 +104,7 @@ jobs:
           echo "::add-mask::$apt_browser_password"
           printf 'wf-apt-browser-admin:%s\n' "$apt_browser_password" | docker exec -i wf-ci chpasswd
           docker cp wf-ci:/opt/wallforge/tls/localhost.crt /tmp/wf-apt-lab-ca.crt
-          curl --cacert /tmp/wf-apt-lab-ca.crt --fail --silent https://127.0.0.1:16444/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.1" and v["channel"]=="local-candidate"'
+          curl --cacert /tmp/wf-apt-lab-ca.crt --fail --silent https://127.0.0.1:16444/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.2" and v["channel"]=="local-candidate"'
           apt_pin="$(openssl x509 -in /tmp/wf-apt-lab-ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)"
           (cd frontend && npm ci --no-audit --no-fund && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
           (cd frontend && WF_APT_LAB_URL=https://127.0.0.1:16444 WF_APT_LAB_SPKI="$apt_pin" WF_APT_LAB_PASSWORD="$apt_browser_password" node apt-catalogue-installed-browser.mjs) | tee apt-catalogue-docker-browser-results.txt
@@ -191,7 +192,7 @@ jobs:
           echo "::add-mask::$browser_password"
           printf 'wf-docker-browser-admin:%s\n' "$browser_password" | docker exec -i wf-systemd-lab-ci chpasswd
           docker cp wf-systemd-lab-ci:/opt/wallforge/tls/localhost.crt /tmp/wf-lab-ca.crt
-          curl --cacert /tmp/wf-lab-ca.crt --fail --silent https://127.0.0.1:16443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.1" and v["channel"]=="local-candidate"'
+          curl --cacert /tmp/wf-lab-ca.crt --fail --silent https://127.0.0.1:16443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.2" and v["channel"]=="local-candidate"'
           pin="$(openssl x509 -in /tmp/wf-lab-ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)"
           (cd frontend && npm ci --no-audit --no-fund && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
           (cd frontend && WF_LAB_URL=https://127.0.0.1:16443 WF_LAB_SPKI="$pin" WF_LAB_PASSWORD="$browser_password" node docker-lab-browser.mjs) | tee docker-lab-browser-evidence.txt
@@ -224,12 +225,70 @@ jobs:
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           sha=$(cut -d' ' -f1 bundle/SHA256SUMS.txt)
-          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.3.1-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance | tee writable-docker-evidence.txt
+          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.3.2-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance | tee writable-docker-evidence.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: writable-docker-evidence
           path: writable-docker-evidence.txt
+
+  native-package-transactions:
+    runs-on: ubuntu-24.04
+    needs: package
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wallforge-candidate-unpublished
+          path: bundle
+      - name: Actual reviewed package worker on separate disposable native Ubuntu
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          sudo snap install multipass
+          sudo snap start multipass.multipassd
+          for i in $(seq 1 60); do
+            if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list >/dev/null; then break; fi
+            sleep 5
+          done
+          sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
+          m() { sudo multipass exec wf-native -- "$@"; }
+          collect() {
+            rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              m sudo journalctl -u wallforge-agent -u 'wallforge-package@*' --no-pager -n 150 || true
+              m sudo dpkg --audit || true
+              m sudo ls -la /var/lib/wallforge-agent/package-jobs || true
+            fi
+            return "$rc"
+          }
+          trap collect EXIT
+          m cloud-init status --wait
+          candidate=$(basename "$(find bundle -maxdepth 1 -name 'wallforge-v*-linux-x64.tar.gz' -print -quit)")
+          test -n "$candidate"
+          sudo multipass transfer "bundle/$candidate" wf-native:/tmp/wf-candidate.tar.gz
+          sha=$(cut -d' ' -f1 bundle/SHA256SUMS.txt)
+          m bash -ec "echo '$sha  /tmp/wf-candidate.tar.gz' | sha256sum -c; mkdir -p /tmp/wf-bundle; tar -xzf /tmp/wf-candidate.tar.gz -C /tmp/wf-bundle"
+          test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          # Only disposable CI VM: preserve its Multipass SSH recovery path for pending-change test.
+          m sudo ufw allow 22/tcp
+          m sudo ufw --force enable
+          sudo multipass transfer tests/e2e/safe-apply-native.py wf-native:/var/tmp/safe-apply-native.py
+          sudo multipass transfer tests/e2e/package-transactions-native.py wf-native:/var/tmp/package-transactions-native.py
+          sudo multipass transfer tests/e2e/apt-transaction-engine.py wf-native:/var/tmp/apt-transaction-engine.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/package-transactions-native.py | tee package-transaction-native-standalone.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-package-transactions-evidence
+          path: package-transaction-native-standalone.txt
+      - name: Cleanup isolated native package VM
+        if: always()
+        run: sudo multipass delete --purge wf-native || true
 
   native-ubuntu:
     runs-on: ubuntu-24.04
@@ -271,9 +330,9 @@ jobs:
           }
           trap collect_failure EXIT
           m cloud-init status --wait
-          sudo multipass transfer bundle/wallforge-v0.3.1-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.1-linux-x64.tar.gz
+          sudo multipass transfer bundle/wallforge-v0.3.2-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.2-linux-x64.tar.gz
           sudo multipass transfer bundle/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
-          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.3.1-linux-x64.tar.gz -C wf-bundle'
+          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.3.2-linux-x64.tar.gz -C wf-bundle'
           test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           # Upgrade from immutable, previously validated stable v0.1.0 on this isolated guest only.
           curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/wallforge-v0.1.0-linux-x64.tar.gz -o old-v0.1.0.tar.gz
@@ -295,7 +354,7 @@ jobs:
           m sudo systemctl is-enabled wallforge-api
           m sudo systemctl show wallforge-api -p User -p ExecMainPID
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
-          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"] == "0.3.1" and v["channel"]=="local-candidate"'
+          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"] == "0.3.2" and v["channel"]=="local-candidate"'
           m sudo apt-get install -y --no-install-recommends python3
           m sudo bash -c 'useradd -m -s /bin/bash wf-native-admin; useradd -m -s /bin/bash wf-native-viewer; usermod -aG wallforge-admin wf-native-admin; usermod -aG wallforge-viewer wf-native-viewer'
           m sudo python3 - <<'PY'
@@ -391,6 +450,9 @@ jobs:
           sudo multipass transfer tests/e2e/apt-catalogue-native.py wf-native:/var/tmp/apt-catalogue-native.py
           sudo multipass transfer tests/e2e/apt_catalogue_checks.py wf-native:/var/tmp/apt_catalogue_checks.py
           m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/apt-catalogue-native.py | tee apt-catalogue-native-results.txt
+          sudo multipass transfer tests/e2e/package-transactions-native.py wf-native:/var/tmp/package-transactions-native.py
+          sudo multipass transfer tests/e2e/apt-transaction-engine.py wf-native:/var/tmp/apt-transaction-engine.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/package-transactions-native.py | tee package-transactions-native-results.txt
           m sudo journalctl -u wallforge-api --no-pager -n 50 > systemd-evidence.txt
           m sudo journalctl -u wallforge-agent -u wallforge-recovery --no-pager > safe-apply-journal.txt
           (cd bundle && sha256sum -c SHA256SUMS.txt)
@@ -415,6 +477,7 @@ jobs:
             safe-apply-journal.txt
             native-browser-results.txt
             apt-catalogue-native-results.txt
+            package-transactions-native-results.txt
             browser-firewall-before.txt
             browser-firewall-after.txt
       - name: Cleanup isolated VM

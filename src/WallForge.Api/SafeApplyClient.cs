@@ -18,7 +18,7 @@ public sealed class SafeApplyClient
 
     public async Task<IResult> RequestAsync(object payload, CancellationToken cancel, bool serviceRead = false)
     {
-        if (!_mode.CanMutate) return Results.Json(new {error = "This Docker or restricted environment does not support Safe Apply, service changes, or journal access."}, statusCode:503);
+        if (!_mode.CanMutate) return Results.Json(new {error = "This Docker or restricted environment does not support Safe Apply, service/package changes, or journal access."}, statusCode:503);
         if (!OperatingSystem.IsLinux()) return Results.Json(new { error = "The native Safe Apply agent is unavailable." }, statusCode: 503);
         if (!await _singleRequest.WaitAsync(0, cancel)) return Results.Json(new { error = "Another firewall request is in progress." }, statusCode: 409);
         try
@@ -49,7 +49,7 @@ public sealed class SafeApplyClient
         }
         catch (Exception e) when (e is SocketException or IOException or JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException)
         {
-            return Results.Json(new {error=serviceRead ? "Service inventory or journal agent unavailable. Check the installation and agent status." : "Safe Apply agent unavailable or response interrupted. Reconnect and check pending change; unconfirmed changes roll back."},statusCode:503);
+            return Results.Json(new {error=serviceRead ? "Service or package agent unavailable. Check the installation and agent status; reconnect and inspect the latest job before retrying." : "Safe Apply agent unavailable or response interrupted. Reconnect and check pending change; unconfirmed changes roll back."},statusCode:503);
         }
         finally { _singleRequest.Release(); }
     }
@@ -72,6 +72,37 @@ public static class SafeApplyEndpoints
             if (!Admin(context)) return Results.Forbid();
             if (!await CsrfGuard.ValidAsync(context,antiforgery)) return Results.BadRequest(new {error="Invalid request token."});
             return await agent.RequestAsync(new {op="services-action",actor=context.User.Identity!.Name!,unit=action.Unit,action=action.Action,acknowledged=action.Acknowledged},ct);
+        });
+        // Package transactions share the fixed privileged socket, role checks and CSRF.
+        // The root agent independently resolves candidates and stores actor-bound plans/jobs.
+        var packages = session.MapGroup("/host/packages");
+        packages.MapGet("/upgradable", (HttpContext context, SafeApplyClient agent, string? q, int? limit, int? offset, CancellationToken ct) =>
+        {
+            if (!Admin(context)) return Task.FromResult<IResult>(Results.Forbid());
+            if ((q?.Length??0)>64 || limit is <1 or >100 || offset is <0 or >10000)
+                return Task.FromResult<IResult>(Results.BadRequest(new {error="Invalid package list query."}));
+            return agent.RequestAsync(new {op="packages-upgradable",actor=context.User.Identity!.Name!,q=q??"",limit=limit??20,offset=offset??0},ct,serviceRead:true);
+        });
+        packages.MapPost("/plan", async (HttpContext context, IAntiforgery antiforgery, SafeApplyClient agent, JsonElement request, CancellationToken ct) =>
+        {
+            if (!Admin(context)) return Results.Forbid();
+            if (!await CsrfGuard.ValidAsync(context,antiforgery)) return Results.BadRequest(new {error="Invalid request token."});
+            return await agent.RequestAsync(new {op="packages-plan",actor=context.User.Identity!.Name!,request},ct,serviceRead:true);
+        });
+        packages.MapPost("/confirm", async (HttpContext context, IAntiforgery antiforgery, SafeApplyClient agent, PackagePlanToken input, AuditStore audit, CancellationToken ct) =>
+        {
+            if (!Admin(context)) return Results.Forbid();
+            if (!await CsrfGuard.ValidAsync(context,antiforgery)) return Results.BadRequest(new {error="Invalid request token."});
+            if(!ValidPackageId(input.PlanId)) return Results.BadRequest(new {error="Invalid package plan ID."});
+            audit.Record("package-transaction-confirm-requested",context.User.Identity!.Name!);
+            return await agent.RequestAsync(new {op="packages-confirm",actor=context.User.Identity!.Name!,planId=input.PlanId},ct,serviceRead:true);
+        });
+        packages.MapGet("/job", (HttpContext context, SafeApplyClient agent, string? jobId, CancellationToken ct) =>
+        {
+            if (!Admin(context)) return Task.FromResult<IResult>(Results.Forbid());
+            if(jobId is not null && !ValidPackageId(jobId))
+                return Task.FromResult<IResult>(Results.BadRequest(new {error="Invalid package job ID."}));
+            return agent.RequestAsync(new {op="packages-job",actor=context.User.Identity!.Name!,jobId},ct,serviceRead:true);
         });
         var firewall = session.MapGroup("/host/firewall/changes");
         firewall.MapGet("/pending", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
@@ -99,6 +130,8 @@ public static class SafeApplyEndpoints
         }
     }
     private static bool Admin(HttpContext context) => context.Items.TryGetValue("wallforge-role",out var role) && role is "admin";
+    private static bool ValidPackageId(string? value) => value is {Length:48} && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    public sealed record PackagePlanToken(string? PlanId);
     public sealed record ServiceAction(string? Unit,string? Action,bool Acknowledged);
     public sealed record ChangeToken(string? ChangeId);
 }
