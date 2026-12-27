@@ -11,6 +11,6 @@ flock -x 8
 exec 9>/var/lib/wallforge-agent/package.lock
 flock -xn 9
 flock -u 8
-# Use installed APT trust/configuration; no arbitrary options or repositories. Never remove/upgrade existing packages.
-/usr/bin/apt-get -o Acquire::AllowInsecureRepositories=false -o APT::Get::AllowUnauthenticated=false -o DPkg::Lock::Timeout=30 update -qq
-/usr/bin/apt-get -o Acquire::AllowInsecureRepositories=false -o APT::Get::AllowUnauthenticated=false -o DPkg::Lock::Timeout=30 --no-remove --no-upgrade --no-install-recommends -y install "$1"
+# Fixed initial installs retain the old narrow allowlist, but verify the entire fresh-only
+# signed dependency graph under APT locks. No existing package may be upgraded/removed.
+exec /usr/bin/python3 -I /usr/local/libexec/wallforge-apt-transactions.py --legacy-initial "$1"

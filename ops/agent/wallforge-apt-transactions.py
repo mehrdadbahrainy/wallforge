@@ -361,7 +361,63 @@ def apply_verified(job):
     return result
 
 
+LEGACY_INITIAL = ('ufw','openssh-server','nginx')
+
+
+def resolve_legacy_initial(cache,apt_pkg,name,held):
+    """Fixed historic initial installation only; NOT accessible through generalized plans."""
+    require(isinstance(name,str) and name in LEGACY_INITIAL,'Package not in fixed initial-install list.')
+    require(name in cache and cache[name].installed is None,'Fixed package must be absent; no upgrade or reinstall.')
+    require(cache.broken_count==0,'APT reports broken dependencies; local recovery required.')
+    pkg=cache[name]
+    require(name not in held,'Fixed package is held; local maintenance required.')
+    candidate_trust(pkg.candidate)
+    pkg.mark_install(auto_fix=True,auto_inst=True,from_user=True)
+    require(cache.broken_count==0,'APT cannot resolve fixed initial installation.')
+    graph=[]
+    for changed in cache.get_changes():
+        # Historic fixed initial installs may need new signed dependencies (e.g. SSH client).
+        # Never change an existing package, even a noncritical dependency; never remove.
+        require(len(graph)<MAX_CHANGES and NAME.fullmatch(changed.name),'Fixed initial dependency graph is oversized or unsupported.')
+        require(changed.name not in held and changed.installed is None and not changed.marked_delete
+                and not changed.marked_downgrade and not changed.marked_reinstall,
+                'Fixed initial installation would change an existing or held package; local maintenance required.')
+        require(changed.candidate and changed.candidate.architecture in ('all',apt_pkg.config.find('APT::Architecture')),
+                'Fixed initial dependency architecture requires local maintenance.')
+        origin,digest=candidate_trust(changed.candidate)
+        graph.append(dict(name=changed.name,action='install',installedVersion=None,candidateVersion=changed.candidate.version,
+                          origin=origin,requested=changed.name==name,sha256=digest))
+    require(any(x['name']==name for x in graph),'Fixed initial target not marked for installation.')
+    return sorted(graph,key=lambda row:row['name'])
+
+
+def legacy_initial(name):
+    """Existing named/acknowledged flow, restricted to fully fresh signed changes under real APT locks."""
+    require(os.geteuid()==0,'Fixed initial install requires root worker.')
+    require(name in LEGACY_INITIAL,'Package not in fixed initial-install list.')
+    apt,apt_pkg=apt_setup()
+    with apt_pkg.FileLock('/var/lib/apt/lists/lock'), apt_pkg.SystemLock():
+        before=config_fingerprint();clean_dpkg()
+        cache=apt.Cache(memonly=True);held=held_names()
+        graph=resolve_legacy_initial(cache,apt_pkg,name,held)
+        require(before==config_fingerprint(),'Local package metadata changed; retry after local inspection.')
+        print(json.dumps({'event':'fixed-initial-install-verified','target':name,'graph':graph},sort_keys=True),flush=True)
+        require(cache.commit(allow_unauthenticated=False),'Fixed initial install did not complete; inspect local dpkg state.')
+    clean_dpkg()
+    result=verify_versions(graph)
+    require(all(x['verification']=='matched' for x in result),'Fixed initial package result not fully verified.')
+    print(json.dumps({'event':'fixed-initial-install-complete','target':name,'count':len(graph)},sort_keys=True),flush=True)
+
+
 def main():
+    if len(sys.argv)==3 and sys.argv[1]=='--legacy-initial':
+        try:legacy_initial(sys.argv[2])
+        except PlanRejected as e:
+            print(str(e),file=sys.stderr,flush=True);raise SystemExit(1)
+        except Exception:
+            print('Fixed signed initial installation failed or package state is unavailable; inspect local APT/dpkg before retrying.',file=sys.stderr,flush=True)
+            raise SystemExit(1)
+        return
     if len(sys.argv)!=2 or sys.argv[1]!='--query':raise SystemExit(2)
     try:
         raw=sys.stdin.buffer.read(16385)

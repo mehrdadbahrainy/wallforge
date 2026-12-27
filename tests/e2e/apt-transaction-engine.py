@@ -37,8 +37,7 @@ class Repo:
         self.pub.parent.mkdir(mode=0o755,exist_ok=True)
         self.pub.write_bytes(binary);self.pub.chmod(0o644)
         self.source.write_text(f'deb [signed-by={self.pub}] file:{self.repo} ./\n')
-        # All-upgrade test must affect ONLY the isolated fixture, not real system packages.
-        self.pin.write_text('Package: *\nPin: release o=Ubuntu\nPin-Priority: -1\n')
+
 
     def make(self,name,version,depends=None,conflicts=None,postinst=None):
         d=self.base/f'{name}-{version}'
@@ -69,6 +68,8 @@ class Repo:
         run('apt-get','-o','Acquire::AllowInsecureRepositories=false','-o','APT::Get::AllowUnauthenticated=false','update','-qq')
 
     def initial(self):
+        # All-upgrade test affects only isolated fixture packages.
+        self.pin.write_text('Package: *\nPin: release o=Ubuntu\nPin-Priority: -1\n')
         self.make('wf-fixture-app','1.0',depends='wf-fixture-dep (= 1.0)')
         self.make('wf-fixture-dep','1.0')
         for n in ('wf-fixture-all','wf-fixture-held','wallforge-fixture-protected','wf-fixture-stale','wf-fixture-lock'):
@@ -125,6 +126,22 @@ def direct_test(path):
         return m.apply_verified(dict(request=req,fingerprint=result['fingerprint'],
                                      changes=result['public']['changes'],expiresEpoch=time.time()+120))
     try:
+        # Fixed historical initial installs are distinct from generalized protected plans.
+        # This ordinary disposable Ubuntu container has no host network/admin capabilities.
+        for name in ('ufw','openssh-server'):
+            assert installed(name) is None
+            before=run('dpkg-query','-W','-f=${binary:Package}\t${Version}\n').stdout.splitlines()
+            before=dict(row.split('\t',1) for row in before if '\t' in row)
+            try:
+                m.legacy_initial(name)
+                assert installed(name) is not None
+                evidence(f'actual named signed initial {name} installation with fresh-only dependency graph')
+            except m.PlanRejected as exc:
+                assert installed(name) is None
+                evidence(f'actual named initial {name} safely blocked: {exc}')
+            after=run('dpkg-query','-W','-f=${binary:Package}\t${Version}\n').stdout.splitlines()
+            after=dict(row.split('\t',1) for row in after if '\t' in row)
+            assert all(after.get(pkg)==ver for pkg,ver in before.items()),'Legacy initial install changed an existing package'
         repo.initial()
         p,r=plan('install',['wf-fixture-app','wf-fixture-all'])
         assert any(c['name']=='wf-fixture-dep' and not c['requested'] for c in p['public']['changes'])

@@ -65,6 +65,31 @@ plan('install',['http://invalid.example/package.deb'],status=409)
 plan('upgrade',['foo'],selection='all',status=409)
 evidence('actual package API admin/viewer/CSRF/injection protections')
 
+# Preserve only the prior fixed named selected initial-install route. Installed protected
+# targets are rejected without dispatch; no generalized transaction exception is created.
+admin.call('/api/host/services/action',dict(unit='ufw',action='install',acknowledged=True),status=409)
+if fixture.installed('openssh-server') is None:
+    result=admin.call('/api/host/services/action',dict(unit='openssh-server',action='install',acknowledged=True))
+    assert result['accepted']
+    def legacy_done():
+        props=dict(line.split('=',1) for line in system('systemctl','show','wallforge-install@openssh-server.service',
+            '--property=ActiveState,Result,ExecMainStartTimestampMonotonic').stdout.splitlines() if '=' in line)
+        if props.get('ExecMainStartTimestampMonotonic','0') in ('','0') or props.get('ActiveState') in ('active','activating','deactivating','reloading'):return None
+        return props
+    wait_for(lambda:legacy_done() is not None,timeout=300)
+    row=next(x for x in admin.call('/api/host/services/inventory')['catalog'] if x['package']=='openssh-server')
+    if 'success' in row['job']:
+        assert fixture.installed('openssh-server') is not None
+        evidence('actual fixed signed initial OpenSSH API route completed; no generalized protected update')
+    else:
+        assert fixture.installed('openssh-server') is None
+        evidence('actual fixed initial OpenSSH safely refused because fresh-only signed dependency graph unavailable')
+else:
+    admin.call('/api/host/services/action',dict(unit='openssh-server',action='install',acknowledged=True),status=409)
+    evidence('actual installed protected OpenSSH initial-install endpoint denied')
+assert not plan('install',['openssh-server'])['canConfirm']
+
+
 # Official selected Redis install if the configured signed repository and safety graph permit.
 # Fixture repository below is the mandatory deterministic install gate, not a bypass for blocked Redis.
 redis=plan('install',['redis-server'])

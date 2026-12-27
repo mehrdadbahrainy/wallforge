@@ -936,6 +936,16 @@ def service_logs(unit):
     return {'entries':entries[-50:]}
 
 
+def fixed_initial_absent(package):
+    require(package in INSTALLABLE,'Package not in fixed initial-install list.')
+    proc=subprocess.run(['/usr/bin/dpkg-query','-W','-f=${Status}',package],stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5,check=False,
+                        env={'PATH':'/usr/sbin:/usr/bin','LC_ALL':'C'})
+    if proc.returncode==1 and not proc.stdout:return True
+    require(proc.returncode==0 and len(proc.stdout)<=128,'Unable to verify fixed package is absent.')
+    return proc.stdout.decode('utf-8').strip() in ('deinstall ok config-files','unknown ok not-installed')
+
+
 def service_mutation(agent,actor,request):
     keys(request,('op','actor','unit','action','acknowledged'))
     require(request['acknowledged'] is True,'Explicit confirmation required.')
@@ -944,6 +954,7 @@ def service_mutation(agent,actor,request):
     require(not agent.pending(),'A firewall changeset is pending; wait for confirmation or rollback.')
     if action=='install':
         require(unit in INSTALLABLE,'Package not in selected catalogue.')
+        require(fixed_initial_absent(unit),'Fixed selected package must be absent; use reviewed upgrade or local maintenance.')
         # Package installs are delegated to a fixed root-owned systemd unit, not an unrestricted shell.
         for package in INSTALLABLE:
             state=run_fixed('/usr/bin/systemctl',['show',f'wallforge-install@{package}.service','--property=ActiveState','--value']).strip()

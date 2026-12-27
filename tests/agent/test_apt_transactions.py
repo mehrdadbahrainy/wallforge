@@ -94,6 +94,20 @@ class PlannerTests(unittest.TestCase):
             with self.assertRaisesRegex(a.PlanRejected,'expired while waiting'):
                 a.apply_verified({'fingerprint':'digest','expiresEpoch':120})
             digest.assert_not_called()
+    def test_legacy_fixed_initial_only_fresh_signed_dependencies(self):
+        main=Package('openssh-server');dep=Package('openssh-client');main.dependency=dep
+        graph=a.resolve_legacy_initial(Cache(main,dep),AptPkg,'openssh-server',set())
+        self.assertEqual({row['name'] for row in graph},{'openssh-server','openssh-client'})
+        old=Package('libssl3','1');main=Package('openssh-server');main.dependency=old
+        with self.assertRaises(a.PlanRejected):a.resolve_legacy_initial(Cache(main,old),AptPkg,'openssh-server',set())
+        with self.assertRaises(a.PlanRejected):a.resolve_legacy_initial(Cache(Package('ufw','1')),AptPkg,'ufw',set())
+        with self.assertRaises(a.PlanRejected):a.resolve_legacy_initial(Cache(Package('arbitrary-app')),AptPkg,'arbitrary-app',set())
+    def test_fixed_absent_status_only(self):
+        for code,data,expected in [(1,b'',True),(0,b'install ok installed',False),(0,b'hold ok installed',False),(0,b'deinstall ok config-files',True)]:
+            p=SimpleNamespace(returncode=code,stdout=data)
+            with mock.patch.object(agent.subprocess,'run',return_value=p):
+                self.assertEqual(agent.fixed_initial_absent('openssh-server'),expected)
+        with self.assertRaises(agent.Rejected):agent.fixed_initial_absent('arbitrary-app')
     def test_graph_changes_invalidate_plan(self):
         p=Package('fixture-app','1')
         _,first=a.resolve(Cache(p),AptPkg,req('upgrade',['fixture-app']),set(),'meta')
