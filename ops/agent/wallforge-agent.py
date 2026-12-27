@@ -638,10 +638,10 @@ def service_mutation(agent,actor,request):
             # Refuse disruption when nginx may be the trusted WallForge reverse proxy.
             config=run_fixed('/usr/sbin/nginx',['-T'])
             require(not re.search(r'(?<![0-9])5443(?![0-9])',config),'Nginx configuration references the WallForge management port; use local recovery access.')
-        command=[action,unit]
+        command=['start',f"wallforge-boot-policy@{unit.removesuffix('.service')}-{action}.service"] if action in ('enable','disable') else [action,unit]
     change_id=secrets.token_hex(24)
     agent.record('service-operation-requested',actor,change_id,unit=unit,operation=action)
-    run_fixed('/usr/bin/systemctl',command)
+    run_fixed('/usr/bin/systemctl',command,timeout=35)
     agent.record('service-operation-dispatched',actor,change_id,unit=unit,operation=action)
     return {'accepted':True,'operation':action,'unit':unit}
 

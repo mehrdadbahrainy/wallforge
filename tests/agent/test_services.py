@@ -20,11 +20,12 @@ class ServiceTests(unittest.TestCase):
             for unit,op in [('ssh.service','stop'),('wallforge-api.service','stop'),('nginx.service;id','start'),('evil','install')]:
                 with self.assertRaises(a.Rejected):self.dispatch('services-action',unit=unit,action=op,acknowledged=True)
             with self.assertRaises(a.Rejected):self.dispatch('services-action',unit='nginx.service',action='start',acknowledged=False)
-            run.assert_not_called();self.assertTrue(self.dispatch('services-action',unit='nginx.service',action='start',acknowledged=True)['accepted']);run.assert_called_with('/usr/bin/systemctl',['start','nginx.service'])
+            run.assert_not_called();self.assertTrue(self.dispatch('services-action',unit='nginx.service',action='start',acknowledged=True)['accepted']);run.assert_called_with('/usr/bin/systemctl',['start','nginx.service'],timeout=35)
             run.return_value='proxy_pass https://127.0.0.1:5443;';
             with self.assertRaises(a.Rejected):self.dispatch('services-action',unit='nginx.service',action='stop',acknowledged=True)
             run.return_value='inactive'
-            self.dispatch('services-action',unit='nginx',action='install',acknowledged=True);run.assert_called_with('/usr/bin/systemctl',['start','--no-block','wallforge-install@nginx.service'])
+            self.dispatch('services-action',unit='nginx',action='install',acknowledged=True);run.assert_called_with('/usr/bin/systemctl',['start','--no-block','wallforge-install@nginx.service'],timeout=35)
+            self.dispatch('services-action',unit='nginx.service',action='disable',acknowledged=True);run.assert_called_with('/usr/bin/systemctl',['start','wallforge-boot-policy@nginx-disable.service'],timeout=35)
     def test_read_only_never_holds_rollback_lock(self):
         with patch.object(self.agent,'lock',side_effect=AssertionError('read blocked recovery lock')):
             with patch.object(a,'services_inventory',return_value={'units':[]}):self.assertEqual(self.dispatch('services-inventory'),{'units':[]})

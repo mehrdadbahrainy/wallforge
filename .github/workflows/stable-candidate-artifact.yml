@@ -33,7 +33,7 @@ jobs:
           cp ops/local-preview/install.sh preview/install.sh
           cp ops/ubuntu/install.sh preview/install-ubuntu.sh
           cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
-          cp ops/agent/wallforge-agent.py ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service preview/
+          cp ops/agent/wallforge-agent.py ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
           printf "0.3.0\n" > preview/VERSION.txt
           bash -n preview/install-ubuntu.sh
           bash -n preview/install.sh

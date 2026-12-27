@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 1 && $EUID == 0 ]] || exit 1
+export PATH=/usr/sbin:/usr/bin LC_ALL=C
+case "$1" in
+ nginx-enable) exec /usr/bin/systemctl enable nginx.service ;;
+ nginx-disable) exec /usr/bin/systemctl disable nginx.service ;;
+ ssh-enable) exec /usr/bin/systemctl enable ssh.service ;;
+ *) exit 1 ;;
+esac

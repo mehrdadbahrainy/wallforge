@@ -14,6 +14,8 @@ test -f wallforge-agent.py
 test -f wallforge-agent.service
 test -f wallforge-install-package
 test -f wallforge-install@.service
+test -f wallforge-boot-policy
+test -f wallforge-boot-policy@.service
 test -f wallforge-recovery.service
 test -f wallforge-recovery.timer
 test -f wallforge-boot-recovery.service
@@ -70,7 +72,8 @@ chmod 0644 /opt/wallforge/tls/localhost.crt
 install -d -o root -g root -m 0700 /var/lib/wallforge-agent
 install -o root -g root -m 0755 wallforge-agent.py /usr/local/libexec/wallforge-agent.py
 install -o root -g root -m 0755 wallforge-install-package /usr/local/libexec/wallforge-install-package
-for unit in wallforge-install@.service wallforge-agent.service wallforge-recovery.service wallforge-recovery.timer wallforge-boot-recovery.service; do
+install -o root -g root -m 0755 wallforge-boot-policy /usr/local/libexec/wallforge-boot-policy
+for unit in wallforge-boot-policy@.service wallforge-install@.service wallforge-agent.service wallforge-recovery.service wallforge-recovery.timer wallforge-boot-recovery.service; do
   install -o root -g root -m 0644 "$unit" "/etc/systemd/system/$unit"
 done
 install -o root -g root -m 0644 wallforge-api.service /etc/systemd/system/wallforge-api.service
