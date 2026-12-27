@@ -1,55 +1,60 @@
+@if(!firewallAvailable()&&pending()?.pending){<p role="alert" class="alert">{{firewallError()??'UFW inspection unavailable.'}}</p>}
+@if(!readOnly()){
 <section class="panel safe-apply">
-  <div class="section-toolbar">
-    <h2>Firewall Safe Apply</h2>
-    <button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()">Check pending change</button>
-  </div>
+  <div class="section-toolbar"><h2 #safeHeading tabindex="-1">Firewall Safe Apply</h2><button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()||rowsLoading()">Check pending change</button></div>
   <p class="muted">Administrative changes require preview, explicit application, and confirmation after verifying reachability. Keep out-of-band access available. Unconfirmed changes automatically roll back.</p>
-  @if(error()) { <p class="alert" role="alert">{{error()}}</p> }
+  @if(error()){<p class="alert" role="alert">{{error()}}</p>}
+  @if(resolution()){<p class="state-message" role="status">{{resolution()}}</p>}
   @if(pending()?.pending){
-    <div class="notice warning">
-      <strong>Confirmation pending · {{remaining()}} seconds remaining</strong>
-      <p>Changeset {{pending()?.changeId}} by {{pending()?.actor}}. Verify connection before confirming.</p>
-      <h3>Before</h3>@for(line of pending()?.before??[];track $index){<div class="rule">{{line}}</div>}
-      <h3>After</h3>@for(line of pending()?.after??[];track $index){<div class="rule">{{line}}</div>}
-      @if(pending()?.actor===actor()){
-        <label class="checkline"><input type="checkbox" [ngModel]="verified()" (ngModelChange)="verified.set($event)"> I verified external connectivity and want to keep this firewall change.</label>
-      }
+    <div class="notice warning safe-pending-card" aria-labelledby="pending-firewall-title">
+      <h3 id="pending-firewall-title" #pendingHeading tabindex="-1">Confirmation pending · {{remaining()}} seconds remaining</h3>
+      <p>Changeset <span class="mono">{{pending()?.changeId}}</span> by {{pending()?.actor}}. Verify connection before confirming.</p>
+      <p class="text-small">Protected ports at apply: {{pending()?.protectedPorts?.join(', ')||'Unavailable in this pending journal; review exact snapshots.'}}</p>
+      <div role="status" class="muted text-small">Host snapshot: {{pending()?.before?.length??0}} rules before → {{pending()?.after?.length??0}} after. {{pendingChanges().added.length}} textual additions / {{pendingChanges().removed.length}} removals.</div>
+      @if(!available()){<p role="alert">Current pending status could not be verified. Check pending change before confirming.</p>}
+      @if(remaining()===0){<p role="status">Confirmation window expired. Check pending change to verify actual rollback status.</p>}
+      @if(pending()?.actor===actor()){<label class="checkline"><input type="checkbox" [ngModel]="verified()" (ngModelChange)="verified.set($event)" [disabled]="!available()||remaining()===0"> I verified external connectivity and want to keep this firewall change.</label>}
       <div class="action-row">
-        @if(pending()?.actor===actor()){
-          <button type="button" class="button primary" (click)="confirm()" [disabled]="busy()||!verified()||remaining()===0">Confirm change</button>
-        }
+        @if(pending()?.actor===actor()){<button type="button" class="button primary" (click)="confirm()" [disabled]="busy()||!verified()||remaining()===0||!available()">Confirm change</button>}
         <button type="button" class="button outline" (click)="rollback()" [disabled]="busy()">Roll back now</button>
       </div>
+      <details class="pending-snapshot"><summary>Review changes and exact before/after snapshots</summary><p class="text-small muted">Textual changes exclude displayed numbering only; rule order can matter. Full exact snapshots follow.</p><div class="pending-diff"><div><h4>Removed text</h4>@for(line of pendingChanges().removed;track $index){<div class="rule">{{line}}</div>}@empty{<p class="muted">None</p>}</div><div><h4>Added text</h4>@for(line of pendingChanges().added;track $index){<div class="rule">{{line}}</div>}@empty{<p class="muted">None</p>}</div></div><div class="pending-diff"><div><h4>Before (exact)</h4>@for(line of pending()?.before??[];track $index){<div class="rule">{{line}}</div>}</div><div><h4>After (exact)</h4>@for(line of pending()?.after??[];track $index){<div class="rule">{{line}}</div>}</div></div></details>
     </div>
-  } @else if(available()) {
-    <form (ngSubmit)="requestPreview()">
-      <div class="safe-apply-fields">
-        <label>Operation<select aria-label="Operation" name="operation" [(ngModel)]="operation" (ngModelChange)="changeOperation()">@if(firewallState()==='active'){<option value="create">Create rule</option><option value="update">Replace rule</option><option value="delete">Delete rule</option><option value="disable">Disable UFW</option>}@else{<option value="enable">Enable UFW</option>}</select></label>
-        @if(operation==='update'||operation==='delete'){
-          <label>Existing numbered rule<select aria-label="Existing numbered rule" name="index" [(ngModel)]="index" (ngModelChange)="invalidate()" required><option [ngValue]="null">Select rule</option>@for(line of rules();track $index){<option [ngValue]="$index+1">{{line}}</option>}</select></label>
-        }
+  }@else if(available()){
+    @if(editorOpen()){
+      <div class="firewall-editor">
+      <div class="section-toolbar"><h3 #editorHeading tabindex="-1">{{operationLabel()}} @if(selected();as row){· #{{row.position}} · {{row.family==='ipv4'?'IPv4':'IPv6'}}}</h3><button class="button outline" type="button" (click)="closeEditor()" [disabled]="busy()">Cancel editing</button></div>
+      @if(selected();as row){<p class="muted">Target: {{row.action}} {{row.protocol}} from {{row.source}} to {{row.destination}} port {{row.destinationPort}}. Snapshot and exact row identity will be verified by the host.</p>}
+      <form (ngSubmit)="requestPreview()">
         @if(operation==='create'||operation==='update'){
-          <label>IP version<select name="family" [(ngModel)]="rule.family" (ngModelChange)="changeFamily()"><option [ngValue]="4">IPv4</option><option [ngValue]="6">IPv6</option></select></label>
-          <label>Action<select name="action" [(ngModel)]="rule.action" (ngModelChange)="invalidate()"><option value="allow">Allow</option><option value="deny">Deny</option><option value="reject">Reject</option></select></label>
-          <label>Protocol<select name="protocol" [(ngModel)]="rule.protocol" (ngModelChange)="invalidate()"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+        <div class="safe-apply-fields">
+          <label>IP version<select aria-label="IP version" name="family" [(ngModel)]="rule.family" (ngModelChange)="changeFamily()"><option [ngValue]="4">IPv4</option><option [ngValue]="6">IPv6</option></select></label>
+          <label>Action<select aria-label="Action" name="action" [(ngModel)]="rule.action" (ngModelChange)="invalidate()"><option value="allow">Allow</option><option value="deny">Deny</option><option value="reject">Reject</option></select></label>
+          <label>Protocol<select aria-label="Protocol" name="protocol" [(ngModel)]="rule.protocol" (ngModelChange)="invalidate()"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
           <label>Source IP/CIDR<input name="source" [(ngModel)]="rule.source" (ngModelChange)="invalidate()" required maxlength="64"></label>
           <label>Destination IP/CIDR<input name="destination" [(ngModel)]="rule.destination" (ngModelChange)="invalidate()" required maxlength="64"></label>
           <label>First port<input name="portStart" type="number" min="1" max="65535" [(ngModel)]="rule.portStart" (ngModelChange)="invalidate()" required></label>
           <label>Last port<input name="portEnd" type="number" min="1" max="65535" [(ngModel)]="rule.portEnd" (ngModelChange)="invalidate()" required></label>
-        }
-      </div>
-      <div class="action-row"><button type="submit" class="button outline" [disabled]="busy()">Preview change</button></div>
-    </form>
-    @if(preview();as plan){
-      <div class="notice warning">
-        <h3>Review {{plan.operation}}</h3>
-        @if(plan.before){<p>Before: {{plan.before}}</p>}
+        </div>}
+        <div class="action-row"><button type="submit" class="button outline" [disabled]="busy()">Preview change</button></div>
+      </form>
+      @if(preview();as plan){<div class="notice warning">
+        <h3>Review {{operationLabel()}}</h3>
+        @if(plan.before){<p>Before (host): {{plan.before}}</p>}
         @if(plan.after;as r){<p>After: {{r.action}} {{r.protocol}} IPv{{r.family}} from {{r.source}} to {{r.destination}} port {{r.portStart}}-{{r.portEnd}}</p>}
         <p>Protected ports: {{plan.protectedPorts.join(', ')}}. {{plan.warning}}</p>
-        <p>Preview expires after {{plan.expiresIn}} seconds. Rollback window: {{plan.rollbackSeconds}} seconds.</p>
-        <label class="checkline"><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)"> I understand the risks and have out-of-band access.</label>
-        <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()">Apply with rollback</button></div>
+        <p role="status">Preview expires in {{previewRemaining()}} seconds. Rollback window: {{plan.rollbackSeconds}} seconds.</p>
+        @if(previewRemaining()===0){<p class="alert">Preview expired. Request a new preview before applying.</p>}
+        <label class="checkline"><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)" [disabled]="previewRemaining()===0"> I understand the risks and have out-of-band access.</label>
+        <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()||previewRemaining()===0">Apply with rollback</button></div>
+      </div>}
       </div>
-    }
-  } @else if(!error()) {<p class="state-message">Safe Apply is not available in this environment. Native Ubuntu installation and UFW are required.</p>}
+    }@else{<div class="action-row"><p class="muted text-small">Choose Add rule or a permitted row action below. UFW engine control is separate from individual rules.</p>@if(firewallState()==='active'||firewallState()==='inactive'){<button type="button" class="button outline" [disabled]="busy()||rowsLoading()" (click)="openGlobal($event)">{{firewallState()==='active'?'Disable UFW':'Enable UFW'}}</button>}</div>}
+  }@else if(!error()){<p role="status" class="state-message">Checking Safe Apply availability and pending state…</p>}
 </section>
+}@else{<p class="notice">Firewall Safe Apply is unavailable in this read-only environment.</p>}
+@if(!pending()?.pending){
+  @defer (on immediate){<wf-firewall-rules-table [data]="rows()" [raw]="rules()" [status]="firewallState()" [loading]="rowsLoading()" [error]="rowsError()" [readOnly]="readOnly()" [locked]="locked()" (refresh)="refreshRules()" (add)="openAdd($event)" (action)="openRow($event)"/>}
+  @placeholder {<p class="state-message" role="status">Loading structured rule interface…</p>}
+  @error {<p class="alert" role="alert">Structured rule interface could not be loaded. Refresh the page to retry.</p>}
+}

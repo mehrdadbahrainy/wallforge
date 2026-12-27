@@ -11,7 +11,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads'];
+const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','firewall-rules-view','firewall-rules-table.component'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -29,6 +29,23 @@ try {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
+  const {validRuleSnapshot,validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
+  await test('structured rules require unique exact server identity and valid normalized schema',()=>{
+    const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), good=ruleSnapshot([r],1,false);
+    assert.equal(validRuleSnapshot(good),true);assert.equal(validNormalizedRule({...r.rule,portStart:0}),false);
+    assert.equal(validRuleSnapshot({...good,snapshot:'invalid'}),false);assert.equal(validRuleSnapshot({...good,rules:[r,r]}),false);
+    assert.equal(validRuleSnapshot({...good,rules:[{...r,family:'ipv4'}]}),false);assert.equal(validRuleSnapshot({...good,rules:[{...r,rule:null}]}),false);
+  });
+  await test('row authorization and filtering preserve authoritative state and family',()=>{
+    const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), p=ruleRow(2,{protectedRule:true});
+    assert.equal(rowActionAllowed(r,'update',false),true);assert.equal(rowActionAllowed(p,'delete',true),false);
+    assert.equal(rowActionAllowed(r,'rule-disable',false),false);assert.equal(rowActionAllowed({...r,enabled:false},'rule-enable',true),true);
+    assert.deepEqual(filterRules([r,p],'2001:db8','ipv6','',''),[r]);assert.deepEqual(filterRules([r,p],'','','','protected'),[p]);
+  });
+  await test('raw textual delta ignores sequence renumbering but preserves multiplicity',()=>{
+    assert.deepEqual(snapshotChanges(['[ 1] a','[ 2] b','[ 3] b'],['[ 1] b']),{removed:['[ 1] a','[ 3] b'],added:[]});
+  });
   const {unitView,runtimeGroup,stateOptions,defaultUnitSort,stateLabel,displayState}=await import(pathToFileURL(resolve(cache,'service-unit-view.mjs')).href);
   const serviceUnits=[
     {unit:'zeta.service',active:'inactive',sub:'dead',boot:'disabled',load:'loaded',actions:[]},
