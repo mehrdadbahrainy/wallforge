@@ -56,7 +56,7 @@
 </section>
 }@else{<p class="notice">Firewall Safe Apply is unavailable in this read-only environment.</p>}
 @if(!pending()?.pending){
-  @defer (on immediate){<wf-firewall-rules-table [data]="rows()" [raw]="rules()" [status]="firewallState()" [loading]="rowsLoading()" [error]="rowsError()" [readOnly]="readOnly()" [locked]="locked()" (refresh)="refreshRules()" (add)="openAdd($event)" (action)="openRow($event)"/>}
+  @defer (on immediate){<wf-firewall-rules-table [data]="rows()" [raw]="rules()" [status]="firewallState()" [loading]="rowsLoading()" [error]="rowsError()" [readOnly]="readOnly()" [locked]="locked()" [editorActive]="editorOpen()" [editorBusy]="busy()" (returnEditor)="returnEditor()" (cancelEditor)="cancelOpenEditor()" (refresh)="refreshRules()" (add)="openAdd($event)" (action)="openRow($event)"/>}
   @placeholder {<p class="state-message" role="status">Loading structured rule interface…</p>}
   @error {<p class="alert" role="alert">Structured rule interface could not be loaded. Refresh the page to retry.</p>}
 }

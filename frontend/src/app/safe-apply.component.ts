@@ -61,6 +61,8 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     this.openEditor(event.operation,event.trigger);this.selected.set(r);this.selectedSnapshot.set(data.snapshot);this.rule={...r.rule!};
   }
   private openEditor(operation:Operation,trigger?:HTMLElement):void{this.resolution.set('');this.operation=operation;this.rule=emptyRule();this.selected.set(null);this.selectedSnapshot.set(null);this.invalidate();this.error.set('');this.editorOpen.set(true);this.actionTrigger=trigger;this.focusNext='editor';}
+  returnEditor():void{if(this.editorOpen())this.focusNext='editor';}
+  cancelOpenEditor():void{if(!this.busy()&&this.editorOpen())this.closeEditor();}
   closeEditor(restore=true):void{this.editorOpen.set(false);this.selected.set(null);this.selectedSnapshot.set(null);this.invalidate();if(restore)this.focusNext='table';}
   operationLabel(operation:string=this.operation):string{return ({create:'Add rule',update:'Edit rule',delete:'Delete rule',enable:'Enable UFW',disable:'Disable UFW','rule-enable':'Enable rule','rule-disable':'Disable rule','rule-discard':'Discard disabled rule'})[operation]??operation;}
   async refreshRules():Promise<void>{

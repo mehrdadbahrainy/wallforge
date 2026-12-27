@@ -3,8 +3,8 @@ import { FormsModule } from '@angular/forms';
 import { filterRules, ruleNumber, rowActionAllowed, RuleRow, RuleSnapshot, RowOperation } from './firewall-rules-view';
 @Component({selector:'wf-firewall-rules-table',standalone:true,imports:[FormsModule],templateUrl:'./firewall-rules-table.component.html',styleUrl:'./firewall-rules-table.component.css'})
 export class FirewallRulesTableComponent {
-  readonly data=input<RuleSnapshot|null>(null);readonly raw=input<string[]>([]);readonly status=input('unknown');readonly loading=input(false);readonly error=input('');readonly readOnly=input(true);readonly locked=input(false);
-  readonly refresh=output<void>();readonly add=output<Event>();readonly action=output<{row:RuleRow;operation:RowOperation;trigger:HTMLElement}>();
+  readonly data=input<RuleSnapshot|null>(null);readonly raw=input<string[]>([]);readonly status=input('unknown');readonly loading=input(false);readonly error=input('');readonly readOnly=input(true);readonly locked=input(false);readonly editorActive=input(false);readonly editorBusy=input(false);
+  readonly refresh=output<void>();readonly returnEditor=output<void>();readonly cancelEditor=output<void>();readonly add=output<Event>();readonly action=output<{row:RuleRow;operation:RowOperation;trigger:HTMLElement}>();
   readonly query=signal('');readonly family=signal('');readonly actionFilter=signal('');readonly state=signal('');readonly page=signal(0);readonly pageSize=25;readonly ruleNumber=ruleNumber;
   readonly all=computed(()=>this.data()?.rules??[]);readonly filtered=computed(()=>filterRules(this.all(),this.query(),this.family(),this.actionFilter(),this.state()));
   readonly pages=computed(()=>Math.max(1,Math.ceil(this.filtered().length/this.pageSize)));readonly current=computed(()=>Math.min(this.page(),this.pages()-1));

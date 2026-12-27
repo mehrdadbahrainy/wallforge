@@ -199,6 +199,11 @@ jobs:
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
+          name: firewall-toggle-evidence
+          path: frontend/firewall-toggle-evidence/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
           name: package-transaction-ui-evidence
           path: frontend/package-transaction-evidence/
           if-no-files-found: error

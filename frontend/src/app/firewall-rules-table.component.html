@@ -3,6 +3,7 @@
     <div><h2>UFW rules <span class="chip" [attr.data-state]="status()">{{ status() }}</span></h2><p class="muted text-small">Authoritative host rules. Ordering is significant; disabled rules are saved, not enforced.</p></div>
     <div class="action-group"><button class="button outline" type="button" (click)="refresh.emit()" [disabled]="loading()||locked()">Refresh rules</button>@if(!readOnly()){<button class="button primary" type="button" (click)="add.emit($event)" [disabled]="!canAdd()">Add rule</button>}</div>
   </div>
+  @if(editorActive()){<div class="notice warning"><p role="status">Finish or cancel the open editor to manage other rules. Protected rules remain unavailable.</p><div class="action-row"><button type="button" class="button outline compact" (click)="returnEditor.emit()">Return to open editor</button><button type="button" class="button outline compact" (click)="cancelEditor.emit()" [disabled]="editorBusy()">Cancel open editor</button></div></div>}
   @if(loading()){<p role="status" class="state-message">Reading authoritative firewall rules…</p>}
   @else if(error()){<p role="alert" class="alert">{{error()}}</p>}
   @else if(!data()){<p class="state-message">Structured rule information is unavailable. Raw diagnostics may still be inspected below; direct actions require verified structured rows.</p>}
