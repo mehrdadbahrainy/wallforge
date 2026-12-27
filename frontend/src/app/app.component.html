@@ -1,4 +1,4 @@
-<div class="app-shell">
+<div class="app-shell" [class.authenticated]="!!session()">
   <header class="topbar" [class.authenticated]="!!session()">
     <div class="header-brand">
       <img class="brand-logo" src="/brand/wallforge-horizontal-light.svg" alt="WallForge" width="182" height="71">
@@ -44,9 +44,9 @@
         }
         <p class="nav-note">v0.3.0 — Services</p>
       </nav>
-      <main class="content">
+      <main #mainContent class="content" tabindex="0" aria-labelledby="page-title">
         <div class="page-heading"><div><span class="eyebrow">LOCAL UBUNTU HOST</span>
-          <h1>{{ currentView()==='overview' ? 'Overview' : currentView()==='firewall' ? 'Firewall' : currentView()==='users' ? 'Local users' : currentView()==='services' ? 'Services' : 'Activity' }}</h1>
+          <h1 id="page-title">{{ currentView()==='overview' ? 'Overview' : currentView()==='firewall' ? 'Firewall' : currentView()==='users' ? 'Local users' : currentView()==='services' ? 'Services' : 'Activity' }}</h1>
           <p class="muted">Observe your host securely. Firewall changes require administrative Safe Apply.</p>
           </div><button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button></div>
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
@@ -68,12 +68,12 @@
           @if(session()?.role==='admin' && firewall()?.available){<wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [token]="csrf" [actor]="session()!.userName" (changed)="refresh()" />}
         }
         @if (currentView()==='users') {
-          <section class="panel"><h2>Local Linux accounts</h2><div class="table-wrap"><table>
+          <section class="panel"><h2>Local Linux accounts</h2><div class="table-wrap inventory-table"><table>
             <thead><tr><th>User</th><th>UID</th><th>GID</th><th>Home</th><th>Shell</th><th>Type</th></tr></thead>
             <tbody>@for (user of inventory()?.users ?? []; track user.uid) {
               <tr><td><strong>{{ user.userName }}</strong></td><td>{{ user.uid }}</td><td>{{ user.gid }}</td><td>{{ user.home }}</td><td>{{ user.shell }}</td><td>{{ user.systemAccount ? 'System' : 'Human' }}</td></tr>
             }</tbody></table></div></section>
-          <section class="panel"><h2>Local groups</h2><div class="table-wrap"><table>
+          <section class="panel"><h2>Local groups</h2><div class="table-wrap inventory-table"><table>
             <thead><tr><th>Group</th><th>GID</th><th>Explicit members</th></tr></thead>
             <tbody>@for (group of inventory()?.groups ?? []; track group.gid) {
               <tr><td><strong>{{ group.name }}</strong></td><td>{{ group.gid }}</td><td>{{ group.members.join(', ') || '—' }}</td></tr>

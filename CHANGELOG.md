@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased — UI fixes]
+
+### Fixed
+- Keep the desktop header and side navigation stationary while the main pane scrolls; retain keyboard and mobile access, and sticky headings in wide local account/group tables. Browser regression covers both roles. ([#12](https://github.com/mehrdadbahrainy/wallforge/issues/12))
+
+
 ## [0.3.0] — Ubuntu service administration
 
 ### Added

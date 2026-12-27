@@ -1,4 +1,4 @@
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, ElementRef, OnInit, ViewChild, signal } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
@@ -30,6 +30,7 @@ export class AppComponent implements OnInit {
   readonly loginName = signal('');
   readonly loginPassword = signal('');
   protected csrf = '';
+  @ViewChild('mainContent') private mainContent?: ElementRef<HTMLElement>;
 
   constructor(private readonly http: HttpClient) {}
 
@@ -116,5 +117,8 @@ export class AppComponent implements OnInit {
     this.session.set(null); this.inventory.set(null); this.firewall.set(null);
     this.events.set([]); this.currentView.set('overview'); this.csrf = '';
   }
-  go(view: View): void { this.currentView.set(view); }
+  go(view: View): void {
+    this.currentView.set(view);
+    this.mainContent?.nativeElement.scrollTo({ top: 0, left: 0 });
+  }
 }

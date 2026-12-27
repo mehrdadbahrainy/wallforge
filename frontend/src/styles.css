@@ -27,3 +27,42 @@
 .safe-apply .button { margin:6px; }
 
 .audit-id { overflow-wrap:anywhere; }
+
+/* Authenticated desktop: viewport-sized shell, with content as the only regular
+   vertical scroll pane. Navigation can scroll independently on short windows. */
+@media(min-width:701px) {
+  .app-shell.authenticated {
+    display:flex;
+    flex-direction:column;
+    height:100vh;
+    height:100dvh;
+    min-height:0;
+    overflow:hidden;
+  }
+  .app-shell.authenticated > .topbar { flex:none; }
+  .app-shell.authenticated > .workspace {
+    flex:1;
+    min-height:0;
+    min-width:0;
+    grid-template-columns:230px minmax(0,1fr);
+  }
+  .app-shell.authenticated .sidebar { min-height:0; overflow:auto; }
+  .app-shell.authenticated .content {
+    min-height:0;
+    min-width:0;
+    margin:0 auto;
+    overflow:auto;
+    overscroll-behavior:contain;
+  }
+}
+.content:focus-visible { outline:2px solid #ff8a55; outline-offset:-3px; }
+
+/* Wide local-user inventory: wrap long names, paths and member lists so the
+   headings can stick to the main scroll pane. Narrow viewports keep their
+   original horizontal table scroller instead. */
+@media(min-width:1101px) {
+  .inventory-table { overflow:visible; }
+  .inventory-table table { border-collapse:separate; border-spacing:0; }
+  .inventory-table th, .inventory-table td { white-space:normal; overflow-wrap:anywhere; }
+  .inventory-table th { position:sticky; top:0; z-index:1; background:#142139; }
+}

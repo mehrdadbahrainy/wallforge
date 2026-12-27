@@ -95,6 +95,11 @@ try {
   await test('navigation updates selected view', async () => {
     const app=fixture(null); app.go('firewall'); assert.equal(app.currentView(),'firewall');
   });
+  await test('navigation resets the authenticated content scroll position', async () => {
+    const app=fixture(null); let position;
+    app.mainContent={nativeElement:{scrollTo:value=>{position=value;}}};
+    app.go('users'); assert.equal(app.currentView(),'users'); assert.deepEqual(position,{top:0,left:0});
+  });
   await test('startup restores admin session and loads all host data', async () => {
     const app = fixture(null); const calls=[];
     const firewall={available:true,status:'active',rules:['443/tcp (v6)'],error:null};
