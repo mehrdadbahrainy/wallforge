@@ -31,6 +31,7 @@ FILES = ('user.rules', 'user6.rules')
 STATE = pathlib.Path('/var/lib/wallforge-agent')
 APT_HELPER = pathlib.Path(__file__).with_name('wallforge-apt-transactions.py')
 PACKAGE_PLAN_SECONDS = 120
+PACKAGE_PLAN_ACTORS = 16
 PACKAGE_JOB_LIMIT = 48
 PACKAGE_JOB_MAX = 512 * 1024
 PACKAGE_ID = re.compile(r'[0-9a-f]{48}\Z')
@@ -752,6 +753,12 @@ class SafeApply:
             self.recover()
             require(not self.pending() and not self.package_busy() and not legacy_package_busy(),
                     'Wait for pending firewall or package operations before previewing.')
+            # The UI reviews one preview at a time. Supersede only this actor's old
+            # plan; never evict another actor's unexpired plan to make room.
+            now=self.clock()
+            self.package_plans={k:v for k,v in self.package_plans.items() if v['expires']>now and v['actor']!=actor}
+            require(len(self.package_plans)<PACKAGE_PLAN_ACTORS,
+                    'Too many active package plan administrators; wait for another preview to expire.')
         result=package_query({'kind':'plan','request':request})
         public=result['public']
         with self.lock():
@@ -761,7 +768,7 @@ class SafeApply:
             if not public['canConfirm']:return public
             now=self.clock()
             self.package_plans={k:v for k,v in self.package_plans.items() if v['expires']>now}
-            require(len(self.package_plans)<64,'Too many active package previews; wait and retry.')
+            require(len(self.package_plans)<PACKAGE_PLAN_ACTORS,'Too many active package plan administrators; wait for a preview to expire.')
             plan_id=secrets.token_hex(24)
             expiry=self.wall()+PACKAGE_PLAN_SECONDS
             public.update(planId=plan_id,expiresAtUtc=package_utc(expiry))

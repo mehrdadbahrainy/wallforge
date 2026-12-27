@@ -1,4 +1,5 @@
 import importlib.util
+import copy
 import pathlib
 import tempfile
 import unittest
@@ -123,9 +124,9 @@ class ManagerTests(unittest.TestCase):
         public=a.public_plan(['fixture-app'],[],[dict(name='fixture-app',action='install',installedVersion=None,candidateVersion='1',origin='Ubuntu',requested=True)],can=True);public['operation']='install'
         self.result={'public':public,'fingerprint':'a'*64}
     def tearDown(self):self.temp.cleanup()
-    def preview(self):
-        with mock.patch.object(agent,'legacy_package_busy',return_value=False),mock.patch.object(agent,'package_query',return_value=self.result):
-            return self.a.dispatch('alice',dict(op='packages-plan',actor='alice',request=req('install',['fixture-app'])))
+    def preview(self,actor='alice'):
+        with mock.patch.object(agent,'legacy_package_busy',return_value=False),mock.patch.object(agent,'package_query',return_value=copy.deepcopy(self.result)):
+            return self.a.dispatch(actor,dict(op='packages-plan',actor=actor,request=req('install',['fixture-app'])))
     def test_plan_actor_expiry_and_queued_lease(self):
         p=self.preview();pid=p['planId']
         with mock.patch.object(agent,'legacy_package_busy',return_value=False),mock.patch.object(agent,'run_fixed',return_value='activating\n'):
@@ -136,6 +137,21 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(self.a.dispatch('alice',dict(op='packages-job',actor='alice',jobId=None))['jobId'],job['jobId'])
             with self.assertRaises(agent.Rejected):self.a.dispatch('bob',dict(op='packages-job',actor='bob',jobId=job['jobId']))
             with self.assertRaises(agent.Rejected):self.a.dispatch('alice',dict(op='packages-confirm',actor='alice',planId=pid))
+    def test_new_preview_supersedes_only_same_actor(self):
+        old=self.preview('alice')['planId'];bob=self.preview('bob')['planId'];new=self.preview('alice')['planId']
+        self.assertNotEqual(old,new);self.assertEqual(set(self.a.package_plans),{bob,new})
+        with mock.patch.object(agent,'legacy_package_busy',return_value=False),mock.patch.object(agent,'run_fixed',return_value='activating'):
+            with self.assertRaises(agent.Rejected):self.a.dispatch('alice',dict(op='packages-confirm',actor='alice',planId=old))
+            self.assertIsNone(agent.package_active_id(self.a))
+            self.assertEqual(self.a.dispatch('alice',dict(op='packages-confirm',actor='alice',planId=new))['state'],'queued')
+    def test_actor_capacity_never_silently_evicts_others_and_ttl_frees(self):
+        ids={self.preview('actor'+str(i))['planId'] for i in range(agent.PACKAGE_PLAN_ACTORS)}
+        with self.assertRaisesRegex(agent.Rejected,'Too many active'):
+            self.preview('extra')
+        self.assertEqual(set(self.a.package_plans),ids)
+        self.clock+=agent.PACKAGE_PLAN_SECONDS+1
+        self.assertIn(self.preview('extra')['planId'],self.a.package_plans)
+        self.assertEqual(len(self.a.package_plans),1)
     def test_expired_plan_denied(self):
         p=self.preview();self.clock+=agent.PACKAGE_PLAN_SECONDS+1
         with mock.patch.object(agent,'legacy_package_busy',return_value=False):
