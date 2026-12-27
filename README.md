@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: unpublished local v0.3.5 experimental rule-lifecycle candidate, qualification pending; prior v0.3.4 accepted in a fresh isolated Windows lab; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
+> Current source: unpublished local v0.3.5 experimental rule-lifecycle candidate, verified in isolated Windows and native Ubuntu; prior v0.3.4 accepted in a fresh isolated Windows lab; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -61,7 +61,7 @@ Owner-requested improvements: authoritative [structured firewall rule inventory]
 
 ### Local 0.3.5 experimental individual rule lifecycle (unpublished)
 
-[Durable rule lifecycle](docs/RULE_LIFECYCLE.md) is integrated as a separate guarded capability: per-row Disable preserves desired normalized rule/order outside active UFW, Enable restores only exact saved state after server revalidation, Discard explicitly removes only disabled desired state. The global firewall switch is blocked while disabled desired rules exist. Protected, stale, unmanaged and drifted state fail closed. Existing Safe Apply exact preview, confirmation/timer, durable rollback of both UFW and state remain mandatory. No fake toggle, automatic reinsertion or blind destructive action. [Owner action-dialog pattern #63](https://github.com/mehrdadbahrainy/wallforge/issues/63) applies to Firewall and [Services/package action forms](docs/SERVICE_ACTION_MODALS.md) and exact preview/confirmation; no inline action hunting. Owner-approved 0.3.4 active lab remains unchanged while this candidate qualifies; [local 0.3.5 acceptance checklist](docs/LOCAL_CANDIDATE_0.3.5.md).
+[Durable rule lifecycle](docs/RULE_LIFECYCLE.md) is integrated as a separate guarded capability: per-row Disable preserves desired normalized rule/order outside active UFW, Enable restores only exact saved state after server revalidation, Discard explicitly removes only disabled desired state. The global firewall switch is blocked while disabled desired rules exist. Protected, stale, unmanaged and drifted state fail closed. Existing Safe Apply exact preview, confirmation/timer, durable rollback of both UFW and state remain mandatory. No fake toggle, automatic reinsertion or blind destructive action. [Owner action-dialog pattern #63](https://github.com/mehrdadbahrainy/wallforge/issues/63) applies to Firewall and [Services/package action forms](docs/SERVICE_ACTION_MODALS.md) and exact preview/confirmation; no inline action hunting. Owner-approved 0.3.4 test rules remained unchanged during independent qualification; old and diagnostic labs retired only after separately authorized verified replacement, no rule migration. [Local 0.3.5 actual acceptance and qualification](docs/LOCAL_CANDIDATE_0.3.5.md).
 
 ## Security priorities
 

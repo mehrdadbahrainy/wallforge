@@ -1,4 +1,4 @@
-> Current unpublished experimental local 0.3.5 rule lifecycle candidate: [installation and qualification checklist](LOCAL_CANDIDATE_0.3.5.md). Previously accepted [local 0.3.4](LOCAL_CANDIDATE_0.3.4.md) remains unchanged until separately coordinated validation. Public stable v0.3.0; no production qualification.
+> Current unpublished experimental local 0.3.5 rule lifecycle candidate: [installation and qualification checklist](LOCAL_CANDIDATE_0.3.5.md). Exact 0.3.5 verified in fresh isolated Windows and native Ubuntu; previously accepted local 0.3.4 test rules remained unchanged during validation. No automatic migration. Public stable v0.3.0; no production qualification.
 > Latest published installation guide: [v0.3.0](INSTALL_v0.3.0.en.md).
 
 # WallForge v0.1.0 — native Ubuntu installation

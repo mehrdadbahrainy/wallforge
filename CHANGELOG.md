@@ -1,8 +1,8 @@
 # Changelog
 
-## [Unreleased — experimental local 0.3.5 rule lifecycle]
+## [Locally verified, unreleased — experimental 0.3.5 rule lifecycle]
 
-- Integrated explicit individual durable rule disable/enable/discard (#48): review active/disabled/absent transition, exact verified desired logical ordering, snapshot-bound identity and dual-preimage independent recovery. Explicit protected/drift/overlap/unsupported states and blocked global switch, preserve all original role/CSRF/recovery gates. Clear exclusive editor state near row controls and conspicuous contextual destructive deletion review (owner #46 feedback); existing exact 90-second independent confirmation remains. Owner #63 consistent immediately visible accessible action dialogs for Firewall and Services/package forms and exact confirmation, persistent pending/job state on close/re-entry. Actual exact integration qualification pending. No new installation, public release or production qualification.
+- Integrated explicit individual durable rule disable/enable/discard (#48): review active/disabled/absent transition, exact verified desired logical ordering, snapshot-bound identity and dual-preimage independent recovery. Explicit protected/drift/overlap/unsupported states and blocked global switch, preserve all original role/CSRF/recovery gates. Clear exclusive editor state near row controls and conspicuous contextual destructive deletion review (owner #46 feedback); existing exact 90-second independent confirmation remains. Owner #63 consistent immediately visible accessible action dialogs for Firewall and Services/package forms and exact confirmation, persistent pending/job state on close/re-entry. Separate fresh exact Windows and native Ubuntu qualify locally; old diagnostic artifact retained as separate evidence, Activity read-only contention fixed with bounded retry (#67). No public release or production qualification.
 
 ## [Locally accepted, unreleased — experimental 0.3.4 integrated usability]
 

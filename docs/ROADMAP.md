@@ -75,8 +75,8 @@ Our guiding rule is **security before feature count**. Each version has an expli
 
 - Session identity/expiry and authenticated Overview host OS/resources, preserve explicit boundaries. Independently validate all new functionality and existing rollback/package/role/resource gates. Actual local 0.3.4 accepted; previous local-only 0.3.3 removed after verification/owner direction; independent operational gates remain open. No public release.
 
-### Local v0.3.5 individual rule lifecycle (unpublished, qualification pending)
-- #48 native-qualified backend with explicit per-rule disable, re-enable, discard desired state and exact dual rollback/boot recovery; integrated UI and actual isolated Windows/new resource gates still required. Owner-approved 0.3.4 active lab unchanged. Full [UFW capability inventory #60](https://github.com/mehrdadbahrainy/wallforge/issues/60) and further protocol/parameter scope separate; no claim complete UFW coverage.
+### Local v0.3.5 individual rule lifecycle (locally verified, unpublished)
+- #48 native-qualified backend with explicit per-rule disable, re-enable, discard desired state and exact dual rollback/boot recovery; integrated UI and actual isolated Windows/native/resource gates passed locally; owner-approved 0.3.4 test rules unchanged during verification. Full [UFW capability inventory #60](https://github.com/mehrdadbahrainy/wallforge/issues/60) and further protocol/parameter scope separate; no claim complete UFW coverage.
 - #63 owner action dialogs: coherent accessible modal for every existing Firewall and Service/package action form, preview and explicit review/confirm; persistent authoritative pending banner/job status on close/navigation. Read-only modules stay read-only; future CRUD follows the documented visual governance.
 - #46 exclusive editor affordance: clarify why other rows are disabled while Add/Edit is open; offer jump/cancel, preserve one draft and protected-rule guard. Make destructive deletion review and confirmation explicitly distinguishable from ordinary edit, retaining independent Safe Apply timer and rollback.
 
