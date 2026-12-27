@@ -29,7 +29,10 @@ def verify_catalogue(admin_get,viewer_get,anon_get,native):
     files=user_read('/usr/bin/dpkg-query','-L','ufw').splitlines()
     expected_units={p.rsplit('/',1)[-1] for p in files if p.rsplit('/',1)[0] in ('/usr/lib/systemd/system','/lib/systemd/system','/etc/systemd/system') and p.endswith('.service')}
     assert expected_units and set(package['units'])==expected_units and package['serviceEvidence']=='installed-package-file-list'
-    code,payload=admin_get(route+'?q=nginx&limit=5')
+    # The lexicographically earlier libnginx-* repository entries may fill the first page.
+    # Request a valid cursor immediately before nginx against the same snapshot.
+    params=urllib.parse.urlencode(dict(q='nginx',after='nginw',cacheVersion=payload['cacheVersion'],limit=5))
+    code,payload=admin_get(route+'?'+params)
     assert code==200 and all('nginx' in item['name'] for item in payload['items']),(code,payload)
     nginx=next(item for item in payload['items'] if item['name']=='nginx')
     expected_policy=user_read('/usr/bin/apt-cache','policy','nginx')
