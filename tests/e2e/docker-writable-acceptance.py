@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual installed API/PAM/systemd/UFW against a fresh host-attested isolated lab."""
 import importlib.util
+import hashlib
 import json
 import os
 import pathlib
@@ -33,7 +34,12 @@ if sys.argv[1:]==['post-restart']:
     assert status()=='Status: active' and snapshot()==base.read_text().splitlines()
     assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
     assert 'boot-preimage-restored' in system('journalctl','-b','-u','wallforge-boot-recovery','--no-pager').stdout
-    evidence('actual container restart: pre-UFW restore, timer and exact baseline')
+    assert hashlib.sha256(native.DISABLED.read_bytes()).hexdigest()==base.with_name('writable-disabled-reboot.sha256').read_text()
+    c=Client();c.login('wf-writable-postreboot','admin')
+    row=next(r for r in c.call('/api/host/firewall/rules')['rules'] if r['rule'] and r['rule']['portStart']==18082)
+    assert not row['enabled'] and row['position'] is None
+    c.row_change('rule-discard',18082);assert not native.DISABLED.exists() and snapshot()==base.read_text().splitlines()
+    evidence('actual container restart: pre-UFW restore, exact disabled state bytes, no reinsertion, explicit discard and exact baseline')
     sys.exit(0)
 assert len(sys.argv)==1 and status()=='Status: inactive'
 health()
@@ -142,6 +148,8 @@ while True:
 assert boot==agent.docker_boot_id(), 'Agent restart must retain container boot identity'
 evidence('independent timed UFW recovery with API and agent stopped; shared boot identity verified')
 admin=Client();admin.login('wf-writable-reboot-admin','admin')
-changes('create',rule(18082),confirm=False)
-assert JOURNAL.exists()
-evidence('unconfirmed changeset ready for host-controlled Docker restart')
+changes('create',rule(18082))
+admin.row_change('rule-disable',18082);assert snapshot()==before
+base.with_name('writable-disabled-reboot.sha256').write_text(hashlib.sha256(native.DISABLED.read_bytes()).hexdigest())
+admin.row_change('rule-enable',18082,confirm=False);assert not native.DISABLED.exists() and JOURNAL.exists()
+evidence('unconfirmed re-enable with exact dual preimage ready for host-controlled Docker restart')

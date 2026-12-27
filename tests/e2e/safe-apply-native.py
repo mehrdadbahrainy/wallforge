@@ -235,6 +235,16 @@ def setup_and_validate():
         # Explicit pending enable rollback restores both exact files and disabled state.
         cid=admin.row_change('rule-enable',18080,4,confirm=False);assert probe(4,18080,expected=True)
         admin.change('rollback',cid);assert snapshot()==disabled_snapshot and DISABLED.read_bytes()==disabled_bytes and not probe(4,18080)
+        cid=admin.row_change('rule-enable',18080,6,confirm=False);assert probe(6,18080,expected=True)
+        try:
+            system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
+            assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
+            wait_for(lambda:not JOURNAL.exists(),125)
+            assert snapshot()==disabled_snapshot and DISABLED.read_bytes()==disabled_bytes and not probe(6,18080)
+        finally:
+            system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+        wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
+        evidence('independent host timer restores exact UFW and disabled desired state with API/agent stopped')
         # Re-enable inserts before remaining family rule, not at arbitrary tail.
         for f in (6,4):
             admin.row_change('rule-enable',18080,f);assert probe(f,18080,expected=True)
