@@ -719,7 +719,11 @@ assert s.recv(64)==b'wf-route'
         assert caps['routeSelectors']['reloadPolicyQualified'] and caps['routeSelectors']['configuredDefaultPolicy']=='drop'
         # Root fixture temporarily changes config bytes, not live settings.
         # Preview must fail before any UFW reload or forwarding write.
-        for path,extra in ((pathlib.Path('/etc/ufw/sysctl.conf'),b'\nnet/ipv4/ip_forward=1\n'),
+        sysctl_path=pathlib.Path('/etc/ufw/sysctl.conf')
+        for path,extra in ((sysctl_path,b'\nnet/ipv4/ip_forward=1\n'),
+                           (sysctl_path,b'\nnet/ipv6/conf/all/disable_ipv6=1\n'),
+                           (sysctl_path,b'\nnet/ipv4/conf/all/rp_filter=1\n'),
+                           (sysctl_path,b'\nnet/ipv4/conf/all/log_martians=1\n'),
                            (pathlib.Path('/etc/ufw/before.rules'),b'\n# route fixture custom framework marker\n')):
             original=path.read_bytes()
             try:
@@ -729,6 +733,17 @@ assert s.recv(64)==b'wf-route'
                 admin.preview(routed(4,'tcp'),status=409)
                 assert snapshot()==baseline and not JOURNAL.exists() and readkey(syskey(4))=='1'
             finally:path.write_bytes(original)
+        # Harmless whole-line comments/blank lines do not disqualify stock
+        # active semantics. Their raw bytes remain bound to the policy digest.
+        original=sysctl_path.read_bytes()
+        try:
+            sysctl_path.write_bytes(original+b'\n# fixture comment only\n\n')
+            observed=admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']
+            assert observed['available'] and observed['reloadPolicyQualified']
+            assert observed['reloadPolicyDigest']!=caps['routeSelectors']['reloadPolicyDigest']
+        finally:sysctl_path.write_bytes(original)
+        assert admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']['reloadPolicyDigest']==caps['routeSelectors']['reloadPolicyDigest']
+        evidence('exact stock active UFW sysctl policy qualified; forwarding, disable_ipv6, rp_filter and overrides refused with no writes to live forwarding')
         # Exact inactive stock copies are qualified; executable or modified
         # copies block mutation. The fixture never reloads with a changed hook.
         for name in hooks:

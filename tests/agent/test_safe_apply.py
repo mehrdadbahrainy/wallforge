@@ -13,6 +13,20 @@ spec=importlib.util.spec_from_file_location('agent',pathlib.Path(__file__).paren
 a=importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
 
 
+# Independent positive fixture taken from Ubuntu UFW 0.36.2-6 archive
+# /etc/ufw/sysctl.conf active lines, not generated from the product map.
+STOCK_POLICY="""#net/ipv4/ip_forward=1
+net/ipv4/conf/all/accept_redirects=0
+net/ipv4/conf/default/accept_redirects=0
+net/ipv6/conf/all/accept_redirects=0
+net/ipv6/conf/default/accept_redirects=0
+net/ipv4/icmp_echo_ignore_broadcasts=1
+net/ipv4/icmp_ignore_bogus_error_responses=1
+net/ipv4/icmp_echo_ignore_all=0
+net/ipv4/conf/all/log_martians=0
+net/ipv4/conf/default/log_martians=0
+"""
+
 def rule(port=18080,family=4,action='allow'):
     net='0.0.0.0/0' if family==4 else '::/0'
     return dict(family=family,action=action,protocol='tcp',source=net,destination=net,portStart=port,portEnd=port)
@@ -332,13 +346,26 @@ class SafeApplyTests(unittest.TestCase):
         self.assertFalse(a.Backend.has_routed_rules(snapshot))
     def test_route_reload_policy_fail_closed(self):
         default='MANAGE_BUILTINS=no\nIPT_SYSCTL=/etc/ufw/sysctl.conf\nIPV6=yes\nDEFAULT_FORWARD_POLICY="DROP"\nIPT_MODULES=""\n'
-        policy='#net/ipv4/ip_forward=1\nnet/ipv4/conf/all/accept_redirects=0\n'
-        self.assertRegex(a.route_reload_policy(default,policy)['digest'],'^[0-9a-f]{64}$')
+        policy=STOCK_POLICY
+        digest=a.route_reload_policy(default,policy)['digest']
+        self.assertRegex(digest,'^[0-9a-f]{64}$')
         self.assertFalse(a.route_reload_policy(default.replace('IPV6=yes','IPV6=no'),policy)['ipv6'])
+        # Same active stock keys/values with comments, blanks or equivalent
+        # fully dotted keys qualify, but raw policy digest still changes.
+        for equivalent in ('\n; harmless whole-line comment\n'+policy,policy.replace('/','.'),policy.replace('=',' \t= ')):
+            self.assertNotEqual(a.route_reload_policy(default,equivalent)['digest'],digest)
         for d,p in ((default.replace('no','yes'),policy),(default.replace('/etc/ufw/sysctl.conf','/etc/sysctl.conf'),policy),
                     (default,policy+'net.ipv4.ip_forward=1\n'),(default,policy+'net/ipv6/conf/all/forwarding=1\n'),
-                    (default,policy+'net.ipv4.conf.*.forwarding=1\n'),(default+'export IPT_SYSCTL=/etc/sysctl.conf\n',policy)):
-            with self.assertRaises(a.Rejected):a.route_reload_policy(d,p)
+                    (default,policy+'net.ipv4.conf.*.forwarding=1\n'),(default+'export IPT_SYSCTL=/etc/sysctl.conf\n',policy),
+                    (default,policy+'net/ipv6/conf/all/disable_ipv6=1\n'),(default,policy+'net/ipv4/conf/all/rp_filter=1\n'),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','net/ipv4/icmp_echo_ignore_all=1')),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','')),
+                    (default,policy+'net.ipv4.icmp_echo_ignore_all=0\n'),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','-net/ipv4/icmp_echo_ignore_all=0')),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','net.ipv4/icmp_echo_ignore_all=0')),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','net/ipv4/icmp_echo_ignore_all=0 # ambiguous inline')),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','net/ipv4/icmp_echo_ignore_all=0\x00'))):
+            with self.subTest(d=d,p=p),self.assertRaises(a.Rejected):a.route_reload_policy(d,p)
         r=dict(rule(),source='198.18.0.2/32',destination='198.19.0.2/32',
                portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]],
                direction='route',interface=None,inputInterface='eth0',outputInterface='wf-other')
@@ -360,7 +387,7 @@ class SafeApplyTests(unittest.TestCase):
                 p=root/path.lstrip('/');p.parent.mkdir(parents=True,exist_ok=True)
                 p.write_text(content);p.chmod(mode);return p
             file('/etc/default/ufw',default)
-            file('/etc/ufw/sysctl.conf','net/ipv4/icmp_echo_ignore_all=0\n')
+            file('/etc/ufw/sysctl.conf',STOCK_POLICY)
             for name in ('before.rules','before6.rules','after.rules','after6.rules'):
                 file('/usr/share/ufw/iptables/'+name,name)
                 file('/etc/ufw/'+name,name)

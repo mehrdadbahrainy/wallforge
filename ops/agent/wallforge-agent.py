@@ -184,8 +184,25 @@ def expanded_rule(rule):
     return rule is not None and (scoped_rule(rule) or 'sourcePorts' in rule or rule['protocol'] not in ('tcp','udp') or rule['portStart'] is None)
 
 
+# Exact active assignments shipped in qualified Ubuntu UFW 0.36.2-6
+# /etc/ufw/sysctl.conf. UFW reload reapplies that file, not just forwarding
+# keys; custom values (e.g. disable_ipv6/rp_filter) could change topology or
+# reachability without a WallForge preview. Require the complete stock set.
+STOCK_ROUTE_SYSCTLS={
+    'net/ipv4/conf/all/accept_redirects':'0',
+    'net/ipv4/conf/default/accept_redirects':'0',
+    'net/ipv6/conf/all/accept_redirects':'0',
+    'net/ipv6/conf/default/accept_redirects':'0',
+    'net/ipv4/icmp_echo_ignore_broadcasts':'1',
+    'net/ipv4/icmp_ignore_bogus_error_responses':'1',
+    'net/ipv4/icmp_echo_ignore_all':'0',
+    'net/ipv4/conf/all/log_martians':'0',
+    'net/ipv4/conf/default/log_martians':'0',
+}
+
+
 def route_reload_policy(default_text,sysctl_text):
-    """Only stock fixed-path reload policy without forwarding assignments.
+    """Only stock fixed-path reload policy with exact active sysctl assignments.
     UFW reload re-applies IPT_SYSCTL. Do not select routed management if
     UFW itself can change forwarding or has unreviewed global policy.
     """
@@ -204,14 +221,23 @@ def route_reload_policy(default_text,sysctl_text):
     require(assignments.get('IPT_MODULES')=='','Custom UFW module policy is not qualified for routed changes.')
     require(assignments.get('IPV6') in ('yes','no') and assignments.get('DEFAULT_FORWARD_POLICY') in ('DROP','ACCEPT','REJECT'),
             'UFW route family or default policy is unrecognized.')
-    for line in sysctl_text.splitlines():
-        stripped=line.split('#',1)[0].strip()
-        if not stripped or stripped.startswith(';'):continue
-        key,sep,_=stripped.partition('=')
-        require(sep and re.fullmatch(r'-?[A-Za-z0-9_./-]+',key.strip()) is not None,
+    settings={}
+    require('\x00' not in sysctl_text,'Unrecognized UFW reload sysctl policy.')
+    for line in sysctl_text.split('\n'):
+        # procps sysctl -p (4.0.4) skips only whole-line #/; comments.
+        # It does NOT strip inline trailing comments from values. Recognize
+        # only exact stock numeric assignments, with ordinary whitespace and
+        # all-dot or all-slash equivalent keys (never mixed separator forms).
+        stripped=line.strip(' \t\r')
+        if not stripped or stripped.startswith(('#',';')):continue
+        match=re.fullmatch(r'([a-z0-9_./]+)[ \t]*=[ \t]*([01])',stripped)
+        require(match is not None and not ('.' in match[1] and '/' in match[1]),
                 'Unrecognized UFW reload sysctl policy.')
-        require('forwarding' not in key.lower() and 'ip_forward' not in key.lower(),
-                'UFW reload config manages forwarding; route changes require host-managed existing forwarding.')
+        key=match[1].replace('.','/')
+        require(key in STOCK_ROUTE_SYSCTLS and key not in settings and match[2]==STOCK_ROUTE_SYSCTLS[key],
+                'Non-stock UFW reload sysctl policy; routed changes require the exact stock active settings.')
+        settings[key]=match[2]
+    require(settings==STOCK_ROUTE_SYSCTLS,'Incomplete stock UFW reload sysctl policy.')
     return dict(digest=hashlib.sha256(json.dumps([default_text,sysctl_text],separators=(',',':')).encode()).hexdigest(),
                 ipv6=assignments['IPV6']=='yes',configuredDefaultPolicy=assignments['DEFAULT_FORWARD_POLICY'].lower())
 
