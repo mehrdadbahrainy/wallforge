@@ -56,12 +56,12 @@ export function snapshotChanges(before:string[],after:string[]):{removed:string[
 export function ruleNumber(r:RuleRow):number|null{return r.logicalPosition??r.position;}
 export interface DesiredTransition {before:'active'|'disabled'|'absent';after:'active'|'disabled'|'absent'}
 export interface LifecycleReview {operation?:string;selectedRule?:FirewallRule|null;resultRule?:FirewallRule|null;logicalPosition?:number|null;desiredTransition?:DesiredTransition}
-export const isLifecycle=(op:string|undefined):boolean=>op==='rule-disable'||op==='rule-enable'||op==='rule-discard';
+export const isLifecycle=(op:string|undefined):boolean=>op==='rule-disable'||op==='rule-enable'||op==='rule-discard'||op==='delete';
 export function sameRule(a:FirewallRule|undefined|null,b:FirewallRule|undefined|null):boolean{return !!a&&!!b&&a.family===b.family&&a.action===b.action&&a.protocol===b.protocol&&a.source===b.source&&a.destination===b.destination&&a.portStart===b.portStart&&a.portEnd===b.portEnd;}
 export function validLifecycle(p:LifecycleReview):boolean{
   if(!isLifecycle(p.operation))return true;
   const r=p.selectedRule,t=p.desiredTransition,n=p.logicalPosition;
   return validNormalizedRule(r)&&typeof n==='number'&&Number.isInteger(n)&&n>=1&&n<=256&&!!t&&
-    (p.operation==='rule-disable'?t.before==='active'&&t.after==='disabled':t.before==='disabled'&&t.after===(p.operation==='rule-enable'?'active':'absent'))&&
+    (p.operation==='delete'?t.before==='active'&&t.after==='absent':p.operation==='rule-disable'?t.before==='active'&&t.after==='disabled':t.before==='disabled'&&t.after===(p.operation==='rule-enable'?'active':'absent'))&&
     (p.operation==='rule-enable'?sameRule(r,p.resultRule):p.resultRule===null);
 }

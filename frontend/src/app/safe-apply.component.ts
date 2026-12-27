@@ -94,7 +94,7 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     if(this.operation==='create'&&(!data||this.rowsError())||['enable','disable'].includes(this.operation)&&this.globalBlocked())return;
     this.invalidate();this.error.set('');this.busy.set(true);
     const body={operation:this.operation,index:isRow?row!.position:null,rule:['create','update'].includes(this.operation)?this.rule:null,...(isRow?{snapshot:this.selectedSnapshot(),identity:row!.identity}:{})};
-    try{const result=await this.post<Preview>('preview',body);if(!this.destroyed){if(result.operation!==this.operation||isLifecycle(this.operation)&&(!validLifecycle({...result,resultRule:result.after})||!sameRule(result.selectedRule,row?.rule)||result.logicalPosition!==row?.logicalPosition)){this.error.set('Host lifecycle preview could not be verified. No changes were applied.');return;}this.preview.set(result);this.previewDeadline.set(Date.now()+result.expiresIn*1000);this.now.set(Date.now());}}
+    try{const result=await this.post<Preview>('preview',body);if(!this.destroyed){if(result.operation!==this.operation||isLifecycle(this.operation)&&(!validLifecycle({...result,resultRule:result.after})||!sameRule(result.selectedRule,row?.rule)||result.logicalPosition!==ruleNumber(row!))){this.error.set('Host lifecycle preview could not be verified. No changes were applied.');return;}this.preview.set(result);this.previewDeadline.set(Date.now()+result.expiresIn*1000);this.now.set(Date.now());}}
     catch(e){this.showError(e);if(isRow&&e instanceof HttpErrorResponse&&e.status===409){this.closeEditor(false);this.rows.set(null);}}
     finally{this.busy.set(false);}
     if(!this.destroyed&&!this.rows()&&isRow)await this.refreshRules();
