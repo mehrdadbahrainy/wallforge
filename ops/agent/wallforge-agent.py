@@ -109,26 +109,50 @@ IPV4_ONLY_PROTOCOLS=('ipv6','igmp')
 QUALIFIED_UFW_VERSION='0.36.2-6'
 
 
+def normalized_ports(value):
+    """Bounded numeric selectors; canonical sorted disjoint ranges."""
+    require(isinstance(value,list) and len(value)<=15,'Invalid port selector list.')
+    result=[];units=0
+    for interval in value:
+        require(isinstance(interval,list) and len(interval)==2 and all(type(n) is int for n in interval)
+                and 1<=interval[0]<=interval[1]<=65535,'Invalid port selector interval.')
+        units+=1 if interval[0]==interval[1] else 2
+        result.append(list(interval))
+    require(units<=15,'UFW accepts at most 15 multiport units per selector.')
+    result.sort()
+    require(all(a[1]<b[0] for a,b in zip(result,result[1:])),'Port selector intervals overlap.')
+    return result
+
+
+def selector_ports(rule,side):
+    if 'sourcePorts' in rule:return rule[side+'Ports']
+    return [[rule['portStart'],rule['portEnd']]] if side=='destination' and rule['portStart'] is not None else []
+
+
+def selector_text(ports):
+    return ','.join(str(a) if a==b else f'{a}:{b}' for a,b in ports) or 'any'
+
+
 def affects_protected(rule,protected):
     if rule['protocol'] in PORTLESS_PROTOCOLS:return False
-    if rule['portStart'] is None:return bool(protected)
-    return any(rule['portStart']<=port<=rule['portEnd'] for port in protected)
+    dest=selector_ports(rule,'destination')
+    if not dest:return bool(protected)
+    return any(a<=port<=b for a,b in dest for port in protected)
 
 
-def port_display(rule):
+def port_display(rule,side='destination'):
     if rule is None or rule['protocol'] in PORTLESS_PROTOCOLS:return None
-    if rule['portStart'] is None:return 'any'
-    return str(rule['portStart']) if rule['portStart']==rule['portEnd'] else f"{rule['portStart']}:{rule['portEnd']}"
+    return selector_text(selector_ports(rule,side))
 
 
 def expanded_rule(rule):
-    return rule is not None and (rule['protocol'] not in ('tcp','udp') or rule['portStart'] is None)
+    return rule is not None and ('sourcePorts' in rule or rule['protocol'] not in ('tcp','udp') or rule['portStart'] is None)
 
 
 def rule_capabilities(version):
     enabled=version==QUALIFIED_UFW_VERSION
     return dict(qualifiedUfwVersion=QUALIFIED_UFW_VERSION,observedUfwVersion=version,
-        expandedAvailable=enabled,actions=['allow','deny','reject'],direction='in',
+        expandedAvailable=enabled,portSelectors=dict(available=enabled,protocols=['tcp','udp'],maxUnitsPerSelector=15,rangeUnits=2,sourceOptional=True,destinationRequired=True,numericOnly=True),actions=['allow','deny','reject'],direction='in',
         protocols=[dict(protocol=proto,families=[4,6],selector='destination-single-or-range',available=True)
                    for proto in ('tcp','udp')]+
                   [dict(protocol='any',families=[4,6],selector='destination-single-tcp-udp',available=enabled)]+
@@ -138,7 +162,10 @@ def rule_capabilities(version):
         warning='Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol.')
 
 def normalized_rule(data, protected):
-    keys(data, ('family', 'action', 'protocol', 'source', 'destination', 'portStart', 'portEnd'))
+    legacy=('family','action','protocol','source','destination','portStart','portEnd')
+    require(isinstance(data,dict),'Invalid request fields.')
+    extended='sourcePorts' in data or 'destinationPorts' in data
+    keys(data,legacy+('sourcePorts','destinationPorts') if extended else legacy)
     family = data['family']
     require(type(family) is int and family in (4, 6), 'Choose IPv4 or IPv6.')
     require(data['action'] in ('allow', 'deny', 'reject'), 'Unsupported action.')
@@ -146,7 +173,19 @@ def normalized_rule(data, protected):
     require(proto in PORT_PROTOCOLS+PORTLESS_PROTOCOLS,'Unsupported native UFW protocol.')
     require(not (family==6 and proto in IPV4_ONLY_PROTOCOLS),'This native protocol is IPv4 only.')
     start,end=data['portStart'],data['portEnd']
-    if proto in PORTLESS_PROTOCOLS:
+    if extended:
+        require(proto in ('tcp','udp') and start is None and end is None,
+                'Typed port sets require explicit TCP/UDP and null legacy bounds.')
+        source_ports=normalized_ports(data['sourcePorts'])
+        destination_ports=normalized_ports(data['destinationPorts'])
+        # Preserve version-1 records and canonical legacy identity where the
+        # exact old schema already represents the selector.
+        if not source_ports and len(destination_ports)<=1:
+            data={k:v for k,v in data.items() if k in legacy}
+            data['portStart'],data['portEnd']=destination_ports[0] if destination_ports else (None,None)
+        else:
+            data=dict(data,sourcePorts=source_ports,destinationPorts=destination_ports)
+    elif proto in PORTLESS_PROTOCOLS:
         require(start is None and end is None,'This protocol has no port selector.')
     elif start is None or end is None:
         require(start is None and end is None,'Both port bounds must be null for a portless selector.')
@@ -215,14 +254,16 @@ def projection_matches(line,rule):
         return normalized_network(wildcard if value in ('','Anywhere') else value,family)==expected
     try:
         dest,source=clean(dest),clean(source)
-        if rule['portStart'] is not None:
-            port=port_display(rule)
-            suffix='/' + proto if proto!='any' else ''
-            token=port+suffix
-            if dest==token:target=''
-            elif dest.endswith(' '+token):target=dest[:-len(token)-1]
-            else:return False
-            return address(target,rule['destination']) and address(source,rule['source'])
+        if selector_ports(rule,'destination') or selector_ports(rule,'source'):
+            def endpoint(value,side):
+                ports=selector_ports(rule,side)
+                if not ports:return address(value,rule[side])
+                token=selector_text(ports)+('/'+proto if proto!='any' else '')
+                if value==token:target=''
+                elif value.endswith(' '+token):target=value[:-len(token)-1]
+                else:return False
+                return address(target,rule[side])
+            return endpoint(dest,'destination') and endpoint(source,'source')
         def without_proto(value,expected):
             suffix='/'+proto if proto!='any' and (expected!=wildcard or both_any) else ''
             if suffix:
@@ -239,16 +280,21 @@ def expected_rule_bodies(rule,dport,dst,src):
     """
     proto,action=rule['protocol'],rule['action']
     chain='ufw6-user-input' if rule['family']==6 else 'ufw-user-input'
-    actual_protocols=('tcp','udp') if proto=='any' and rule['portStart'] is not None else (None if proto=='any' else proto,)
+    dest,source=selector_ports(rule,'destination'),selector_ports(rule,'source')
+    actual_protocols=('tcp','udp') if proto=='any' and dest else (None if proto=='any' else proto,)
+    # UFW uses multiport for BOTH sides if either side is a range/list.
+    multi=any(len(ports)>1 or any(a!=b for a,b in ports) for ports in (dest,source))
     bodies=[]
     for protocol in actual_protocols:
         expected=['-A',chain]
         if protocol is not None:expected+=['-p',protocol]
-        is_range=rule['portStart'] is not None and rule['portStart']!=rule['portEnd']
-        if is_range:expected+=['-m','multiport','--dports',dport]
+        if multi:
+            if dest:expected+=['-m','multiport','--dports',dport]
+            if source:expected+=['-m','multiport','--sports',selector_text(source)]
         if ipaddress.ip_network(rule['destination']).prefixlen:expected+=['-d',dst]
-        if rule['portStart'] is not None and not is_range:expected+=['--dport',dport]
+        if dest and not multi:expected+=['--dport',dport]
         if ipaddress.ip_network(rule['source']).prefixlen:expected+=['-s',src]
+        if source and not multi:expected+=['--sport',selector_text(source)]
         expected+=['-j',{'allow':'ACCEPT','deny':'DROP','reject':'REJECT'}[action]]
         if action=='reject' and protocol=='tcp':expected+=['--reject-with','tcp-reset']
         bodies.append(expected)
@@ -259,12 +305,23 @@ def tuple_candidate(family,entry,body):
     fields=entry.split()
     if len(fields) not in (6,7) or (len(fields)==7 and fields[-1]!='in'):return None
     action,proto,dport,dst,sport,src=fields[:6]
-    ports=re.fullmatch(r'(\d+)(?::(\d+))?',dport)
-    if not (ports or dport=='any') or sport!='any':return None
+    def parse_ports(value):
+        if value=='any':return []
+        require(re.fullmatch(r'[0-9]+(?::[0-9]+)?(?:,[0-9]+(?::[0-9]+)?)*',value) is not None
+                and len(value)<=180,'Unsupported port tuple.')
+        result=[]
+        for token in value.split(','):
+            bounds=token.split(':');result.append([int(bounds[0]),int(bounds[-1])])
+        canonical=normalized_ports(result)
+        require(selector_text(canonical)==value,'Noncanonical port tuple.')
+        return canonical
     try:
-        candidate=normalized_rule(dict(family=family,action=action,protocol=proto,
-            source=src,destination=dst,portStart=int(ports[1]) if ports else None,
-            portEnd=int(ports[2] or ports[1]) if ports else None),set())
+        dest,source=parse_ports(dport),parse_ports(sport)
+        data=dict(family=family,action=action,protocol=proto,source=src,destination=dst,portStart=None,portEnd=None)
+        if source or len(dest)>1:
+            data.update(sourcePorts=source,destinationPorts=dest)
+        elif dest:data['portStart'],data['portEnd']=dest[0]
+        candidate=normalized_rule(data,set())
         return candidate if [line.split() for line in body]==expected_rule_bodies(candidate,dport,dst,src) else None
     except (Rejected,ValueError):return None
 
@@ -344,7 +401,7 @@ def structured_rows(snapshot,lines,protected,entries):
             family={4:'ipv4',6:'ipv6'}.get(family,'unknown'),
             action=rule['action'] if rule else None,protocol=rule['protocol'] if rule else None,
             source=rule['source'] if rule else None,destination=rule['destination'] if rule else None,
-            sourcePort='any' if rule and rule['protocol'] not in PORTLESS_PROTOCOLS else None,destinationPort=port,enabled=True,
+            sourcePort=port_display(rule,'source'),destinationPort=port,enabled=True,
             manageable=rule is not None,protected=protected_rule,rule=rule,
             reason=('Unsupported or unverified UFW rule; use local console.' if rule is None else
                     'Management/SSH ports are protected.' if protected_rule else None),
@@ -355,12 +412,13 @@ def overlaps(a,b):
     if a['family']!=b['family']:return False
     def protocols(rule):
         if rule['protocol']=='any':
-            return None if rule['portStart'] is None else {'tcp','udp'}
+            return None if not selector_ports(rule,'destination') else {'tcp','udp'}
         return {rule['protocol']}
     ap,bp=protocols(a),protocols(b)
     if ap is not None and bp is not None and not ap.intersection(bp):return False
-    if a['portStart'] is not None and b['portStart'] is not None:
-        if a['portStart']>b['portEnd'] or b['portStart']>a['portEnd']:return False
+    for side in ('source','destination'):
+        ap,bp=selector_ports(a,side),selector_ports(b,side)
+        if ap and bp and not any(x<=v and u<=y for x,y in ap for u,v in bp):return False
     return (ipaddress.ip_network(a['source']).overlaps(ipaddress.ip_network(b['source']))
             and ipaddress.ip_network(a['destination']).overlaps(ipaddress.ip_network(b['destination'])))
 
@@ -508,16 +566,18 @@ class Backend:
         if operation in ('update','delete'):
             commands.append(['--force','delete',str(index)])
         if operation in ('create','update','insert'):
-            normalized_rule(rule,set())
-            require(rule['portStart'] is not None or rule['protocol'] in PORTLESS_PROTOCOLS,
+            rule=normalized_rule(rule,set())
+            require(selector_ports(rule,'destination') or rule['protocol'] in PORTLESS_PROTOCOLS,
                     'Broad portless TCP/UDP/any rules are protected in WallForge.')
             port=port_display(rule)
             # UFW accepts --force only for operations with an interactive prompt,
             # notably numbered deletion. Applying it to allow/insert is invalid syntax.
             cmd=[]
             if operation=='insert' or (operation=='update' and not append_on_replace):cmd.extend(['insert',str(index)])
-            cmd.extend([rule['action'],'in','proto',rule['protocol'],'from',rule['source'],'to',rule['destination']])
-            if rule['portStart'] is not None:cmd.extend(['port',port])
+            cmd.extend([rule['action'],'in','proto',rule['protocol'],'from',rule['source']])
+            if selector_ports(rule,'source'):cmd.extend(['port',port_display(rule,'source')])
+            cmd.extend(['to',rule['destination']])
+            if selector_ports(rule,'destination'):cmd.extend(['port',port])
             commands.append(cmd)
         return commands
 
@@ -553,6 +613,17 @@ class Backend:
                 output=run_fixed('/usr/sbin/ufw',['--dry-run',*command])
                 require(dry_run_matches(output,rule),'Expanded UFW dry-run selector changed before apply.')
             run_fixed('/usr/sbin/ufw',command)
+            if rule is not None and 'sourcePorts' in rule and command[0]!='--force':
+                self.verify_live_selector(rule)
+
+    def verify_live_selector(self,rule):
+        """For extended port sets, verify the exact effective kernel match.
+        The input is normalized numeric data, never raw firewall output.
+        -C is a fixed read-only match check; failure triggers existing recovery.
+        """
+        binary='/usr/sbin/iptables' if rule['family']==4 else '/usr/sbin/ip6tables'
+        for body in expected_rule_bodies(rule,port_display(rule),rule['destination'],rule['source']):
+            run_fixed(binary,['-C',*body[1:]],timeout=5)
 
     def restore_files(self,snapshot):
         keys(snapshot, FILES)
@@ -972,7 +1043,7 @@ class SafeApply:
                 port=port_display(r)
                 row=dict(position=None,identity=hashlib.sha256((data['snapshot']+item['id']).encode()).hexdigest(),
                     family='ipv4' if r['family']==4 else 'ipv6',action=r['action'],protocol=r['protocol'],
-                    source=r['source'],destination=r['destination'],sourcePort='any' if r['protocol'] not in PORTLESS_PROTOCOLS else None,destinationPort=port,
+                    source=r['source'],destination=r['destination'],sourcePort=port_display(r,'source'),destinationPort=port,
                     enabled=False,manageable=True,protected=p,rule=r,
                     reason='Management/SSH ports are protected.' if p else None,raw=None)
             if expanded_rule(row['rule']) and version!=QUALIFIED_UFW_VERSION:
