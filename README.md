@@ -35,6 +35,10 @@ Local Linux accounts authenticate to WallForge through PAM; there is **no second
 
 Service administration is admin-only. SSH and control-plane disruption is refused; nginx supports start/stop/restart and boot enable/disable, SSH start/enable only, and UFW engine state is controlled through Safe Apply. Other service units are inventory-only. Packages are restricted to ufw, openssh-server and nginx; no arbitrary commands, package removals or arbitrary sources. For historical planning see [roadmap](docs/ROADMAP.md); future milestones are not shipped capabilities.
 
+### Unreleased development: installed service search and sort
+
+The candidate following published v0.3.0 enhances Installed service units with combined name/runtime/load/boot filtering, reversible column sorting, counts and reset. This is proposed for local v0.3.1 evaluation, not installed by the stable download above. See [installed service filters and sorting](docs/SERVICE_INVENTORY_FILTERS.md) and [Issue #20](https://github.com/mehrdadbahrainy/wallforge/issues/20). Existing service authorization and read-only Docker boundaries are unchanged.
+
 ## Security priorities
 
 1. WallForge web/API services must run unprivileged and should be accessible only on trusted HTTPS networks.

@@ -11,9 +11,11 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component'];
+const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view'];
 for(const name of componentFiles){
-  await writeFile(resolve(cache,name+'.mjs'),ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText);
+  let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
+  for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
+  await writeFile(resolve(cache,name+'.mjs'),moduleSource);
 }
 let appModule=ts.transpileModule(await readFile(source, 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, experimentalDecorators: true }
@@ -27,6 +29,46 @@ try {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
+  const {unitView,runtimeGroup,stateOptions,defaultUnitSort,stateLabel,displayState}=await import(pathToFileURL(resolve(cache,'service-unit-view.mjs')).href);
+  const serviceUnits=[
+    {unit:'zeta.service',active:'inactive',sub:'dead',boot:'disabled',load:'loaded',actions:[]},
+    {unit:'Alpha.service',active:'active',sub:'running',boot:'enabled',load:'loaded',actions:['stop']},
+    {unit:'beta.service',active:'failed',sub:'failed',boot:'masked',load:'error',actions:[]},
+    {unit:'missing.service',active:'',sub:'',boot:'',load:'not-found',actions:[]},
+    {unit:'gamma.service',active:'activating',sub:'start',boot:'static',load:'loaded',actions:[]},
+    {unit:'delta.service',active:'future-state',sub:'other',boot:'',load:'',actions:[]}
+  ];
+  const names=a=>a.map(u=>u.unit);
+  await test('service name sorting is deterministic and original records/actions untouched',()=>{
+    const before=JSON.stringify(serviceUnits);
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',defaultUnitSort)),['Alpha.service','beta.service','delta.service','gamma.service','missing.service','zeta.service']);
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'unit',direction:'descending'})),['zeta.service','missing.service','gamma.service','delta.service','beta.service','Alpha.service']);
+    assert.equal(JSON.stringify(serviceUnits),before);
+  });
+  await test('service search trims and ignores case, combines exact state filters',()=>{
+    assert.deepEqual(names(unitView(serviceUnits,'  ALPHA ','active','loaded','enabled',defaultUnitSort)),['Alpha.service']);
+    assert.deepEqual(unitView(serviceUnits,'alpha','inactive','','',defaultUnitSort),[]);
+    assert.deepEqual(unitView(serviceUnits,'','active','error','',defaultUnitSort),[]);
+  });
+  await test('runtime groups never treat absent/unknown/transitioning as inactive',()=>{
+    assert.equal(runtimeGroup(null),'unknown');assert.equal(runtimeGroup(''),'unknown');assert.equal(runtimeGroup('future-state'),'unknown');
+    for(const state of ['activating','deactivating','reloading','refreshing'])assert.equal(runtimeGroup(state),'transitioning');
+    assert.deepEqual(names(unitView(serviceUnits,'','inactive','','',defaultUnitSort)),['zeta.service']);
+    assert.deepEqual(names(unitView(serviceUnits,'','unknown','','',defaultUnitSort)),['delta.service','missing.service']);
+    assert.deepEqual(names(unitView(serviceUnits,'','transitioning','','',defaultUnitSort)),['gamma.service']);
+  });
+  await test('runtime sorting uses meaningful group order, stable unit-name ties and reversal',()=>{
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'active',direction:'ascending'})),['Alpha.service','zeta.service','beta.service','gamma.service','delta.service','missing.service']);
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'active',direction:'descending'})).slice(0,2),['missing.service','delta.service']);
+  });
+  await test('boot/load exact states include unknown and retained unavailable filter selection',()=>{
+    assert.deepEqual(stateOptions(serviceUnits,'boot','enabled'),['disabled','enabled','masked','static','unknown']);
+    assert.deepEqual(stateOptions([], 'load','not-found'),['not-found']);
+    assert.deepEqual(names(unitView(serviceUnits,'','','unknown','unknown',defaultUnitSort)),['delta.service']);
+    assert.equal(stateLabel(undefined),'unknown');assert.equal(displayState('Future-State'),'Future-State');assert.equal(displayState(undefined),'unknown');
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'load',direction:'ascending'})),['beta.service','Alpha.service','gamma.service','zeta.service','missing.service','delta.service']);
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'boot',direction:'descending'})),['delta.service','missing.service','gamma.service','beta.service','Alpha.service','zeta.service']);
+  });
   function fixture(status) {
     const http = {
       get: () => of({ token: 'test-only-token' }),

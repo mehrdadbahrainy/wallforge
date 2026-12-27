@@ -2,6 +2,9 @@
 
 ## [Unreleased — UI and Docker lab fixes]
 
+### Added (proposed local v0.3.1 development, not published)
+- Installed service units: combined case-insensitive name, runtime, exact load/boot policy filters; deterministic accessible column sorting, result count and reset without changing service authorization or inventing inactive state ([#20](https://github.com/mehrdadbahrainy/wallforge/issues/20)). See [guide](docs/SERVICE_INVENTORY_FILTERS.md).
+
 ### Changed
 - Candidate-only visual-system overlay: semantic design tokens, shared dark forms and table patterns, compact shell, outer-right main scroll, sticky service search/header, and explicit loading/unavailable/empty/read-only states. See [UI design system](docs/UI_DESIGN_SYSTEM.md) and [#16](https://github.com/mehrdadbahrainy/wallforge/issues/16). No authentication or backend permission changes.
 

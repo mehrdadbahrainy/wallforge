@@ -3,7 +3,7 @@ import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 
-interface ServiceUnit {unit:string;boot:string;load:string;active:string;sub:string;actions:string[];}
+import { ServiceUnit, UnitSortKey, UnitSort, defaultUnitSort, stateOptions, unitView, displayState, runtimeGroup } from './service-unit-view';
 interface ServicePackage {package:string;unit:string;installed:string;candidate:string;job:string[];}
 interface ServiceLog {timestamp:string;message:string;}
 @Component({selector:'wf-service-management',standalone:true,imports:[FormsModule],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
@@ -37,24 +37,41 @@ interface ServiceLog {timestamp:string;message:string;}
     </details>
 
     <div class="service-inventory">
-    <div class="filter-toolbar">
-      <div>
+    <div class="filter-toolbar unit-filter-toolbar">
+      <div class="unit-filter-heading">
         <h3>Installed service units</h3>
         <span class="filter-summary" role="status">{{filteredUnits().length}} of {{units().length}} units</span>
+        <button type="button" class="button ghost compact" (click)="resetFilters()" [disabled]="!modifiedFilters()">Reset filters &amp; sort</button>
       </div>
-      <div class="filter-field">
-        <label for="serviceFilter">Filter services</label>
-        <div class="filter-control">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#search"/></svg>
-          <input id="serviceFilter" type="search" placeholder="Search unit name" [ngModel]="filter()" (ngModelChange)="filter.set($event)" maxlength="180">
-          @if(filter()){<button type="button" class="button ghost compact" (click)="filter.set('')">Clear</button>}
+      <div class="unit-filter-fields">
+        <div class="filter-field">
+          <label for="serviceFilter">Filter services</label>
+          <div class="filter-control">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#search"/></svg>
+            <input id="serviceFilter" type="search" placeholder="Search unit name" [ngModel]="filter()" (ngModelChange)="filter.set($event)" maxlength="180">
+            @if(filter()){<button type="button" class="button ghost compact" (click)="filter.set('')">Clear</button>}
+          </div>
+        </div>
+        <div class="filter-field">
+          <label for="serviceRuntime">Runtime</label>
+          <select id="serviceRuntime" [ngModel]="runtimeFilter()" (ngModelChange)="runtimeFilter.set($event)">
+            <option value="">All runtime states</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="failed">Failed</option><option value="transitioning">Transitioning</option><option value="unknown">Unknown / other</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="serviceLoad">Load state</label><select id="serviceLoad" [ngModel]="loadFilter()" (ngModelChange)="loadFilter.set($event)"><option value="">All load states</option>@for(v of loadStates();track v){<option [value]="v">{{v}}</option>}</select>
+        </div>
+        <div class="filter-field">
+          <label for="serviceBoot">Boot policy</label><select id="serviceBoot" [ngModel]="bootFilter()" (ngModelChange)="bootFilter.set($event)"><option value="">All boot policies</option>@for(v of bootStates();track v){<option [value]="v">{{v}}</option>}</select>
         </div>
       </div>
     </div>
     <div class="table-wrap sticky-table" tabindex="0" role="region" aria-label="Installed service units table">
-      <table><thead><tr><th scope="col">Unit</th><th scope="col">Load state</th><th scope="col">Runtime</th><th scope="col">Boot policy</th>@if(!readOnly()){<th scope="col">Actions</th>}</tr></thead><tbody>
+      <table><thead><tr>@for(col of sortingColumns;track col.key){
+        <th scope="col" [attr.aria-sort]="sort().key===col.key?sort().direction:null"><button type="button" class="sort-heading" (click)="sortBy(col.key)" [attr.aria-label]="'Sort by '+col.label"><span>{{col.label}}</span><span aria-hidden="true">{{sort().key===col.key?(sort().direction==='ascending'?'▲':'▼'):'↕'}}</span></button></th>
+      }@if(!readOnly()){<th scope="col">Actions</th>}</tr></thead><tbody>
       @for(u of filteredUnits();track u.unit){
-        <tr><td class="mono">{{u.unit}}</td><td>{{u.load}}</td><td><span class="state-pill" [attr.data-state]="u.active">{{u.active}} / {{u.sub}}</span></td><td>{{u.boot}}</td>
+        <tr><td class="mono">{{u.unit}}</td><td>{{displayState(u.load)}}</td><td><span class="state-pill" [attr.data-state]="runtimeGroup(u.active)">{{displayState(u.active)}} / {{displayState(u.sub)}}</span></td><td>{{displayState(u.boot)}}</td>
         @if(!readOnly()){<td><div class="action-group">
           @for(a of u.actions;track a){<button type="button" class="button outline compact" [attr.data-action]="a" [disabled]="busy()" (click)="choose(u.unit,a)">{{a}}</button>}
           @empty {<span class="muted text-small">No allowed actions</span>}
@@ -85,7 +102,16 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
   ngOnInit():void{void this.refresh();}
   ngOnDestroy():void{this.destroyed=true;}
   readOnly():boolean{return this.deploymentMode()!=="native"||this.responseReadOnly();}
-  readonly filteredUnits=computed(()=>this.units().filter(u=>u.unit.includes(this.filter())));
+  readonly runtimeFilter=signal('');readonly loadFilter=signal('');readonly bootFilter=signal('');
+  readonly sort=signal<UnitSort>(defaultUnitSort);
+  readonly sortingColumns:ReadonlyArray<{key:UnitSortKey;label:string}>=[{key:'unit',label:'Unit'},{key:'load',label:'Load state'},{key:'active',label:'Runtime'},{key:'boot',label:'Boot policy'}];
+  readonly displayState=displayState;readonly runtimeGroup=runtimeGroup;
+  readonly loadStates=computed(()=>stateOptions(this.units(),'load',this.loadFilter()));
+  readonly bootStates=computed(()=>stateOptions(this.units(),'boot',this.bootFilter()));
+  readonly filteredUnits=computed(()=>unitView(this.units(),this.filter(),this.runtimeFilter(),this.loadFilter(),this.bootFilter(),this.sort()));
+  readonly modifiedFilters=computed(()=>!!(this.filter()||this.runtimeFilter()||this.loadFilter()||this.bootFilter()||this.sort().key!=='unit'||this.sort().direction!=='ascending'));
+  sortBy(key:UnitSortKey):void{const current=this.sort();this.sort.set({key,direction:current.key===key&&current.direction==='ascending'?'descending':'ascending'});}
+  resetFilters():void{this.filter.set('');this.runtimeFilter.set('');this.loadFilter.set('');this.bootFilter.set('');this.sort.set(defaultUnitSort);}
   private showError(e:unknown):void{if(!this.destroyed)this.error.set(e instanceof HttpErrorResponse&&typeof e.error?.error==='string'?e.error.error:'Service information or operation unavailable. Refresh before retrying.');}
   async refresh():Promise<void>{
     if(this.busy()||this.destroyed)return;

@@ -15,13 +15,25 @@
 .service-inventory{min-width:0}
 .filter-toolbar{align-items:flex-end;flex-wrap:wrap;margin:16px 0 12px}
 .filter-toolbar h3{margin:0}
+.unit-filter-toolbar{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;gap:8px;align-items:stretch}
+.unit-filter-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.unit-filter-heading .button{margin-left:auto}
+.unit-filter-fields{display:grid;grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr));gap:8px}
+.unit-filter-fields .filter-field{width:100%}
+.unit-filter-fields select{padding-inline:8px}
+.sort-heading{display:flex;justify-content:space-between;align-items:center;gap:5px;width:100%;min-height:26px;padding:2px 0;border:0;background:transparent;color:inherit;text-align:left;cursor:pointer;font:inherit}
+.sort-heading:hover{color:var(--text)}
+.sort-heading [aria-hidden=true]{color:var(--subtle)}
+th[aria-sort] .sort-heading [aria-hidden=true]{color:var(--accent)}
+.state-pill[data-state=transitioning]{color:var(--warn);background:var(--warn-bg);border-color:#936d46}
 .filter-field{display:grid;gap:4px;width:min(100%,350px);min-width:0}
 .filter-control{position:relative;display:flex;align-items:center;min-width:0;gap:8px}
 .filter-control svg{position:absolute;left:12px;top:13px;width:18px;height:18px;color:var(--subtle);pointer-events:none}
 .filter-control input{padding-left:39px;flex:1}
 .filter-control input::-webkit-search-cancel-button{display:none}
 @media(min-width:1101px){
- .service-inventory .filter-toolbar{position:sticky;top:0;z-index:2;background:var(--panel);height:var(--inventory-toolbar);margin-bottom:0;padding:8px 0;flex-wrap:nowrap}
+ .service-inventory .filter-toolbar{position:sticky;top:0;z-index:2;background:var(--panel);height:var(--inventory-toolbar);margin-bottom:0;padding:6px 0;flex-wrap:nowrap}
  .service-inventory .sticky-table th{top:var(--inventory-toolbar)}
 }
+@media(max-width:900px){.unit-filter-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.unit-filter-fields .filter-field:is(:first-child,:last-child){grid-column:1/-1}}
 @media(max-width:700px){.filter-toolbar{align-items:stretch}.filter-field{width:100%}.package-details summary .text-small{float:none;display:block;padding-left:16px}}
