@@ -1,6 +1,6 @@
 # WallForge — Product roadmap
 
-**Status:** [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) released 2026-12-05 UTC as a read-only native Ubuntu foundation; v0.2.0 implementation and its exact-main validation are tracked in [PR #8](https://github.com/mehrdadbahrainy/wallforge/pull/8); publication status is authoritative in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest). Later milestones remain planned. See [release checklist](RELEASE_CHECKLIST_v0.1.0.md) and [remaining risks](SECURITY.md).
+**Status:** [v0.1.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) released 2026-12-05 UTC as a read-only native Ubuntu foundation; v0.2.0 released 2026-12-27; exact-main validation is tracked in [PR #8](https://github.com/mehrdadbahrainy/wallforge/pull/8); publication status is authoritative in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest). Later milestones remain planned. See [release checklist](RELEASE_CHECKLIST_v0.1.0.md) and [remaining risks](SECURITY.md).
 
 Our guiding rule is **security before feature count**. Each version has an explicit scope, exclusions, and exit criteria. Target versions may be adjusted before their implementation, but changes must be reflected here and in release notes.
 
@@ -9,11 +9,12 @@ Our guiding rule is **security before feature count**. Each version has an expli
 | Release | Theme | Changes / deliverables | Exit criteria |
 | --- | --- | --- | --- |
 | **v0.1.0 (released)** | Foundation / read-only | Angular + ASP.NET Core structure, local privileged agent boundary, Linux PAM login, `wallforge-admin`/`wallforge-viewer` authorization, UFW status & current rule inventory, local user/group inventory, read-only dashboard, audit trail groundwork, English/Persian docs, unit tests + GitHub Actions | Nonprivileged services, default-deny access, no arbitrary command endpoint, locked/expired accounts rejected, repeatable CI and manual installation |
-| **v0.2.0** | Firewall management with recovery | Create/update/remove UFW rules, IPv4/IPv6 representation, input & conflict checks, plan/diff before apply, timed host-side rollback, explicit confirmation, concurrency lock, pre-change snapshot and audit records | Tested on disposable Ubuntu VMs: valid apply, unsafe apply rejection, timeout, browser disconnect, agent/API crash, restore after reboot where feasible; SSH lockout drill with out-of-band recovery |
-| **v0.3.0** | Linux users and groups | Create local human users, lock/unlock accounts, controlled group membership, account details, protected-user detection, carefully constrained delete/deactivate workflows | Never allow deletion/lockout of root, service/system accounts, self/last admin, or the only reachable admin path; PAM/role changes enforced on next privileged request; state-change tests |
-| **v0.4.0** | SSH keys & sudo policies | View/add/revoke `authorized_keys`, preserve Unix ownership/modes, SSH access preview, privileged group/sudo rights with validation and review | SSH and sudo changes validated before commit; recoverable changes; deny removing last approved admin authentication path; require elevated confirmation and audit |
-| **v0.5.0** | Host security visibility | Docker-published-port visibility, differences between UFW policy and actually exposed sockets, filter/search audit log, security warnings, event export | Accuracy tests on Docker/Ubuntu VMs; distinguish observed exposure from guaranteed filtering; no unsupported enforcement claims |
-| **v0.6.0** | Installation & operations | Reproducible Ubuntu package/installer, least-privilege systemd services, config validation, local backup/restore, upgrades/rollback instructions, health checks, localization completion | Clean installs and upgrade tests on documented Ubuntu LTS versions; backup recovery drill and signed/provenance-aware release artifacts where supported |
+| **v0.2.0 (released)** | Firewall management with recovery | Create/update/remove UFW rules, IPv4/IPv6 representation, input & conflict checks, plan/diff before apply, timed host-side rollback, explicit confirmation, concurrency lock, pre-change snapshot and audit records | Tested on disposable Ubuntu VMs: valid apply, unsafe apply rejection, timeout, browser disconnect, agent/API crash, restore after reboot where feasible; SSH lockout drill with out-of-band recovery |
+| **v0.3.0** | Ubuntu service administration | Inventory of installed systemd services, runtime/boot state, bounded logs, selected package installation and allowlisted lifecycle controls, safe UFW state transitions | Isolated native Ubuntu tests, protected SSH/control plane, no arbitrary commands, audited and bounded package/service operations |
+| **v0.4.0** | Linux users and groups | Create local human users, lock/unlock accounts, controlled group membership, account details, protected-user detection, carefully constrained delete/deactivate workflows | Never allow deletion/lockout of root, service/system accounts, self/last admin, or the only reachable admin path; PAM/role changes enforced on next privileged request; state-change tests |
+| **v0.5.0** | SSH keys & sudo policies | View/add/revoke `authorized_keys`, preserve Unix ownership/modes, SSH access preview, privileged group/sudo rights with validation and review | SSH and sudo changes validated before commit; recoverable changes; deny removing last approved admin authentication path; require elevated confirmation and audit |
+| **v0.6.0** | Host security visibility | Docker-published-port visibility, differences between UFW policy and actually exposed sockets, filter/search audit log, security warnings, event export | Accuracy tests on Docker/Ubuntu VMs; distinguish observed exposure from guaranteed filtering; no unsupported enforcement claims |
+| **v0.7.0** | Installation & operations | Reproducible Ubuntu package/installer, least-privilege systemd services, config validation, local backup/restore, upgrades/rollback instructions, health checks, localization completion | Clean installs and upgrade tests on documented Ubuntu LTS versions; backup recovery drill and signed/provenance-aware release artifacts where supported |
 | **v1.0.0** | Production-oriented stable single-host | Threat-model review, auth/security hardening, review of privileged agent & rollback implementation, performance/accessibility checks, complete admin and contributor guides, supported environment matrix | CI green, no known critical/high-risk security defects, independently validated recovery path, documented operational limitations |
 | **v1.1.0** | More firewall backends | Optional nftables provider, capability-based backend interface, consistent policy model, feature parity for supported actions | UFW behavior unchanged, backend isolation tests, safe apply per backend, migration docs |
 | **v1.2.0** | Multi-host management | Enrolled agents, authenticated encrypted connections, per-host policy/roles, status and audit aggregation, safe per-host apply/rollback | Host isolation, credential rotation, network partition and delayed-confirmation tests, no arbitrary remote shell or implicit trust |
@@ -46,7 +47,14 @@ Our guiding rule is **security before feature count**. Each version has an expli
 
 **DoD:** run on disposable VMs and prove rollback works after lost browser, timeout, and API/agent failure; document residual risks, including reboot/scheduler behavior and any UFW/Docker interactions.
 
-### v0.3.0 — Linux account administration
+### v0.3.0 — Ubuntu service administration (priority)
+- Display installed systemd service units and active/load/boot states; view selected service package installation/candidate state from dpkg/APT.
+- Administrator-only bounded journal viewing, explicit selected-package installation and allowlisted lifecycle operations. Distinguish runtime state from automatic boot enablement.
+- Protect SSH and WallForge management services from disruptive operations, require explicit confirmation and audit; no general shell or arbitrary package strings.
+- UFW activation/deactivation requires recoverable safeguards; refuse changes if the management path cannot be protected.
+- **DoD:** native Ubuntu VM acceptance, authorization, adversarial input, audit, package/service state verification, lifecycle and resource/memory regression checks.
+
+### v0.4.0 — Linux account administration
 **Added**
 - Create/lock/unlock non-system accounts, manage supplementary groups, inspect shells/home directories and UID/GID.
 - Carefully designed account removal with two-step confirmation, optional home retention, and explicit audit.
@@ -55,7 +63,7 @@ Our guiding rule is **security before feature count**. Each version has an expli
 
 **DoD:** a suite of isolated host tests verifies the protected-user and last-admin safeguards.
 
-### v0.4.0 — SSH and sudo management
+### v0.5.0 — SSH and sudo management
 **Added**
 - Per-account `authorized_keys` inventory/add/revoke, preserving file permissions and ownership.
 - Review-based sudo group/policy changes; syntax validation with `visudo` for supported policy files.
@@ -63,14 +71,14 @@ Our guiding rule is **security before feature count**. Each version has an expli
 
 **DoD:** fail closed on invalid SSH/sudo changes, demonstrate recovery from a rejected modification, and log actor/target/before-and-after policy.
 
-### v0.5.0 — exposure and audits
+### v0.6.0 — exposure and audits
 **Added**
 - Docker published port visibility and warnings where Docker networking bypasses expected UFW rules.
 - Listener inventory, search/filter and export for audit events, actionable configuration warnings.
 
 **DoD:** container networking behavior is tested and UI explicitly labels findings as observations, not a security guarantee.
 
-### v0.6.0 — installation and maintainability
+### v0.7.0 — installation and maintainability
 **Added**
 - Documented Ubuntu LTS installation/upgrade/remove flow, systemd hardening, lifecycle health endpoints, backups.
 - Internationalized interface strings (EN/FA), contributor and release documentation.
@@ -119,16 +127,17 @@ A version is not complete merely because its UI exists.
 
 ## خلاصه نقشه راه فارسی
 
-نسخه 0.1.0 به صورت فقط‌خواندنی برای نصب بومی اوبونتو منتشر شده است. نسخه 0.2.0 گام بعدی توسعه است و نسخه‌های بعدی هنوز منتشر نشده‌اند.
+نسخه 0.1.0 به صورت فقط‌خواندنی برای نصب بومی اوبونتو منتشر شده است. نسخه 0.2.0 منتشر شده و نسخه 0.3.0 اولویت توسعه مدیریت سرویس‌ها است.
 
 | نسخه | امکانات و تغییرات |
 | --- | --- |
 | **0.1.0 (منتشر شده)** | ساختار Angular و ASP.NET Core، ورود با PAM، نقش‌های گروهی لینوکس، نمایش فقط‌خواندنی UFW و کاربران و گروه‌ها، ثبت رخدادها، تست و CI |
 | **0.2.0** | افزودن، ویرایش و حذف قانون UFW، بررسی اثر تغییر روی SSH، پیش‌نمایش تغییرات، بازگشت خودکار در صورت تایید نشدن، پشتیبانی IPv4/IPv6 |
-| **0.3.0** | ایجاد و غیرفعال‌سازی کاربران محلی، مدیریت عضویت گروه‌ها، حذف کنترل‌شده با محافظت از مدیر اصلی و کاربران سیستمی |
-| **0.4.0** | مدیریت کلیدهای SSH، دسترسی‌های sudo با اعتبارسنجی و حفاظت در برابر قطع مسیر مدیریت سرور |
-| **0.5.0** | مشاهده پورت‌های منتشرشده Docker و سطح دسترسی واقعی شبکه، هشدارهای امنیتی و گزارش‌های ممیزی |
-| **0.6.0** | نصب و ارتقا روی اوبونتو، سرویس‌های systemd، پشتیبان‌گیری و بازیابی، تکمیل ترجمه و مستندات |
+| **0.3.0** | نمایش سرویس‌های نصب شده و بسته‌های قابل نصب منتخب، وضعیت اجرا و راه‌اندازی خودکار، مشاهده محدود لاگ، نصب و کنترل ایمن، حفاظت دسترسی SSH و فایروال |
+| **0.4.0** | ایجاد و غیرفعال‌سازی کاربران محلی، مدیریت عضویت گروه‌ها، حذف کنترل‌شده با محافظت از مدیر اصلی و کاربران سیستمی |
+| **0.5.0** | مدیریت کلیدهای SSH، دسترسی‌های sudo با اعتبارسنجی و حفاظت در برابر قطع مسیر مدیریت سرور |
+| **0.6.0** | مشاهده پورت‌های منتشرشده Docker و سطح دسترسی واقعی شبکه، هشدارهای امنیتی و گزارش‌های ممیزی |
+| **0.7.0** | نصب و ارتقا روی اوبونتو، سرویس‌های systemd، پشتیبان‌گیری و بازیابی، تکمیل ترجمه و مستندات |
 | **1.0.0** | انتشار پایدار تک‌سروره پس از آزمون‌های امنیتی، بازیابی و پایداری |
 | **1.1.0** | پشتیبانی اختیاری از nftables |
 | **1.2.0** | مدیریت چند سرور با ارتباط رمزگذاری‌شده و احراز هویت‌شده |
