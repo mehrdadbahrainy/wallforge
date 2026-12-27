@@ -105,6 +105,28 @@ def kernel_rule(port,family,expected):
     result=system('iptables' if family==4 else 'ip6tables','-C','ufw-user-input' if family==4 else 'ufw6-user-input','-p','tcp',
                   '-s',r['source'],'-d',r['destination'],'--dport',str(port),'-j','ACCEPT',check=False)
     assert result.returncode==(0 if expected else 1),(result.returncode,result.stderr)
+caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
+assert caps['expandedAvailable'] and caps['observedUfwVersion']=='0.36.2-6'
+for r in (dict(rule(),protocol='any',portEnd=18082),
+          dict(rule(),protocol='any',portStart=None,portEnd=None),
+          dict(rule(family=6),protocol='ipv6',portStart=None,portEnd=None)):
+    admin.preview(r,status=409)
+for family in (4,6):
+    for protocol in ('any','gre'):
+        r=dict(rule(family=family),protocol=protocol)
+        if protocol=='gre':r.update(portStart=None,portEnd=None)
+        cid=changes('create',r,confirm=False)
+        inv=admin.call('/api/host/firewall/rules')
+        selected=next(x for x in inv['rules'] if x['rule']==r);assert selected['manageable'] and not selected['protected']
+        actual=('tcp','udp') if protocol=='any' else ('gre',)
+        for proto in actual:
+            args=['iptables' if family==4 else 'ip6tables','-C','ufw-user-input' if family==4 else 'ufw6-user-input',
+                  '-p',proto,'-s',r['source'],'-d',r['destination']]
+            if r['portStart'] is not None:args+=['--dport',str(r['portStart'])]
+            args+=['-j','ACCEPT']
+            assert system(*args,check=False).returncode==0
+        admin.change('rollback',cid);assert snapshot()==before
+evidence('actual isolated Docker versioned protocol capability, any single TCP+UDP and GRE kernel shapes, unsafe broad rejected and exact rollback')
 for family in (4,6):
     kernel_rule(18080,family,False)
     changes('create',rule(family=family));kernel_rule(18080,family,True)

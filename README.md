@@ -107,3 +107,7 @@ See [the capability and security contract](docs/DOCKER_LAB_WRITABLE.md). The pub
 ### Unreleased firewall inventory development
 
 See [structured firewall rule inventory](docs/FIREWALL_RULE_INVENTORY.md) for candidate-only typed UFW rows and drift-safe inline actions. Individual rule disable/re-enable remains planned separately; the public v0.3.0 release is unchanged.
+
+### Unreleased UFW protocol capability development (#60 / #61)
+
+See [version-aware UFW capabilities and safety phases](docs/UFW_CAPABILITIES.md). P0 is a separate backend development draft; no claim that unsupported CLI or framework options are available and no change to public v0.3.0 or accepted local version.

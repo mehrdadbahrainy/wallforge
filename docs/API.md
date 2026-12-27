@@ -82,3 +82,7 @@ HTTP success data and conflict/unavailable status contracts are unchanged. Bound
 ## Unreleased structured firewall rows (#47)
 
 See [FIREWALL_RULE_INVENTORY.md](FIREWALL_RULE_INVENTORY.md) for GET /api/host/firewall/rules, snapshot/identity-bound update/delete, read-only limitations and pending per-rule toggle.
+
+## Unreleased protocol capability P0 (#61)
+
+Structured rule inventory includes optional ruleCapabilities with qualified/observed UFW version, protocol/family/selector availability. Existing normalized rule schema keeps integer bounds for bounded TCP/UDP and single-port any; both null for supported portless protocols. Broad any/TCP/UDP with no destination port protected; any range/list rejected before dry-run/apply. See [UFW_CAPABILITIES.md](UFW_CAPABILITIES.md) for precise version gate and limitations. No arbitrary CLI protocol or framework change.

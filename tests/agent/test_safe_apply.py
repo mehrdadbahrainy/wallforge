@@ -23,11 +23,16 @@ class Backend:
     def status(self):
         def line(i,r):
             v6=' (v6)' if r['family']==6 else ''
-            return f"[{i:2}] {r['portStart']}/{r['protocol']}{v6}     {r['action'].upper()} IN    Anywhere{v6}"
+            port=a.port_display(r)
+            dest=port+('/'+r['protocol'] if r['protocol']!='any' else '') if r['portStart'] is not None else 'Anywhere'+('/'+r['protocol'] if r['protocol']!='any' else '')
+            return f"[{i:2}] {dest}{v6}     {r['action'].upper()} IN    Anywhere{v6}"
         return [line(i,r) for i,r in enumerate(self.list,1)]
     def snapshot(self):return {'rules':copy.deepcopy(self.list)}
     def entries(self,snapshot,lines):return [(rule['family'],rule,rule) for rule in snapshot['rules']]
     def protected_ports(self):return {22,2222,5443}
+    def rule_version(self):return a.QUALIFIED_UFW_VERSION
+    def verify_protocol(self,r):
+        if a.expanded_rule(r):a.require(self.rule_version()==a.QUALIFIED_UFW_VERSION,'Expanded protocol not qualified for installed UFW version.')
     def validate_syntax(self,op,r,index,before):return None
     def apply(self,op,r,index,before):
         if op=='create':
@@ -61,6 +66,43 @@ class AuthoritativeTupleTests(unittest.TestCase):
         self.assertIsNone(a.tuple_rows(changed,lines)[1][1])
         self.assertIsNone(a.tuple_rows(snapshot,lines[:1]+['[ 2] 18080:18082/udp ALLOW IN    2001:db8::2'])[1][1])
         self.assertTrue(all(x[0] is None for x in a.tuple_rows(snapshot,lines[:1])))
+    def test_any_single_and_portless_exact_tuple_body_projection(self):
+        v4=['### tuple ### reject any 18080 0.0.0.0/0 any 198.18.0.2/32 in',
+            '-A ufw-user-input -p tcp --dport 18080 -s 198.18.0.2/32 -j REJECT --reject-with tcp-reset',
+            '-A ufw-user-input -p udp --dport 18080 -s 198.18.0.2/32 -j REJECT',
+            '### tuple ### allow ipv6 any 0.0.0.0/0 any 198.18.0.2/32 in',
+            '-A ufw-user-input -p ipv6 -s 198.18.0.2/32 -j ACCEPT',
+            '### tuple ### deny any any 0.0.0.0/0 any 0.0.0.0/0 in',
+            '-A ufw-user-input -j DROP']
+        v6=['### tuple ### allow gre any ::/0 any 2001:db8::2/128 in',
+            '-A ufw6-user-input -p gre -s 2001:db8::2/128 -j ACCEPT',
+            '### tuple ### deny esp any ::/0 any ::/0 in',
+            '-A ufw6-user-input -p esp -j DROP']
+        lines=['[ 1] 18080 REJECT IN   198.18.0.2','[ 2] Anywhere ALLOW IN   198.18.0.2/ipv6',
+               '[ 3] Anywhere DENY IN   Anywhere','[ 4] Anywhere (v6) ALLOW IN   2001:db8::2/gre',
+               '[ 5] Anywhere/esp (v6) DENY IN   Anywhere/esp (v6)']
+        snap=self.config(v4,v6);entries=a.tuple_rows(snap,lines)
+        self.assertEqual([r[1]['protocol'] for r in entries],['any','ipv6','any','gre','esp'])
+        data=a.structured_rows(snap,lines,{22,5443},entries)
+        self.assertFalse(data['rules'][0]['protected']);self.assertEqual(data['rules'][0]['destinationPort'],'18080')
+        self.assertIsNone(data['rules'][1]['destinationPort']);self.assertIsNone(data['rules'][1]['sourcePort'])
+        self.assertTrue(data['rules'][2]['protected']);self.assertEqual(data['rules'][2]['destinationPort'],'any')
+        self.assertFalse(data['rules'][3]['protected']);self.assertEqual(data['rules'][3]['family'],'ipv6')
+        wrong=list(lines);wrong[3]='[ 4] Anywhere (v6) ALLOW IN   2001:db8::2/esp'
+        self.assertIsNone(a.tuple_rows(snap,wrong)[3][1])
+        # Exact upstream bug: accepted any+range tuple but generated body has no ports.
+        bad=self.config(['### tuple ### allow any 18080:18082 0.0.0.0/0 any 198.18.0.2/32 in',
+                         '-A ufw-user-input -s 198.18.0.2/32 -j ACCEPT'],[])
+        self.assertIsNone(a.tuple_rows(bad,['[ 1] 18080:18082 ALLOW IN   198.18.0.2'])[0][1])
+        truncated=self.config(v4[:2],[])
+        self.assertIsNone(a.tuple_rows(truncated,lines[:1])[0][1])
+    def test_family_and_protocol_capability_shapes(self):
+        data=a.rule_capabilities(a.QUALIFIED_UFW_VERSION)
+        self.assertTrue(data['expandedAvailable'])
+        self.assertEqual(next(x for x in data['protocols'] if x['protocol']=='ipv6')['families'],[4])
+        self.assertFalse(a.rule_capabilities('0.36.2-7')['expandedAvailable'])
+        self.assertFalse(a.rule_capabilities(None)['expandedAvailable'])
+
     def test_comments_application_and_duplicate_identity(self):
         one=['### tuple ### allow tcp 18080 0.0.0.0/0 any 0.0.0.0/0 in','-A ufw-user-input -p tcp --dport 18080 -j ACCEPT']
         other=['### tuple ### allow tcp 443 0.0.0.0/0 any 0.0.0.0/0 in comment=636f6d6d656e74','-A ufw-user-input -p tcp --dport 443 -j ACCEPT']
@@ -122,6 +164,84 @@ class SafeApplyTests(unittest.TestCase):
         return self.agent.dispatch(actor,{'op':op,'actor':actor,'changeId':cid})
     def apply(self,r=None):
         p=self.preview(r or rule());return p['changeId'],self.change('apply',p['changeId'])
+    def test_expanded_protocol_protection_and_no_broad_any_range(self):
+        for proto in ('any','tcp','udp'):
+            with self.subTest(proto=proto),self.assertRaises(a.Rejected):
+                self.preview(dict(rule(),protocol=proto,portStart=None,portEnd=None))
+        for proto in ('icmp','icmpv6','sctp','41','tcp;id'):
+            with self.subTest(proto=proto),self.assertRaises(a.Rejected):
+                self.preview(dict(rule(),protocol=proto,portStart=None,portEnd=None))
+        for r in (dict(rule(),protocol='any',portEnd=18082),
+                  dict(rule(),protocol='any',portStart=22,portEnd=22),
+                  dict(rule(),protocol='gre'),
+                  dict(rule(family=6),protocol='ipv6',portStart=None,portEnd=None),
+                  dict(rule(family=6),protocol='igmp',portStart=None,portEnd=None),
+                  dict(rule(),portStart=None)):
+            with self.assertRaises(a.Rejected):self.preview(r)
+        # Rejection occurs before fixed argv/dry-run too.
+        with self.assertRaises(a.Rejected):a.Backend.commands('create',dict(rule(),protocol='any',portEnd=18082),None)
+        self.assertEqual(a.Backend.commands('create',dict(rule(),protocol='gre',portStart=None,portEnd=None),None),
+                         [['allow','in','proto','gre','from','0.0.0.0/0','to','0.0.0.0/0']])
+        for proto in a.PORTLESS_PROTOCOLS:
+            for family in ((4,) if proto in a.IPV4_ONLY_PROTOCOLS else (4,6)):
+                r=dict(rule(family=family),protocol=proto,portStart=None,portEnd=None)
+                p=self.preview(r);cid=p['changeId'];self.change('apply',cid);self.change('rollback',cid)
+        r=dict(rule(),protocol='any')
+        cid,_=self.apply(r);self.change('confirm',cid)
+        with self.assertRaises(a.Rejected):self.preview(rule())
+        with self.assertRaises(a.Rejected):self.preview(dict(rule(),protocol='udp'))
+        self.assertEqual(self.backend.list[-1],r)
+    def test_expanded_dryrun_requires_exact_generated_body_before_mutation(self):
+        r=dict(rule(),protocol='any')
+        good='### RULES ###\n### tuple ### allow any 18080 0.0.0.0/0 any 0.0.0.0/0 in\n-A ufw-user-input -p tcp --dport 18080 -j ACCEPT\n-A ufw-user-input -p udp --dport 18080 -j ACCEPT\n### END RULES ###\n'
+        bad=good.replace('--dport 18080 ','')
+        self.assertTrue(a.dry_run_matches(good,r));self.assertFalse(a.dry_run_matches(bad,r))
+        self.assertFalse(a.dry_run_matches(good+good,r))
+        backend=a.Backend()
+        with mock.patch.object(a,'run_fixed',return_value=bad) as run:
+            with self.assertRaises(a.Rejected):backend.validate_syntax('create',r,None,[])
+            self.assertEqual(run.call_count,1);self.assertEqual(run.call_args.args[1][0],'--dry-run')
+        with mock.patch.object(a,'run_fixed',return_value=bad) as run:
+            with self.assertRaises(a.Rejected):backend.apply('create',r,None,[])
+            self.assertEqual(run.call_count,1);self.assertEqual(run.call_args.args[1][0],'--dry-run')
+        with mock.patch.object(a,'run_fixed',side_effect=[good,'Rules updated']) as run:
+            backend.apply('create',r,None,[])
+            self.assertEqual(run.call_count,2);self.assertEqual(run.call_args_list[0].args[1][0],'--dry-run')
+            self.assertEqual(run.call_args_list[1].args[1][0],'allow')
+        with self.assertRaises(a.Rejected):a.Backend.commands('create',dict(rule(),protocol='any',portStart=None,portEnd=None),None)
+
+    def test_expanded_version_rechecked_and_unknown_overlap_fail_closed(self):
+        r=dict(rule(),protocol='gre',portStart=None,portEnd=None)
+        with mock.patch.object(self.backend,'rule_version',return_value='0.36.2-7'):
+            with self.assertRaises(a.Rejected):self.preview(r)
+        plan=self.preview(r)
+        with mock.patch.object(self.backend,'rule_version',return_value=None):
+            with self.assertRaises(a.Rejected):self.change('apply',plan['changeId'])
+        self.assertEqual(self.backend.list,[rule(22)])
+        cid,_=self.apply(r);self.change('confirm',cid)
+        with mock.patch.object(self.backend,'rule_version',return_value='0.36.2-7'):
+            row=self.agent.rule_inventory()['rules'][-1]
+            self.assertFalse(row['manageable']);self.assertFalse(self.agent.rule_inventory()['ruleCapabilities']['expandedAvailable'])
+        # Unverified same-family row may overlap a newly supported protocol.
+        orig=self.backend.entries
+        with mock.patch.object(self.backend,'entries',side_effect=lambda snap,lines:[(4,None,['unknown',[]])]+orig(snap,lines)[1:]):
+            with self.assertRaises(a.Rejected):self.preview(dict(rule(),protocol='esp',portStart=None,portEnd=None))
+    def test_portless_lifecycle_and_overlap(self):
+        r=dict(rule(),protocol='gre',portStart=None,portEnd=None)
+        cid,_=self.apply(r);self.change('confirm',cid)
+        row=next(x for x in self.agent.rule_inventory()['rules'] if x['rule']==r)
+        self.assertFalse(row['protected']);self.assertIsNone(row['destinationPort'])
+        p=self.agent.preview('alice',dict(operation='rule-disable',index=row['position'],rule=None,snapshot=self.agent.rule_inventory()['snapshot'],identity=row['identity']))
+        self.change('apply',p['changeId']);self.change('confirm',p['changeId'])
+        table=self.agent.rule_inventory();disabled=next(x for x in table['rules'] if x['rule']==r)
+        self.assertFalse(disabled['enabled']);self.assertIsNone(disabled['position'])
+        p=self.agent.preview('alice',dict(operation='rule-enable',index=None,rule=None,snapshot=table['snapshot'],identity=disabled['identity']))
+        self.change('apply',p['changeId']);self.change('rollback',p['changeId'])
+        self.assertFalse(next(x for x in self.agent.rule_inventory()['rules'] if x['rule']==r)['enabled'])
+        self.assertTrue(a.overlaps(dict(rule(),protocol='any'),dict(rule(),protocol='udp')))
+        self.assertFalse(a.overlaps(dict(rule(),protocol='any'),r))
+        self.assertTrue(a.overlaps(dict(rule(),protocol='any',portStart=None,portEnd=None),r))
+
     def test_row_snapshot_and_identity_required(self):
         self.backend.list.append(rule())
         initial=self.agent.rule_inventory()

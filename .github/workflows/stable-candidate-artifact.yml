@@ -35,7 +35,7 @@ jobs:
           cp ops/ubuntu/install.sh preview/install-ubuntu.sh
           cp ops/docker-writable/install.sh preview/install-docker-writable.sh
           cp ops/docker-writable/launch.py preview/launch-docker-writable.py
-          cp tests/e2e/docker-writable-acceptance.py tests/e2e/safe-apply-native.py preview/
+          cp tests/e2e/docker-writable-acceptance.py tests/e2e/safe-apply-native.py tests/e2e/ufw-native-protocol-format.py preview/
           cp tests/e2e/package-transactions-native.py tests/e2e/apt-transaction-engine.py preview/
           bash -n preview/install-docker-writable.sh
           cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
@@ -395,6 +395,7 @@ jobs:
           m sudo sha256sum /opt/wallforge/tls/localhost.crt | tee cert-after.txt
           diff -u cert-before.txt cert-after.txt
           sudo multipass transfer tests/e2e/safe-apply-native.py wf-native:/var/tmp/safe-apply-native.py
+          sudo multipass transfer tests/e2e/ufw-native-protocol-format.py wf-native:/var/tmp/ufw-native-protocol-format.py
           m sudo systemctl is-active wallforge-agent.service wallforge-recovery.timer
           m sudo apt-get install -y --no-install-recommends curl iproute2
           m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py apply | tee safe-apply-native-results.txt

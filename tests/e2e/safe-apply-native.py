@@ -138,6 +138,85 @@ def probe(family=4,port=18080,expected=None):
     return ok
 
 
+def expanded_protocol_acceptance(admin,baseline):
+    # Only disposable isolated native fixture. No framework/profile/global policy changes.
+    caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
+    assert caps['expandedAvailable'] and caps['observedUfwVersion']=='0.36.2-6'
+    assert next(x for x in caps['protocols'] if x['protocol']=='ipv6')['families']==[4]
+    for proto in ('any','tcp','udp'):
+        admin.preview(dict(rule(),protocol=proto,portStart=None,portEnd=None),status=409)
+    for r in (dict(rule(),protocol='any',portEnd=18082),dict(rule(22),protocol='any'),
+              dict(rule(),protocol='gre'),dict(rule(),protocol='icmp',portStart=None,portEnd=None),
+              dict(rule(family=6),protocol='ipv6',portStart=None,portEnd=None),
+              dict(rule(family=6),protocol='igmp',portStart=None,portEnd=None)):
+        admin.preview(r,status=409)
+    assert snapshot()==baseline and not JOURNAL.exists()
+    evidence('native protocol enum, broad portless/management selectors and unsafe any-range rejected before mutation')
+
+    def kernel(r,protocol,expected,action='ACCEPT'):
+        args=['iptables' if r['family']==4 else 'ip6tables','-C',
+              'ufw-user-input' if r['family']==4 else 'ufw6-user-input','-p',protocol,
+              '-s',r['source'],'-d',r['destination']]
+        if r['portStart'] is not None:args+=['--dport',str(r['portStart'])]
+        args+=['-j',action]
+        result=system(*args,check=False)
+        assert result.returncode==(0 if expected else 1),(args,result.returncode,result.stderr)
+    def row(r):
+        inv=admin.call('/api/host/firewall/rules')
+        selected=next(x for x in inv['rules'] if x['rule']==r)
+        return inv,selected
+    # Actual UDP echo listener in the same disposable isolated peer network.
+    import subprocess
+    server="import socket,sys; f=int(sys.argv[1]); s=socket.socket(f,socket.SOCK_DGRAM); s.bind((sys.argv[2],18080)); print('ready',flush=True); exec('while True:\n d,a=s.recvfrom(1024);s.sendto(d,a)')"
+    client="import socket,sys; s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM);s.settimeout(2);s.sendto(b'wf-protocol-probe',(sys.argv[2],18080));assert s.recv(64)==b'wf-protocol-probe'"
+    peers=[(4,socket.AF_INET,'198.18.0.1'),(6,socket.AF_INET6,'2001:db8:31::1')]
+    servers=[]
+    try:
+        for f,af,ip in peers:
+            proc=subprocess.Popen(['python3','-u','-c',server,str(af),ip],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            servers.append(proc);assert proc.stdout.readline().strip()=='ready',proc.stderr.read()
+        def udp(f):
+            af,ip=next((af,ip) for x,af,ip in peers if x==f)
+            return system('ip','netns','exec','wf-peer','python3','-c',client,str(af),ip,check=False).returncode==0
+        for f,af,ip in peers:
+            assert not udp(f) and not probe(f)
+            r=dict(rule(family=f),protocol='any')
+            cid=begin(admin,r)
+            assert probe(f,18080,expected=True) and udp(f) and not probe(f,18081)
+            for proto in ('tcp','udp'):kernel(r,proto,True)
+            _,selected=row(r);assert selected['manageable'] and not selected['protected'] and selected['destinationPort']=='18080'
+            admin.change('confirm',cid)
+            for proto in ('tcp','udp'):admin.preview(dict(r,protocol=proto),status=409)
+            inv,selected=row(r);p=admin.preview(None,'delete',selected['position']);admin.change('apply',p['changeId']);admin.change('confirm',p['changeId'])
+            assert not udp(f) and not probe(f)
+            for proto in ('tcp','udp'):kernel(r,proto,False)
+            assert snapshot()==baseline
+        evidence('actual IPv4/IPv6 single-port any matches TCP and UDP only; adjacent TCP blocked, overlap refused, exact delete')
+    finally:
+        for proc in servers:proc.terminate();proc.wait(timeout=10)
+    # Every portless native protocol across its supported address families.
+    # Inspect actual kernel chains, not fabricated packet effects for tunnel/control protocols.
+    for proto in ('ipv6','esp','ah','igmp','gre','vrrp'):
+        for family in ((4,) if proto in ('ipv6','igmp') else (4,6)):
+            r=dict(rule(family=family),protocol=proto,portStart=None,portEnd=None)
+            cid=begin(admin,r);kernel(r,proto,True)
+            _,selected=row(r);assert selected['manageable'] and not selected['protected'] and selected['sourcePort'] is None and selected['destinationPort'] is None
+            admin.change('rollback',cid);kernel(r,proto,False);assert snapshot()==baseline
+    # Lifecycle with a portless rule and explicit desired-state rollback.
+    r=dict(rule(),protocol='gre',portStart=None,portEnd=None)
+    cid=begin(admin,r);admin.change('confirm',cid)
+    inv,selected=row(r);payload=dict(operation='rule-disable',index=selected['position'],rule=None,snapshot=inv['snapshot'],identity=selected['identity'])
+    plan=admin.call(PREFIX+'preview',payload);admin.change('apply',plan['changeId']);kernel(r,'gre',False)
+    admin.change('confirm',plan['changeId']);inv,selected=row(r);assert not selected['enabled']
+    plan=admin.call(PREFIX+'preview',dict(operation='rule-enable',index=None,rule=None,snapshot=inv['snapshot'],identity=selected['identity']))
+    admin.change('apply',plan['changeId']);kernel(r,'gre',True);admin.change('rollback',plan['changeId'])
+    inv,selected=row(r);assert not selected['enabled'] and not selected['position']
+    plan=admin.call(PREFIX+'preview',dict(operation='rule-discard',index=None,rule=None,snapshot=inv['snapshot'],identity=selected['identity']))
+    admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
+    assert snapshot()==baseline and not DISABLED.exists()
+    evidence('actual selected native portless protocols kernel rules across allowed families; exact rollback and portless desired lifecycle')
+
+
 def setup_and_validate():
     assert os.geteuid()==0 and os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1', 'Only use in isolated CI guest.'
     processes=network_setup()
@@ -211,6 +290,9 @@ def setup_and_validate():
         idx6=next(i for i,line in enumerate(admin.rules(),1) if '18081/tcp' in line and '2001:db8:31::' in line)
         plan=admin.preview(None,'delete',idx6);admin.change('apply',plan['changeId']);assert not probe(6,18081);admin.change('confirm',plan['changeId'])
         assert snapshot()==before;evidence('real IPv6 replace and delete confirmed')
+        spec=__import__('importlib.util',fromlist=['spec_from_file_location']).spec_from_file_location('ufw_format',pathlib.Path(__file__).with_name('ufw-native-protocol-format.py'))
+        fmt=__import__('importlib.util',fromlist=['module_from_spec']).module_from_spec(spec);spec.loader.exec_module(fmt);fmt.validate()
+        expanded_protocol_acceptance(admin,before)
         # Exact two-part state and actual reachability for independent IPv4/IPv6 rules.
         for f in (4,6):
             for port in (18080,18081):
