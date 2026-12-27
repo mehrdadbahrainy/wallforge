@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: unpublished local v0.3.5 experimental rule-lifecycle candidate, qualification pending; prior v0.3.4 accepted in a fresh isolated Windows lab; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
+> Current source: unpublished local v0.3.6 experimental UFW P0 protocol candidate, qualification pending; prior v0.3.5 verified in isolated Windows and native Ubuntu; prior v0.3.4 accepted in a fresh isolated Windows lab; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -61,7 +61,11 @@ Owner-requested improvements: authoritative [structured firewall rule inventory]
 
 ### Local 0.3.5 experimental individual rule lifecycle (unpublished)
 
-[Durable rule lifecycle](docs/RULE_LIFECYCLE.md) is integrated as a separate guarded capability: per-row Disable preserves desired normalized rule/order outside active UFW, Enable restores only exact saved state after server revalidation, Discard explicitly removes only disabled desired state. The global firewall switch is blocked while disabled desired rules exist. Protected, stale, unmanaged and drifted state fail closed. Existing Safe Apply exact preview, confirmation/timer, durable rollback of both UFW and state remain mandatory. No fake toggle, automatic reinsertion or blind destructive action. [Owner action-dialog pattern #63](https://github.com/mehrdadbahrainy/wallforge/issues/63) applies to Firewall and [Services/package action forms](docs/SERVICE_ACTION_MODALS.md) and exact preview/confirmation; no inline action hunting. Owner-approved 0.3.4 active lab remains unchanged while this candidate qualifies; [local 0.3.5 acceptance checklist](docs/LOCAL_CANDIDATE_0.3.5.md).
+[Durable rule lifecycle](docs/RULE_LIFECYCLE.md) is integrated as a separate guarded capability: per-row Disable preserves desired normalized rule/order outside active UFW, Enable restores only exact saved state after server revalidation, Discard explicitly removes only disabled desired state. The global firewall switch is blocked while disabled desired rules exist. Protected, stale, unmanaged and drifted state fail closed. Existing Safe Apply exact preview, confirmation/timer, durable rollback of both UFW and state remain mandatory. No fake toggle, automatic reinsertion or blind destructive action. [Owner action-dialog pattern #63](https://github.com/mehrdadbahrainy/wallforge/issues/63) applies to Firewall and [Services/package action forms](docs/SERVICE_ACTION_MODALS.md) and exact preview/confirmation; no inline action hunting. Owner-approved 0.3.4 test rules remained unchanged during independent qualification; old and diagnostic labs retired only after separately authorized verified replacement, no rule migration. [Local 0.3.5 actual acceptance and qualification](docs/LOCAL_CANDIDATE_0.3.5.md).
+
+### Local 0.3.6 experimental UFW P0 protocol selectors (unpublished)
+
+[Version-aware capability model](docs/UFW_CAPABILITIES.md) and [P0 protocol UI](docs/P0_PROTOCOL_UI.md) extend only the validated native UFW 0.36.2-6 path: TCP/UDP explicit single/range, Any single destination port (TCP+UDP only), selected native portless IPv4/v6 protocols where qualified. Reject any+range/list before compiler, keep broad portless TCP/UDP/any and unknown/complex entries protected/read-only. Preserve modal exact preview, confirmation/timer, durable desired state and recovery, role/CSRF/SSH. Legacy bounded TCP/UDP only on unavailable version discovery; no arbitrary protocol numbers or full CLI claim. P1 additional selectors separately planned. [0.3.6 qualification](docs/LOCAL_CANDIDATE_0.3.6.md); existing owner 0.3.5 unchanged.
 
 ## Security priorities
 
@@ -117,3 +121,7 @@ See [the capability and security contract](docs/DOCKER_LAB_WRITABLE.md). The pub
 ### 0.3.4 candidate firewall inventory development
 
 See [structured firewall rule inventory](docs/FIREWALL_RULE_INVENTORY.md) for candidate-only typed UFW rows and drift-safe inline actions. Individual rule disable/re-enable remains planned separately; the public v0.3.0 release is unchanged.
+
+### Unreleased UFW protocol capability development (#60 / #61)
+
+See [version-aware UFW capabilities and safety phases](docs/UFW_CAPABILITIES.md). P0 is a separate backend development draft; no claim that unsupported CLI or framework options are available and no change to public v0.3.0 or accepted local version.

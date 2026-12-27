@@ -1,8 +1,12 @@
 # Changelog
 
-## [Unreleased — experimental local 0.3.5 rule lifecycle]
+## [Unreleased — experimental local 0.3.6 P0 protocols]
 
-- Integrated explicit individual durable rule disable/enable/discard (#48): review active/disabled/absent transition, exact verified desired logical ordering, snapshot-bound identity and dual-preimage independent recovery. Explicit protected/drift/overlap/unsupported states and blocked global switch, preserve all original role/CSRF/recovery gates. Clear exclusive editor state near row controls and conspicuous contextual destructive deletion review (owner #46 feedback); existing exact 90-second independent confirmation remains. Owner #63 consistent immediately visible accessible action dialogs for Firewall and Services/package forms and exact confirmation, persistent pending/job state on close/re-entry. Actual exact integration qualification pending. No new installation, public release or production qualification.
+- Integrated version-gated explicit native protocol model #61/#65/#68: TCP/UDP single/range, Any single destination port (TCP+UDP only), selected portless protocol/family compatibility, exact preview and read-only broad/unknown rules. Reject unsafe Any range/list before compiler, preserve modal and dual state recovery. Mandatory actual native UI P0 gate and original resource/security/host acceptance. P1/P2 separate; no full UFW CLI or public/production claim. Candidate qualification pending.
+
+## [Locally verified, unreleased — experimental 0.3.5 rule lifecycle]
+
+- Integrated explicit individual durable rule disable/enable/discard (#48): review active/disabled/absent transition, exact verified desired logical ordering, snapshot-bound identity and dual-preimage independent recovery. Explicit protected/drift/overlap/unsupported states and blocked global switch, preserve all original role/CSRF/recovery gates. Clear exclusive editor state near row controls and conspicuous contextual destructive deletion review (owner #46 feedback); existing exact 90-second independent confirmation remains. Owner #63 consistent immediately visible accessible action dialogs for Firewall and Services/package forms and exact confirmation, persistent pending/job state on close/re-entry. Separate fresh exact Windows and native Ubuntu qualify locally; old diagnostic artifact retained as separate evidence, Activity read-only contention fixed with bounded retry (#67). No public release or production qualification.
 
 ## [Locally accepted, unreleased — experimental 0.3.4 integrated usability]
 

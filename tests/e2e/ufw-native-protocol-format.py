@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Read-only exact-version UFW parser/formatter cross-check in disposable test guest.
+
+All UFW backend command calls are mocked; no firewall mutation or shell is performed.
+The known any+range/list compiler caveat is checked offline ONLY.
+"""
+import base64
+import gettext
+import importlib.util
+import pathlib
+import subprocess
+import types
+from unittest import mock
+
+gettext.install('ufw')
+from ufw.parser import UFWCommandRule
+import ufw.backend_iptables as ufw_backend
+
+
+def validate(agent_path='/usr/local/libexec/wallforge-agent.py'):
+    spec=importlib.util.spec_from_file_location('agent',pathlib.Path(agent_path))
+    a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)
+    version=subprocess.run(['/usr/bin/dpkg-query','-W','-f=${Version}','ufw'],
+                           capture_output=True,text=True,check=True).stdout.strip()
+    assert version==a.QUALIFIED_UFW_VERSION,(version,a.QUALIFIED_UFW_VERSION)
+    count=0
+    for family in (4,6):
+        wildcard='0.0.0.0/0' if family==4 else '::/0'
+        src='198.18.0.2/32' if family==4 else '2001:db8:31::2/128'
+        dst='198.18.0.1/32' if family==4 else '2001:db8:31::1/128'
+        for proto in a.PORT_PROTOCOLS+a.PORTLESS_PROTOCOLS:
+            if family==6 and proto in a.IPV4_ONLY_PROTOCOLS:continue
+            ports=([None,'18082','18082:18084'] if proto in ('tcp','udp') else
+                   [None,'18082'] if proto=='any' else [None])
+            for port in ports:
+                for source,destination in ((wildcard,wildcard),(src,wildcard),(wildcard,dst),(src,dst)):
+                    for action in ('allow','deny','reject'):
+                        argv=[action,'in','proto',proto,'from',source,'to',destination]+(['port',port] if port else [])
+                        r=UFWCommandRule(action).parse(argv).data['rule'];r.set_v6(family==6);r.normalize()
+                        backend=types.SimpleNamespace(dryrun=False,iptables='mock',ip6tables='mock',
+                            use_ipv6=lambda:True,rules=[r] if family==4 else [],rules6=[r] if family==6 else [])
+                        with mock.patch.object(ufw_backend,'cmd',return_value=(0,'')):
+                            line=next(x.strip() for x in ufw_backend.UFWBackendIptables.get_status(
+                                backend,show_count=True).splitlines() if x.strip().startswith('['))
+                        prefix='ufw6' if family==6 else 'ufw'
+                        body=ufw_backend.UFWBackendIptables._get_rules_from_formatted(
+                            None,f'-A {prefix}-user-input '+r.format_rule()+'\n',prefix,'input')
+                        row='### tuple ### '+' '.join([r.action,r.protocol,r.dport,r.dst,r.sport,r.src,r.direction])+'\n'+''.join(body)
+                        snapshot={name:{'data':base64.b64encode(('### RULES ###\n'+(row if f==family else '')+
+                                  '\n### END RULES ###\n').encode()).decode(),'mode':0o600,'gid':0}
+                                  for f,name in ((4,'user.rules'),(6,'user6.rules'))}
+                        bounds=port.split(':') if port else []
+                        expected=a.normalized_rule(dict(family=family,action=action,protocol=proto,
+                            source=source,destination=destination,portStart=int(bounds[0]) if bounds else None,
+                            portEnd=int(bounds[-1]) if bounds else None),set())
+                        assert a.tuple_rows(snapshot,[line])[0][1]==expected,(family,proto,port,line)
+                        assert a.dry_run_matches('### RULES ###\n'+row+'### END RULES ###\n',expected),(family,proto,port,row)
+                        count+=1
+    # In the exact qualified package, generic protocol + multi-port is accepted
+    # by its parser but the formatter loses the selector. Never run these commands.
+    for port in ('18082:18084','18082,18084'):
+        r=UFWCommandRule('allow').parse(['allow','in','proto','any','from','198.18.0.2/32',
+            'to','198.18.0.1/32','port',port]).data['rule']
+        commands=ufw_backend.UFWBackendIptables._get_rules_from_formatted(
+            None,'-A ufw-user-input '+r.format_rule()+'\n','ufw','input')
+        assert all('--dport' not in cmd and '--sport' not in cmd for cmd in commands), 'Upstream compiler behavior changed; re-audit'
+    for port_start,port_end in ((18082,18084),(18082,None)):
+        try:a.normalized_rule(dict(family=4,action='allow',protocol='any',source='198.18.0.2/32',
+            destination='198.18.0.1/32',portStart=port_start,portEnd=port_end),set())
+        except a.Rejected:pass
+        else:raise AssertionError('unsafe generic range accepted')
+    print(f'PASS exact installed UFW {version} parser/numbered projection/kernel formatter offline variants: {count}; any range/list caveat safely refused',flush=True)
+
+
+if __name__=='__main__':validate()

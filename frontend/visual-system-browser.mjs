@@ -95,6 +95,7 @@ try {
  await page.getByRole('button',{name:'Add rule'}).click();await contrastControl(page.getByLabel('Source IP/CIDR'),'Safe Apply source input',{field:true});
  await contrastControl(page.getByLabel('First port'),'Safe Apply port',{field:true});
  await contrastControl(page.getByLabel('IP version',{exact:true}),'Safe Apply family select');
+ await page.getByLabel('First port',{exact:true}).fill('8080');await page.getByLabel('Last port',{exact:true}).fill('8080');
  await page.getByRole('button',{name:'Preview change'}).click();await page.getByRole('button',{name:'Apply with rollback'}).waitFor();assert.equal(await page.getByRole('button',{name:'Apply with rollback'}).isEnabled(),false);await page.getByRole('button',{name:'Apply with rollback'}).scrollIntoViewIfNeeded();await shot('04-firewall-preview');
  await page.getByLabel(/understand the risks/).check();await page.getByRole('button',{name:'Apply with rollback'}).click();await page.getByText(/Confirmation pending/).waitFor();assert.equal(await page.getByRole('button',{name:'Confirm change'}).isEnabled(),false);await page.getByText(/Confirmation pending/).scrollIntoViewIfNeeded();await shot('05-firewall-pending');await page.getByRole('button',{name:'Roll back now'}).click();
  await nav('Local users');await page.getByText('review-admin',{exact:true}).first().waitFor();await shot('06-users');
