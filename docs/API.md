@@ -52,3 +52,19 @@ Use same-origin HTTPS access (or a trusted local TLS reverse proxy). Avoid recor
 | POST | `/api/host/services/action` | `{unit,action,acknowledged:true}`; admin plus CSRF; response means accepted/dispatched, not independently verified final state |
 
 Operations: nginx.service start/stop/restart/enable/disable; ssh.service start/enable; `install` uses package name rather than unit (`nginx`, `openssh-server`, `ufw` only). `enable`/`disable` of UFW engine use existing Safe Apply preview with null index/rule, apply and confirm/rollback. Boot enable/disable runs a separate fixed native helper with scoped systemd/SysV link directories. Package operations run fixed native systemd units and block other mutations during installation. Unknown/unsafe operations refused; no arbitrary APT options or service names. Journal has bounded size and heuristic redaction, not a guarantee of no sensitive content. Read-only viewers cannot access the service administration endpoints.
+
+### Unpublished candidate deployment mode
+
+The session mode can also be `docker-writable-lab` only with the host launcher attestation. Role/CSRF checks and the root protocol remain identical; operations apply only to the container. See [contract](DOCKER_LAB_WRITABLE.md).
+
+## Unreleased candidate: dynamic local APT catalogue (#19)
+
+`GET /api/host/services/packages?q=nginx&limit=20` — admin only; catalogue listing read-only on supported native Linux, standard explicitly enabled read-only Docker lab and separately attested writable Docker lab. Literal name substring, max 64 normalized ASCII chars; limit 1–25 (default 20). Next page: send the same `q` and `limit`, `after` from `nextCursor` and `cacheVersion` from the last successful response. No total count or unlimited page.
+
+Response: `query, limit, items, nextCursor, cacheVersion, indexCount, oldestIndexUtc, newestIndexUtc, observedAtUtc, readOnly`. Each item: `name, description, installedState, installedVersion, candidateState, candidateVersion, installationSupported, serviceEvidence, units, unitsTruncated`. Nullable versions/descriptions signal unknown/none according to their respective state; installed state is installed/not-installed/unknown, candidate available/none/unknown. Service evidence installed-package-file-list/no-unit-in-installed-file-list/unknown; ownership evidence is not runtime membership. At most 12 directly owned unit-file names. Installation support is true only for the existing allowlist when deployment mode CanMutate (native or attested writable lab), never for standard read-only or restricted lab; listing itself does not permit an action through this route.
+
+400 invalid query/cursor, 401/403 unauthorized, 409 busy/cache generation changed (restart search), 429 bounded read rate, 503 unavailable or resource-limit failure. No network refresh, mutation or privileged fallback. See [catalogue help](APT_CATALOGUE.md). Not present in published 0.3.0.
+
+### Selected package metadata failure — development candidate (#25, not shipped)
+
+Native and attested writable-lab `catalog[]` add `metadataState`: `ready`, `retryable` (known APT exit-100 cache synchronization race persisted after one bounded retry), or `unavailable` (other read/parse failure). Non-ready versions are `unknown`, not `(none)`; actual systemd units and install job states remain visible, and the UI has no install affordance until reliable versions are available and no package job is active. Refresh is an explicit new inventory read, not `apt update`. APT policy is one fixed eight-second read of the three allowed package names with binary cache writes disabled, at most one retry after 100ms for the specific known race. Root journal retains bounded diagnostics; the API does not expose stderr. No new mutation permissions, recovery lock or automatic package retry. A persistent failure is not a successful install; inspect APT/agent locally.

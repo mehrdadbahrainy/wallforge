@@ -28,8 +28,9 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.AddSingleton<LocalAccountStore>();
 builder.Services.AddSingleton<PamAuthenticator>();
 builder.Services.AddSingleton<UfwInspector>();
-builder.Services.AddSingleton(DeploymentMode.Detect(builder.Configuration["WALLFORGE_DOCKER_LAB_READONLY"]));
+builder.Services.AddSingleton(DeploymentMode.Detect(builder.Configuration["WALLFORGE_DOCKER_LAB_READONLY"], builder.Configuration["WALLFORGE_DOCKER_LAB_WRITABLE"]));
 builder.Services.AddSingleton<LabServiceInspector>();
+builder.Services.AddSingleton<AptCatalogueInspector>();
 builder.Services.AddSingleton<SafeApplyClient>();
 builder.Services.AddSingleton<AuditStore>();
 builder.Services.AddAntiforgery(options =>
@@ -97,7 +98,7 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet("/api/health", () => Results.Ok(new { status = "ok", version = "0.3.0" }));
+app.MapGet("/api/health", () => Results.Ok(new { status = "ok", version = typeof(DeploymentMode).Assembly.GetName().Version?.ToString(3) ?? "unknown", channel = "local-candidate" }));
 
 app.MapGet("/api/auth/csrf", (HttpContext context, IAntiforgery antiforgery) =>
 {

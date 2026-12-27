@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Bounded local UFW Safe Apply agent; only native Ubuntu installations enable it."""
+"""Bounded local UFW Safe Apply agent for native Ubuntu or host-attested isolated labs."""
 import argparse
 import base64
 import contextlib
@@ -33,6 +33,13 @@ UFW = pathlib.Path('/etc/ufw')
 
 class Rejected(Exception):
     pass
+
+
+class AptPolicyFailed(Rejected):
+    """Only the fixed read-only APT policy command may signal the known cache race."""
+    def __init__(self, retryable=False):
+        super().__init__('Local APT package metadata unavailable; inspect local system journal.')
+        self.retryable = retryable
 
 
 def require(condition, message):
@@ -146,7 +153,10 @@ def run_fixed(binary, args, timeout=12):
         # Diagnostic stays in the root-managed journal; never return host stderr to the remote API.
         print(json.dumps({'event':'host-command-failed','binary':binary,'args':args,'exit':proc.returncode,
                           'stderr':proc.stderr[:2048].decode('utf-8',errors='replace')},sort_keys=True),flush=True)
-        raise Rejected('Host firewall command failed; inspect local system journal.')
+        if binary == '/usr/bin/apt-cache':
+            diagnostic = proc.stderr.lower()
+            raise AptPolicyFailed(proc.returncode == 100 and (b'cache is out of sync' in diagnostic or b"can't x-ref a package file" in diagnostic))
+        raise Rejected('Host command failed; inspect local system journal.')
     require(len(proc.stdout) <= 262144, 'Host output exceeds safe limit.')
     return proc.stdout.decode('utf-8', errors='strict')
 
@@ -270,6 +280,43 @@ class Backend:
         run_fixed('/usr/sbin/ufw', ['reload'])
         require(self.snapshot() == snapshot, 'Restored rule files differ from original snapshot.')
         self.status()
+
+
+LAB_MARKER = pathlib.Path('/etc/wallforge/docker-writable-lab')
+
+
+def require_docker_lab_marker():
+    """Root-owned marker created only by the trusted host launcher after Docker inspection."""
+    require(pathlib.Path('/.dockerenv').exists(), 'Not a Docker lab.')
+    parent, marker = LAB_MARKER.parent.lstat(), LAB_MARKER.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and not parent.st_mode & 0o022,
+            'Untrusted Docker lab attestation directory.')
+    require(stat.S_ISREG(marker.st_mode) and marker.st_uid == 0 and stat.S_IMODE(marker.st_mode) == 0o444
+            and marker.st_size <= 256, 'Untrusted Docker lab attestation.')
+    require(LAB_MARKER.read_text() == f'wallforge-docker-writable-v1 {os.uname().nodename}\n',
+            'Docker lab attestation does not match container.')
+
+
+def docker_boot_id():
+    # The kernel boot ID is shared by containers and unchanged by docker restart.
+    # A new PID1 start time and the agent's own network namespace identify the container boot.
+    # All three hardened units share the attested private Docker network; reading PID1's
+    # namespace link requires ptrace permission in some containers. Never grant that capability.
+    stat_fields = pathlib.Path('/proc/1/stat').read_text().rsplit(')', 1)[1].split()
+    return f"{boot_id()}:{stat_fields[19]}:{os.stat('/proc/self/ns/net').st_ino}"
+
+
+class DockerLabBackend(Backend):
+    def protected_ports(self):
+        return super().protected_ports() | {5444}
+
+    def toggle(self, target):
+        if target == 'active':
+            rules = run_fixed('/usr/sbin/ufw', ['show', 'added'])
+            require('ufw allow 5443/tcp' in rules.splitlines(),
+                    'Docker management allow rule missing; recover via local Docker console.')
+        super().toggle(target)
+
 
 
 def fingerprint(snapshot, lines):
@@ -577,6 +624,32 @@ INSTALLABLE = ('openssh-server','nginx','ufw')
 UNIT = re.compile(r'[A-Za-z0-9_.@:\\-]{1,180}\.service')
 
 
+def selected_package_policy():
+    # A single bounded snapshot, without creating/updating shared binary APT caches. No locks or writes.
+    args=['-o','Dir::Cache::pkgcache=','-o','Dir::Cache::srcpkgcache=','policy',*CATALOG]
+    for attempt in range(2):
+        try:
+            output=run_fixed('/usr/bin/apt-cache',args,timeout=8)
+            break
+        except AptPolicyFailed as error:
+            if error.retryable and attempt==0:
+                time.sleep(0.1)
+                continue
+            return {}, 'retryable' if error.retryable else 'unavailable'
+        except (Rejected, UnicodeError):
+            return {}, 'unavailable'
+    values={}; package=None
+    for line in output.splitlines():
+        if line and not line[0].isspace() and line.endswith(':'):
+            package=line[:-1] if line[:-1] in CATALOG else None
+            if package: values[package]={}
+        elif package and ':' in line:
+            key,value=(part.strip() for part in line.split(':',1))
+            if key in ('Installed','Candidate') and re.fullmatch(r'(?:\(none\)|[A-Za-z0-9.+:~\-]{1,180})',value):
+                values[package][key]=value
+    return values, 'ready'
+
+
 def services_inventory():
     files=run_fixed('/usr/bin/systemctl',['list-unit-files','--type=service','--no-legend','--no-pager','--plain'])
     units=run_fixed('/usr/bin/systemctl',['list-units','--all','--type=service','--no-legend','--no-pager','--plain'])
@@ -592,12 +665,14 @@ def services_inventory():
             row.update(load=fields[1],active=fields[2],sub=fields[3])
     require(len(rows)<=1500,'Too many service units; inspect locally.')
     catalog=[]
+    policies,status=selected_package_policy()
     for package,unit in CATALOG.items():
-        output=run_fixed('/usr/bin/apt-cache',['policy',package])
-        tags={k.strip():v.strip() for line in output.splitlines() if ':' in line for k,v in [line.split(':',1)] if k.strip() in ('Installed','Candidate')}
-        installed=tags.get('Installed','(none)');candidate=tags.get('Candidate','(none)')
+        tags=policies.get(package,{})
+        ready=status=='ready' and 'Installed' in tags and 'Candidate' in tags
+        metadata_state='ready' if ready else ('unavailable' if status=='ready' else status)
+        installed=tags['Installed'] if ready else 'unknown';candidate=tags['Candidate'] if ready else 'unknown'
         job=run_fixed('/usr/bin/systemctl',['show',f'wallforge-install@{package}.service','--property=ActiveState,Result','--value'])
-        catalog.append(dict(package=package,unit=unit,installed=installed,candidate=candidate,job=job.strip().splitlines()))
+        catalog.append(dict(package=package,unit=unit,installed=installed,candidate=candidate,job=job.strip().splitlines(),metadataState=metadata_state))
     return {'units':[rows[k] for k in sorted(rows)],'catalog':catalog}
 
 
@@ -637,7 +712,7 @@ def service_mutation(agent,actor,request):
         if unit=='nginx.service' and action in ('stop','restart','disable'):
             # Refuse disruption when nginx may be the trusted WallForge reverse proxy.
             config=run_fixed('/usr/sbin/nginx',['-T'])
-            require(not re.search(r'(?<![0-9])5443(?![0-9])',config),'Nginx configuration references the WallForge management port; use local recovery access.')
+            require(not re.search(r'(?<![0-9])544[34](?![0-9])' if isinstance(agent.backend,DockerLabBackend) else r'(?<![0-9])5443(?![0-9])',config),'Nginx configuration references the WallForge management port; use local recovery access.')
         command=['start',f"wallforge-boot-policy@{unit.removesuffix('.service')}-{action}.service"] if action in ('enable','disable') else [action,unit]
     change_id=secrets.token_hex(24)
     agent.record('service-operation-requested',actor,change_id,unit=unit,operation=action)
@@ -746,7 +821,11 @@ def main():
     STATE.mkdir(mode=0o700,exist_ok=True)
     info=STATE.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid==0 and stat.S_IMODE(info.st_mode)==0o700,'Untrusted rollback state directory.')
-    agent=SafeApply(Backend())
+    if pathlib.Path('/.dockerenv').exists():
+        require_docker_lab_marker()
+        agent=SafeApply(DockerLabBackend(), boot=docker_boot_id)
+    else:
+        agent=SafeApply(Backend())
     with agent.lock():
         if options.restore_before_ufw:
             pending=agent.pending()

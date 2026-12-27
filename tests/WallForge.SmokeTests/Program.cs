@@ -16,17 +16,44 @@ void Verify(bool condition, string message)
 
 if (args.Contains("--platform-coverage"))
 {
+    Verify(!DeploymentMode.HasLabAttestation("unused-fixture"), "Windows never accepts a Linux Docker attestation");
     var status = await new UfwInspector().GetStatusAsync(CancellationToken.None);
     Verify(!OperatingSystem.IsLinux() && !status.Available && status.Status == "unsupported", "unsupported operating system returns safe firewall result");
     Verify(!await new PamAuthenticator().AuthenticateAsync("alex", "test-only", CancellationToken.None), "unsupported operating system rejects PAM");
     Verify(await new SafeApplyClient().RequestAsync(new {op="status"},CancellationToken.None) is IStatusCodeHttpResult {StatusCode:503},"unsupported operating system rejects Safe Apply");
+    await AptCatalogueTests.UnsupportedAsync(Verify);
     return;
 }
+if(!args.Contains("--managed-heap")) await AptCatalogueTests.RunAsync(Verify);
+if(args.Contains("--apt-catalogue-only"))return;
 Verify(new DeploymentMode(true,true).LabReadOnly && !new DeploymentMode(true,true).Native, "explicit Docker lab mode");
 Verify(!new DeploymentMode(true,false).LabReadOnly && !new DeploymentMode(true,false).Native, "Docker without explicit opt-in restricted");
 Verify(!new DeploymentMode(false,true).LabReadOnly && !new DeploymentMode(false,true).Native, "lab flag on native restricted instead of enabling mutation");
 Verify(new DeploymentMode(false,false).Native, "native deployment unchanged");
+Verify(new DeploymentMode(true,false,true,true).CanMutate && !new DeploymentMode(true,false,true,true).Native, "attested writable Docker lab");
+Verify(!new DeploymentMode(true,false,true,false).CanMutate, "unattested Docker write flag denied");
+Verify(!new DeploymentMode(true,true,true,true).CanMutate, "conflicting Docker flags denied");
+Verify(!new DeploymentMode(false,false,true,true).CanMutate, "native write lab flag denied");
+
 Verify(DeploymentMode.Detect("1").Name is "docker-lab" or "restricted", "opt-in never selects native mode");
+if (OperatingSystem.IsLinux())
+{
+    var attestationFixture = Path.Combine(Path.GetTempPath(), "wf-marker-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        Verify(!DeploymentMode.HasLabAttestation(attestationFixture),"missing Docker attestation denied");
+        File.WriteAllText(attestationFixture,$"wallforge-docker-writable-v1 {Environment.MachineName}\n");
+        File.SetUnixFileMode(attestationFixture,UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        Verify(!DeploymentMode.HasLabAttestation(attestationFixture),"mutable Docker attestation denied");
+        File.SetUnixFileMode(attestationFixture,UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        Verify(DeploymentMode.HasLabAttestation(attestationFixture),"exact immutable attestation accepted");
+        File.SetUnixFileMode(attestationFixture,UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        File.WriteAllText(attestationFixture,$"wallforge-docker-writable-v1 {Environment.MachineName}\r\n");
+        File.SetUnixFileMode(attestationFixture,UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        Verify(!DeploymentMode.HasLabAttestation(attestationFixture),"CRLF Docker attestation denied");
+    }
+    finally { File.Delete(attestationFixture); }
+}
 var labUnits = LabServiceInspector.ParseUnits("nginx.service enabled enabled\nssh.service disabled enabled\nmalformed\n", "nginx.service loaded active running description\ntransient.service loaded inactive dead description\nmalformed\n");
 Verify(labUnits.Length==3 && labUnits.Any(x=>x.Unit=="nginx.service" && x.Active=="active" && x.Boot=="enabled") && labUnits.Any(x=>x.Unit=="ssh.service" && x.Active=="unknown") && labUnits.Any(x=>x.Unit=="transient.service" && x.Boot=="unknown") && labUnits.All(x=>x.Actions.Length==0), "real unit file/runtime merge, no fabricated state or actions");
 Verify(LabServiceInspector.ParseUnits("", "").Length==0, "valid empty inventory distinct from unavailable");
@@ -198,7 +225,7 @@ try
     File.WriteAllText(p,"alex:x:1001:1001::/home/alex:/bin/bash\nbob:x:1002:1002::/home/bob:/bin/bash\n");
     File.WriteAllText(g,"wallforge-admin:x:1988:alex\nwallforge-viewer:x:1989:bob\n");
     using var rootFactory=new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
-    using var factory=rootFactory.WithWebHostBuilder(builder=>builder.ConfigureServices(services=>{services.AddSingleton(new LocalAccountStore(p,g));services.AddSingleton(new DeploymentMode(true,true));services.AddSingleton(labRead);}));
+    using var factory=rootFactory.WithWebHostBuilder(builder=>builder.ConfigureServices(services=>{services.AddSingleton(new LocalAccountStore(p,g));services.AddSingleton(new DeploymentMode(true,true));services.AddSingleton(labRead);services.AddSingleton(AptCatalogueTests.Fixture());}));
     using var dockerClient=factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions{BaseAddress=new Uri("https://localhost"),AllowAutoRedirect=false,HandleCookies=false});
     var options=factory.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
     string CookieFor(string name)
@@ -214,6 +241,11 @@ try
         if(csrf is not null)request.Headers.Add("X-WallForge-CSRF",csrf);
         return await dockerClient.SendAsync(request);
     }
+    using var catAnon=await dockerClient.GetAsync("/api/host/services/packages");Verify(catAnon.StatusCode==System.Net.HttpStatusCode.Unauthorized,"APT catalogue denies anonymous");
+    using var catViewer=await DockerSend("/api/host/services/packages","bob");Verify(catViewer.StatusCode==System.Net.HttpStatusCode.Forbidden,"APT catalogue denies viewer");
+    using var catAdmin=await DockerSend("/api/host/services/packages?q=nginx&limit=1","alex");Verify(catAdmin.IsSuccessStatusCode,"APT catalogue authenticated admin");
+    using var catJson=JsonDocument.Parse(await catAdmin.Content.ReadAsStringAsync());Verify(catJson.RootElement.GetProperty("items")[0].GetProperty("name").GetString()=="nginx"&&!catJson.RootElement.GetProperty("items")[0].GetProperty("installationSupported").GetBoolean(),"Docker catalogue actual contract and no install support");
+    using var catBad=await DockerSend("/api/host/services/packages?q=%3B%20id","alex");Verify(catBad.StatusCode==System.Net.HttpStatusCode.BadRequest,"APT query injection rejected in pipeline");
     using var anon=await dockerClient.GetAsync("/api/host/services/inventory");Verify(anon.StatusCode==System.Net.HttpStatusCode.Unauthorized,"Docker inventory anonymous denied");
     using var viewer=await DockerSend("/api/host/services/inventory","bob");Verify(viewer.StatusCode==System.Net.HttpStatusCode.Forbidden,"Docker inventory viewer denied");
     using var me=await DockerSend("/api/auth/me","alex");using var meJson=JsonDocument.Parse(await me.Content.ReadAsStringAsync());Verify(meJson.RootElement.GetProperty("mode").GetString()=="docker-lab","session accurately reports Docker mode");

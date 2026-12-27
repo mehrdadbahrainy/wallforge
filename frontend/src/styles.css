@@ -8,7 +8,7 @@ button{color:inherit}
 h1,h2,h3,p{margin-top:0;overflow-wrap:anywhere}
 h1,h2,h3{line-height:1.25}
 p{margin-bottom:var(--gap)}
-:where(button,input,select,[tabindex],summary):focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+:where(button,input,select,[tabindex],summary,a[href]):focus-visible{outline:2px solid var(--focus);outline-offset:3px}
 .content:focus-visible,.sidebar button:focus-visible{outline-offset:-3px}
 .app-shell{min-height:100vh;display:flex;flex-direction:column}
 
@@ -82,6 +82,8 @@ p{margin-bottom:var(--gap)}
 .state-pill[data-state=failed],.chip[data-state=failed]{color:var(--danger);background:var(--danger-bg);border-color:#aa6970}
 .state-pill[data-state=inactive],.chip[data-state=inactive]{color:var(--warn);background:var(--warn-bg);border-color:#936d46}
 .button{display:inline-flex;justify-content:center;align-items:center;gap:8px;min-height:42px;padding:9px 15px;border:1px solid transparent;border-radius:var(--r-sm);background:var(--raised);color:var(--text);font-size:.88rem;font-weight:680;line-height:1.3;text-align:center;cursor:pointer}
+.jump-link{text-decoration:none}
+#service-inventory-heading,#apt-package-catalogue{scroll-margin-block-start:12px}
 .button:hover:not(:disabled){background:var(--hover)}
 .button:disabled{opacity:.52;cursor:not-allowed}
 .button.primary{background:var(--brand-orange);color:#131b23;border-color:var(--brand-orange);font-weight:760}

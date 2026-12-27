@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: v0.3.0 Ubuntu service administration and UFW Safe Apply. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
+> Current source: unpublished local v0.3.1 development candidate; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -35,9 +35,16 @@ Local Linux accounts authenticate to WallForge through PAM; there is **no second
 
 Service administration is admin-only. SSH and control-plane disruption is refused; nginx supports start/stop/restart and boot enable/disable, SSH start/enable only, and UFW engine state is controlled through Safe Apply. Other service units are inventory-only. Packages are restricted to ufw, openssh-server and nginx; no arbitrary commands, package removals or arbitrary sources. For historical planning see [roadmap](docs/ROADMAP.md); future milestones are not shipped capabilities.
 
-### Unreleased development: installed service search and sort
+## Unreleased local candidate capabilities (not in public v0.3.0)
 
-The candidate following published v0.3.0 enhances Installed service units with combined name/runtime/load/boot filtering, reversible column sorting, counts and reset. This is proposed for local v0.3.1 evaluation, not installed by the stable download above. See [installed service filters and sorting](docs/SERVICE_INVENTORY_FILTERS.md) and [Issue #20](https://github.com/mehrdadbahrainy/wallforge/issues/20). Existing service authorization and read-only Docker boundaries are unchanged.
+The local 0.3.1 development candidate includes independent service-discovery improvements:
+
+- **Installed systemd services:** combined name/runtime/load/boot filtering, reversible accessible column sorting, counts and reset. See [installed service filters and sorting](docs/SERVICE_INVENTORY_FILTERS.md) and [Issue #20](https://github.com/mehrdadbahrainy/wallforge/issues/20).
+- **Local APT package catalogue:** bounded, admin-only search/page of names, descriptions, installed and candidate versions and verified installed package file evidence; never updates repositories or installs packages. See [catalogue help, prerequisites and limitations](docs/APT_CATALOGUE.md) and [Issue #19](https://github.com/mehrdadbahrainy/wallforge/issues/19).
+
+Existing selected installation allowlist and default Docker read-only boundary remain unchanged; [#21 opt-in isolated writable lab](docs/DOCKER_LAB_WRITABLE.md) is a separate host-attested experimental mode, with no arbitrary installation permissions. See [local candidate version/installation/test checklist](docs/LOCAL_CANDIDATE_0.3.1.md). Exact integrated acceptance remains pending; latest published release is 0.3.0.
+
+Development candidate only: [#25 selected package metadata race handling](docs/API.md#selected-package-metadata-failure--development-candidate-25-not-shipped) preserves actual service/job status while APT metadata is unavailable, with bounded retry and honest unknown states. No new install permission or public release.
 
 ## Security priorities
 
@@ -69,6 +76,8 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 - نسخه 0.3.0: مدیریت ایمن سرویس‌ها و بسته‌های منتخب، مشاهده لاگ و فعال/غیرفعال کردن UFW با بازگشت خودکار؛ وضعیت انتشار در [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest)
 - قابلیت‌های مدیریت کاربران، کلیدهای SSH و دسترسی sudo در نسخه‌های بعدی
 
+نامزد توسعه (#25، هنوز منتشر نشده): خطای موقت cache بسته‌های منتخب APT باعث حذف فهرست واقعی سرویس‌ها نمی‌شود؛ نسخه نامشخص و وضعیت job نمایش داده شده و نصب تا بازیابی اطلاعات معتبر در رابط غیرفعال است. هیچ مجوز نصب جدید یا اجرای خودکار نصب وجود ندارد.
+
 برای مشاهده امکانات دقیق هر نسخه، فایل [نقشه راه](docs/ROADMAP.md) را ببینید.
 
 
@@ -81,3 +90,7 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 - [Roadmap](docs/ROADMAP.md) and [release reconciliation](docs/RELEASE_RECONCILIATION_2026-12-27.md)
 
 [Docker lab read-only inventory (development candidate, #10)](docs/DOCKER_LAB_READONLY.md) documents the candidate-only compatibility scope. Historical RC1 and RC2 Docker laboratory guides are kept separately; use the stable native guide for new installations. Previous release assets and tags are unchanged.
+
+### Candidate: writable isolated Docker lab (not yet released)
+
+See [the capability and security contract](docs/DOCKER_LAB_WRITABLE.md). The published read-only preview and native installer are unchanged.

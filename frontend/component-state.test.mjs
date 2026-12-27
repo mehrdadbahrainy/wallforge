@@ -11,7 +11,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view'];
+const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view','apt-catalogue.component'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");

@@ -4,6 +4,8 @@ import tempfile
 import unittest
 import copy
 import time
+from unittest import mock
+from types import SimpleNamespace
 
 spec=importlib.util.spec_from_file_location('agent',pathlib.Path(__file__).parents[2]/'ops/agent/wallforge-agent.py')
 a=importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
@@ -157,5 +159,20 @@ class SafeApplyTests(unittest.TestCase):
     def test_lock_and_atomic_snapshot(self):
         cid,_=self.apply();self.assertEqual(self.agent.journal.stat().st_mode&0o777,0o600)
         self.assertEqual(self.agent.pending()['changeId'],cid)
+
+class DockerBootIdentityTests(unittest.TestCase):
+    def test_self_namespace_requires_no_pid1_ptrace_and_restart_changes_identity(self):
+        def read(p):
+            if str(p)=='/proc/sys/kernel/random/boot_id': return 'kernel-boot'
+            if str(p)=='/proc/1/stat': return '1 (systemd) S '+' '.join(['0']*18+[str(start[0])])
+            raise AssertionError(str(p))
+        start=[123]
+        with mock.patch.object(a.pathlib.Path,'read_text',autospec=True,side_effect=read), mock.patch.object(a.os,'stat',return_value=SimpleNamespace(st_ino=456)) as stat_call:
+            baseline=a.docker_boot_id()
+            self.assertEqual(baseline,'kernel-boot:123:456')
+            self.assertEqual(a.docker_boot_id(),baseline)
+            stat_call.assert_called_with('/proc/self/ns/net')
+            start[0]=789
+            self.assertNotEqual(a.docker_boot_id(),baseline)
 
 if __name__=='__main__':unittest.main()

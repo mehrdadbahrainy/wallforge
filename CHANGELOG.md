@@ -1,16 +1,20 @@
 # Changelog
 
-## [Unreleased — UI and Docker lab fixes]
+## [Unreleased — local 0.3.1 candidate]
 
-### Added (proposed local v0.3.1 development, not published)
+### Added
+- Experimental opt-in host-attested writable isolated Docker lab ([#21](https://github.com/mehrdadbahrainy/wallforge/issues/21)), separate from default read-only Docker; same allowlist, role/CSRF/recovery protections and no host configuration changes. Qualification incomplete.
+- Candidate-only separate admin APT catalogue ([#19](https://github.com/mehrdadbahrainy/wallforge/issues/19)): bounded literal package-name search/page, local description and installed/candidate state, observed index mtimes, evidenced installed-package unit files (candidate relationship unknown without verified Contents), explicit changed/unavailable/empty states, no network/privilege/new installation permission. Existing native operations and Docker read-only mode preserved. [Help](docs/APT_CATALOGUE.md).
 - Installed service units: combined case-insensitive name, runtime, exact load/boot policy filters; deterministic accessible column sorting, result count and reset without changing service authorization or inventing inactive state ([#20](https://github.com/mehrdadbahrainy/wallforge/issues/20)). See [guide](docs/SERVICE_INVENTORY_FILTERS.md).
 
 ### Changed
+- Candidate version metadata 0.3.1 synchronized across API, frontend, health channel, UI, archive and VERSION.txt. No tag/publication.
 - Candidate-only visual-system overlay: semantic design tokens, shared dark forms and table patterns, compact shell, outer-right main scroll, sticky service search/header, and explicit loading/unavailable/empty/read-only states. See [UI design system](docs/UI_DESIGN_SYSTEM.md) and [#16](https://github.com/mehrdadbahrainy/wallforge/issues/16). No authentication or backend permission changes.
 
 ### Fixed
+- Candidate-only selected APT metadata race during package installation: single cache-write-disabled policy lookup with one bounded retry of the observed exit-100 synchronization race, explicit unknown/retryable/unavailable metadata without losing service/job status or enabling installation. ([#25](https://github.com/mehrdadbahrainy/wallforge/issues/25))
 - Keep the desktop header and side navigation stationary while the main pane scrolls; retain keyboard and mobile access, and sticky headings in wide local account/group tables. Browser regression covers both roles. ([#12](https://github.com/mehrdadbahrainy/wallforge/issues/12))
-- Show real local service/package inventory in the isolated Docker lab, distinguish unavailable, empty and filtered states, and clearly identify the read-only mode. Host service/package mutations, journals and Safe Apply remain unavailable in labs; native installer and mutation safeguards are unchanged. ([#10](https://github.com/mehrdadbahrainy/wallforge/issues/10))
+- Show real local service/package inventory in the isolated Docker lab, distinguish unavailable, empty and filtered states, and clearly identify the read-only mode. Host service/package mutations, journals and Safe Apply remain unavailable in the default read-only lab; only the separate attested experimental writable lab can request existing allowlisted operations. Native installer and mutation safeguards remain unchanged. ([#10](https://github.com/mehrdadbahrainy/wallforge/issues/10))
 
 
 ## [0.3.0] — Ubuntu service administration
@@ -133,3 +137,6 @@ On each actual release:
 3. Add migration and operational recovery instructions when needed.
 4. Link relevant PRs/issues and the release tag.
 5. Do not mark a milestone complete unless its defined acceptance tests pass.
+
+### Unpublished candidate — issue #21
+- Opt-in fresh isolated Docker lab implementation with the same Safe Apply and selected service controls; actual Docker acceptance remains required.

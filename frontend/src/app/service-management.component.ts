@@ -2,15 +2,17 @@ import { Component, OnInit, OnDestroy, ViewEncapsulation, input, signal, compute
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
+import { AptCatalogueComponent } from './apt-catalogue.component';
 
 import { ServiceUnit, UnitSortKey, UnitSort, defaultUnitSort, stateOptions, unitView, displayState, runtimeGroup } from './service-unit-view';
-interface ServicePackage {package:string;unit:string;installed:string;candidate:string;job:string[];}
+interface ServicePackage {package:string;unit:string;installed:string;candidate:string;job:string[];metadataState?:'ready'|'retryable'|'unavailable';}
 interface ServiceLog {timestamp:string;message:string;}
-@Component({selector:'wf-service-management',standalone:true,imports:[FormsModule],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
+@Component({selector:'wf-service-management',standalone:true,imports:[FormsModule,AptCatalogueComponent],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
 <section class="panel">
   <div class="section-toolbar">
-    <h2>Ubuntu services</h2>
-    <button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh services</button>
+    <h2 id="service-inventory-heading" tabindex="-1">Ubuntu services</h2>
+    <div class="action-group"><a href="#apt-package-catalogue" class="button ghost compact jump-link">APT package catalogue</a>
+    <button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh services</button></div>
   </div>
   @if(readOnly()){<p class="notice">Read-only environment. Inventory describes the local container only; service changes, package installation and journal access are unavailable.</p>}
   @else {<p class="muted">Inventory distinguishes current runtime state and boot policy. Only selected non-critical lifecycle operations are allowed. SSH stop/restart/disable and WallForge/system services are protected. UFW enable or disable is in Firewall Safe Apply.</p>}
@@ -26,9 +28,11 @@ interface ServiceLog {timestamp:string;message:string;}
       <div class="table-wrap sticky-table" tabindex="0" role="region" aria-label="Selected packages table">
       <table><thead><tr><th scope="col">Package</th><th scope="col">Installed version</th><th scope="col">Candidate</th>@if(!readOnly()){<th scope="col">Install job</th><th scope="col">Action</th>}</tr></thead><tbody>
       @for(p of packages();track p.package){
-        <tr><td class="mono">{{p.package}}</td><td>{{p.installed}}</td><td>{{p.candidate}}</td>
+        <tr><td class="mono">{{p.package}}</td><td>{{p.installed}}</td><td>{{p.candidate}}
+          @if(p.metadataState==='retryable'){<p class="muted text-small" role="status">Package metadata is temporarily unavailable. Refresh after the package operation.</p>}
+          @else if(p.metadataState==='unavailable'){<p class="muted text-small" role="status">Package metadata unavailable. Inspect local APT.</p>}</td>
         @if(!readOnly()){<td>{{p.job.join(' / ')}}</td><td><div class="action-group">
-          @if(p.installed==='(none)'&&p.candidate!=='(none)'){<button type="button" class="button outline compact" [disabled]="busy()" (click)="choose(p.package,'install')">Install</button>}
+          @if(canInstall(p)){<button type="button" class="button outline compact" [disabled]="busy()" (click)="choose(p.package,'install')">Install</button>}
           <button type="button" class="button outline compact" [disabled]="busy()" (click)="loadLogs(p.unit)">Logs</button>
         </div></td>}</tr>
       } @empty {<tr><td class="empty-state" [attr.colspan]="readOnly()?3:5">No selected package records reported.</td></tr>}
@@ -41,7 +45,7 @@ interface ServiceLog {timestamp:string;message:string;}
       <div class="unit-filter-heading">
         <h3>Installed service units</h3>
         <span class="filter-summary" role="status">{{filteredUnits().length}} of {{units().length}} units</span>
-        <button type="button" class="button ghost compact" (click)="resetFilters()" [disabled]="!modifiedFilters()">Reset filters &amp; sort</button>
+        <div class="unit-filter-actions"><a href="#apt-package-catalogue" class="button ghost compact jump-link">Go to catalogue</a><button type="button" class="button ghost compact" (click)="resetFilters()" [disabled]="!modifiedFilters()">Reset filters &amp; sort</button></div>
       </div>
       <div class="unit-filter-fields">
         <div class="filter-field">
@@ -94,14 +98,15 @@ interface ServiceLog {timestamp:string;message:string;}
     <p class="muted">Last 50 bounded log entries, selected units only; sensitive content may remain. Do not copy externally.</p>
     <div class="journal">@for(l of logs();track $index){<article class="journal-entry"><time>{{l.timestamp}}</time><pre>{{l.message}}</pre></article>} @empty {<p class="state-message">No journal entries reported for this unit.</p>}</div>
   }
-</section>`})
+</section>
+<wf-apt-catalogue [deploymentMode]="deploymentMode()" />`})
 export class ServiceManagementComponent implements OnInit,OnDestroy {
   readonly token=input.required<string>();readonly deploymentMode=input("native");readonly loaded=signal(false);readonly loading=signal(false);readonly responseReadOnly=signal(false);readonly units=signal<ServiceUnit[]>([]);readonly packages=signal<ServicePackage[]>([]);readonly logs=signal<ServiceLog[]>([]);readonly logUnit=signal('');readonly filter=signal('');readonly error=signal('');readonly message=signal('');readonly busy=signal(false);readonly acknowledged=signal(false);readonly selection=signal<{unit:string;action:string}|null>(null);
   private destroyed=false;
   constructor(private readonly http:HttpClient){}
   ngOnInit():void{void this.refresh();}
   ngOnDestroy():void{this.destroyed=true;}
-  readOnly():boolean{return this.deploymentMode()!=="native"||this.responseReadOnly();}
+  readOnly():boolean{return (!["native","docker-writable-lab"].includes(this.deploymentMode()))||this.responseReadOnly();}
   readonly runtimeFilter=signal('');readonly loadFilter=signal('');readonly bootFilter=signal('');
   readonly sort=signal<UnitSort>(defaultUnitSort);
   readonly sortingColumns:ReadonlyArray<{key:UnitSortKey;label:string}>=[{key:'unit',label:'Unit'},{key:'load',label:'Load state'},{key:'active',label:'Runtime'},{key:'boot',label:'Boot policy'}];
@@ -121,7 +126,8 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
       if(!this.destroyed){this.units.set(data.units);this.packages.set(data.catalog);this.responseReadOnly.set(data.readOnly===true);this.loaded.set(true);}
     }catch(e){this.showError(e);}finally{this.busy.set(false);this.loading.set(false);}
   }
-  choose(unit:string,action:string):void{if(this.readOnly()||!this.loaded())return;this.selection.set({unit,action});this.acknowledged.set(false);}
+  canInstall(p:ServicePackage):boolean{return (p.metadataState===undefined||p.metadataState==='ready')&&p.installed==='(none)'&&p.candidate!=='(none)'&&p.candidate!=='unknown'&&p.candidate!==''&&!this.packages().some(x=>x.job.some(state=>['active','activating','deactivating','reloading'].includes(state)));}
+  choose(unit:string,action:string):void{if(this.readOnly()||!this.loaded()||(action==='install'&&!this.packages().some(p=>p.package===unit&&this.canInstall(p))))return;this.selection.set({unit,action});this.acknowledged.set(false);}
   async apply():Promise<void>{const s=this.selection();if(!s||!this.acknowledged()||this.busy()||this.readOnly()||!this.loaded())return;this.busy.set(true);this.error.set('');this.message.set('');try{await firstValueFrom(this.http.post('/api/host/services/action',{...s,acknowledged:true},{headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));if(!this.destroyed){this.selection.set(null);this.message.set('Operation accepted. Verify resulting service or package state.');}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
   async loadLogs(unit:string):Promise<void>{if(this.busy()||this.destroyed||this.readOnly()||!this.loaded())return;this.busy.set(true);this.error.set('');this.logs.set([]);this.logUnit.set('');try{const result=await firstValueFrom(this.http.get<{entries:ServiceLog[]}>('/api/host/services/logs',{params:{unit}}));if(!this.destroyed){this.logs.set(result.entries);this.logUnit.set(unit);}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
 }
