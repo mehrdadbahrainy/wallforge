@@ -17,9 +17,12 @@ test -f wallforge-install@.service
 test -f wallforge-recovery.service
 test -f wallforge-recovery.timer
 test -f wallforge-boot-recovery.service
-if ! flock -n /var/lib/wallforge-agent/package.lock true 2>/dev/null && [[ -d /var/lib/wallforge-agent ]]; then
-  echo "A package operation is running; retry after completion." >&2
-  exit 1
+if [[ -d /var/lib/wallforge-agent ]]; then
+  exec 9>/var/lib/wallforge-agent/package.lock
+  if ! flock -xn 9; then
+    echo "A package operation is running; retry after completion." >&2
+    exit 1
+  fi
 fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
@@ -72,6 +75,7 @@ for unit in wallforge-install@.service wallforge-agent.service wallforge-recover
 done
 install -o root -g root -m 0644 wallforge-api.service /etc/systemd/system/wallforge-api.service
 systemctl daemon-reload
+if [[ -e /proc/$$/fd/9 ]]; then flock -u 9; exec 9>&-; fi
 systemctl enable wallforge-boot-recovery.service
 systemctl enable --now wallforge-agent.service wallforge-recovery.timer
 for i in $(seq 1 30); do [[ -S /run/wallforge-agent/control.sock ]] && break; sleep 1; done

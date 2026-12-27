@@ -611,6 +611,7 @@ def service_logs(unit):
     output=run_fixed('/usr/bin/journalctl',['--unit',unit,'--lines=50','--no-pager','--output=json','--output-fields=MESSAGE,__REALTIME_TIMESTAMP'])
     entries=[]
     for line in output.splitlines():
+        if line.startswith('-- No entries --'):continue
         item=json.loads(line);msg=item.get('MESSAGE','')
         if isinstance(msg,str): entries.append(dict(timestamp=str(item.get('__REALTIME_TIMESTAMP',''))[:24],message=redact_log(msg)))
     return {'entries':entries[-50:]}
@@ -631,6 +632,10 @@ def service_mutation(agent,actor,request):
         command=['start','--no-block',f'wallforge-install@{unit}.service']
     else:
         require(unit in SERVICE_ACTIONS and action in SERVICE_ACTIONS[unit],'Protected, unsupported, or invalid lifecycle operation.')
+        if unit=='nginx.service' and action in ('stop','restart','disable'):
+            # Refuse disruption when nginx may be the trusted WallForge reverse proxy.
+            config=run_fixed('/usr/sbin/nginx',['-T'])
+            require(not re.search(r'(?<![0-9])5443(?![0-9])',config),'Nginx configuration references the WallForge management port; use local recovery access.')
         command=[action,unit]
     change_id=secrets.token_hex(24)
     agent.record('service-operation-requested',actor,change_id,unit=unit,operation=action)

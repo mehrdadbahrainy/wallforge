@@ -21,6 +21,9 @@ class ServiceTests(unittest.TestCase):
                 with self.assertRaises(a.Rejected):self.dispatch('services-action',unit=unit,action=op,acknowledged=True)
             with self.assertRaises(a.Rejected):self.dispatch('services-action',unit='nginx.service',action='start',acknowledged=False)
             run.assert_not_called();self.assertTrue(self.dispatch('services-action',unit='nginx.service',action='start',acknowledged=True)['accepted']);run.assert_called_with('/usr/bin/systemctl',['start','nginx.service'])
+            run.return_value='proxy_pass https://127.0.0.1:5443;';
+            with self.assertRaises(a.Rejected):self.dispatch('services-action',unit='nginx.service',action='stop',acknowledged=True)
+            run.return_value='inactive'
             self.dispatch('services-action',unit='nginx',action='install',acknowledged=True);run.assert_called_with('/usr/bin/systemctl',['start','--no-block','wallforge-install@nginx.service'])
     def test_inventory_and_logs(self):
         def fixed(binary,args):

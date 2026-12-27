@@ -54,6 +54,16 @@ p=admin.call(prefix+'preview',dict(operation='disable',index=None,rule=None));ad
 p=admin.call(prefix+'preview',dict(operation='enable',index=None,rule=None));admin.call(prefix+'apply',dict(changeId=p['changeId']));assert status()=='Status: active';admin.call(prefix+'confirm',dict(changeId=p['changeId']));assert snapshot()==pre
 assert not JOURNAL.exists()
 evidence('UFW enable/disable via durable preview, apply, confirm and exact rollback')
+# Firewall-wide toggle uses the same INDEPENDENT host timer even when API and agent stop.
+p=admin.call(prefix+'preview',dict(operation='disable',index=None,rule=None));admin.call(prefix+'apply',dict(changeId=p['changeId']));assert status()=='Status: inactive'
+try:
+    system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
+    wait_for(lambda: not JOURNAL.exists() and status()=='Status: active',timeout=125)
+    assert snapshot()==pre
+finally:
+    system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+wait_for(lambda: system('curl','--cacert','/opt/wallforge/tls/localhost.crt','--fail','--silent','https://127.0.0.1:5443/api/health',check=False).returncode==0)
+evidence('independent host timer restores UFW engine with API and agent stopped')
 # Repeated inventory/log reads after package warmup; no unbounded growth or repeated background timers.
 def dirty(unit):
     pid=system('systemctl','show',unit,'--property=MainPID','--value').stdout.strip();assert int(pid)>0

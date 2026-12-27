@@ -101,6 +101,7 @@ jobs:
           grep -q 'PASS actual installed service inventory, package catalogue and journal UI' verify/native-browser-results.txt
           grep -q 'PASS actual selected APT installation' verify/services-native-results.txt
           grep -q 'PASS UFW enable/disable via durable preview' verify/services-native-results.txt
+          grep -q 'PASS independent host timer restores UFW engine with API and agent stopped' verify/services-native-results.txt
           grep -q 'PASS service inventory/journal repeated native latency' verify/services-native-results.txt
           cmp verify/browser-firewall-before.txt verify/browser-firewall-after.txt
           cp docs/INSTALL_v0.3.0.en.md assets/INSTALL-v0.3.0.en.md
