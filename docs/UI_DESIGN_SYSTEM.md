@@ -93,3 +93,7 @@ Experimental local 0.3.3 stabilization #41: serialize view-scoped read-only serv
 In-page Installed package updates, APT catalogue and service inventory navigation preserve existing systemd filters and fixed desktop shell. Reuse shared panel, notice, alert, button/ghost/outline/primary, label/input/checkbox, state-pill and table classes. Package plan facts use four desktop/two mobile cards; exact dependency/versions/origin table scrolls horizontally only on narrow screens. Server availability/blocked/expired/error states, explicit consent, queued/running/failed/interrupted/succeeded text and explicit no guaranteed rollback; known blocked entries never silently become eligible. Status is read again on navigation, no percentage invented, no cancel affordance. Separate UI fixture evidence is not real APT execution. [Feature help](PACKAGE_TRANSACTIONS_CANDIDATE.md).
 
 For the explicitly named UFW/OpenSSH absent-only operation, preserve distinct warning and confirmation in the selected-package panel, never label the operation an upgrade or generalized install; lock further package operations until fresh inventory. Terminal transaction status should show observed version and verified match vs unverified/unknown where available, including partial failure.
+
+### Staged protocol selector extension
+
+The upcoming qualified P0 rule editor preserves the shared action-dialog contract. See [P0 protocol selector interaction and acceptance](P0_PROTOCOL_UI.md). Expanded protocol options do not belong to 0.3.5 until a separately integrated candidate qualifies.
