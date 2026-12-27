@@ -70,6 +70,21 @@ class PlannerTests(unittest.TestCase):
     def test_unsigned_origin_and_digest_refused(self):
         for version in [Version('2',origin=False),Version('2',sha='bad')]:
             with self.assertRaises(a.PlanRejected):a.candidate_trust(version)
+    def test_all_limits_do_not_silently_truncate(self):
+        cache=Cache(*(Package(f'fixture-{i}','1') for i in range(101)))
+        p,fp=a.resolve(cache,AptPkg,req('upgrade',[],'all'),set(),'meta')
+        self.assertFalse(p['canConfirm']);self.assertEqual(p['requested'],[])
+        self.assertIn('exceed',p['blocked'][0]['reason'])
+        cache=Cache(*(Package(f'fixture-{i}','1',essential=True) for i in range(201)))
+        p,fp=a.resolve(cache,AptPkg,req('upgrade',[],'all'),set(),'meta')
+        self.assertFalse(p['canConfirm']);self.assertEqual(len(p['blocked']),1)
+    def test_held_package_is_installed_but_remains_blocked(self):
+        pkg=Package('fixture-held','1')
+        self.assertFalse(a.inventory(Cache(pkg),{'fixture-held'},AptPkg)[0]['eligible'])
+        result=SimpleNamespace(stdout=b'fixture-held\thold ok installed\t1\n',returncode=0)
+        with mock.patch.object(a.subprocess,'run',return_value=result):
+            row=a.verify_versions([{'name':'fixture-held','candidateVersion':'2'}])[0]
+        self.assertEqual(row['observedVersion'],'1');self.assertEqual(row['verification'],'unverified')
     def test_graph_changes_invalidate_plan(self):
         p=Package('fixture-app','1')
         _,first=a.resolve(Cache(p),AptPkg,req('upgrade',['fixture-app']),set(),'meta')

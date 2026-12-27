@@ -252,8 +252,32 @@ try
     using var inventory=await DockerSend("/api/host/services/inventory","alex");using var inv=JsonDocument.Parse(await inventory.Content.ReadAsStringAsync());Verify(inventory.IsSuccessStatusCode && inv.RootElement.GetProperty("readOnly").GetBoolean() && inv.RootElement.GetProperty("units")[0].GetProperty("unit").GetString()=="nginx.service" && inv.RootElement.GetProperty("units")[0].GetProperty("actions").GetArrayLength()==0,"Docker admin inventory with real-data contract, no actions");
     foreach(var route in new[]{"/api/host/services/logs?unit=ufw.service","/api/host/firewall/changes/pending","/api/host/firewall/changes/history"})
     {using var denied=await DockerSend(route,"alex");Verify(denied.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"Docker privileged endpoint disabled "+route);}
+    foreach(var route in new[]{"/api/host/packages/upgradable","/api/host/packages/job","/api/host/packages/job?jobId="+new string('a',48),"/api/host/packages/upgradable?q=nginx&limit=1&offset=0"})
+    {
+        using var anonymousPackage=await dockerClient.GetAsync(route);Verify(anonymousPackage.StatusCode==System.Net.HttpStatusCode.Unauthorized,"package endpoint anonymous denied");
+        using var viewerPackage=await DockerSend(route,"bob");Verify(viewerPackage.StatusCode==System.Net.HttpStatusCode.Forbidden,"package endpoint viewer denied");
+        using var restrictedPackage=await DockerSend(route,"alex");Verify(restrictedPackage.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"read-only Docker package transaction unavailable");
+    }
+    foreach(var route in new[]{"/api/host/packages/upgradable?q="+new string('a',65),"/api/host/packages/upgradable?limit=0","/api/host/packages/upgradable?limit=101","/api/host/packages/upgradable?offset=-1","/api/host/packages/upgradable?offset=10001","/api/host/packages/job?jobId=invalid","/api/host/packages/job?jobId="+new string('z',48)})
+    {using var invalidPackage=await DockerSend(route,"alex");Verify(invalidPackage.StatusCode==System.Net.HttpStatusCode.BadRequest,"invalid package query rejected");}
+    foreach(var (route,body) in new[]{("/api/host/packages/plan","{\"operation\":\"install\",\"selection\":\"selected\",\"packages\":[\"nginx\"]}"),("/api/host/packages/confirm","{\"planId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}")})
+    {
+        using var deniedViewer=await DockerSend(route,"bob",HttpMethod.Post,body);Verify(deniedViewer.StatusCode==System.Net.HttpStatusCode.Forbidden,"package mutation viewer denied");
+        using var deniedCsrf=await DockerSend(route,"alex",HttpMethod.Post,body);Verify(deniedCsrf.StatusCode==System.Net.HttpStatusCode.BadRequest,"package mutation missing CSRF denied");
+    }
     using var tokenResponse=await DockerSend("/api/auth/csrf","alex");using var tokenJson=JsonDocument.Parse(await tokenResponse.Content.ReadAsStringAsync());var token=tokenJson.RootElement.GetProperty("token").GetString()!;
     var cookie=tokenResponse.Headers.GetValues("Set-Cookie").First(x=>x.StartsWith("__Host-wallforge-xsrf=",StringComparison.Ordinal)).Split(';')[0];
+    foreach(var planId in new string?[]{null,"short",new string('z',48)})
+    {
+        using var invalidConfirm=await DockerSend("/api/host/packages/confirm","alex",HttpMethod.Post,JsonSerializer.Serialize(new{planId}),cookie,token);
+        Verify(invalidConfirm.StatusCode==System.Net.HttpStatusCode.BadRequest,"invalid confirmed package plan ID rejected");
+    }
+    foreach(var (route,body) in new[]{("/api/host/packages/plan","{\"operation\":\"install\",\"selection\":\"selected\",\"packages\":[\"nginx\"]}"),("/api/host/packages/confirm","{\"planId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}")})
+    {
+        using var restrictedPackage=await DockerSend(route,"alex",HttpMethod.Post,body,cookie,token);
+        Verify(restrictedPackage.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"authenticated read-only package mutation denied");
+    }
+
     foreach(var (route,body) in new[]{("/api/host/services/action","{\"unit\":\"nginx.service\",\"action\":\"start\",\"acknowledged\":true}"),("/api/host/firewall/changes/preview","{}"),("/api/host/firewall/changes/apply","{\"changeId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"),("/api/host/firewall/changes/confirm","{\"changeId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"),("/api/host/firewall/changes/rollback","{\"changeId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}")})
     {
         using var denied=await DockerSend(route,"alex",HttpMethod.Post,body,cookie,token);

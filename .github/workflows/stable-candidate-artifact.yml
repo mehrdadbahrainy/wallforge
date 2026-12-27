@@ -36,6 +36,7 @@ jobs:
           cp ops/docker-writable/install.sh preview/install-docker-writable.sh
           cp ops/docker-writable/launch.py preview/launch-docker-writable.py
           cp tests/e2e/docker-writable-acceptance.py tests/e2e/safe-apply-native.py preview/
+          cp tests/e2e/package-transactions-native.py tests/e2e/apt-transaction-engine.py preview/
           bash -n preview/install-docker-writable.sh
           cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
           cp ops/agent/wallforge-agent.py ops/agent/wallforge-apt-transactions.py ops/agent/wallforge-package@.service ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
@@ -391,6 +392,9 @@ jobs:
           sudo multipass transfer tests/e2e/apt-catalogue-native.py wf-native:/var/tmp/apt-catalogue-native.py
           sudo multipass transfer tests/e2e/apt_catalogue_checks.py wf-native:/var/tmp/apt_catalogue_checks.py
           m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/apt-catalogue-native.py | tee apt-catalogue-native-results.txt
+          sudo multipass transfer tests/e2e/package-transactions-native.py wf-native:/var/tmp/package-transactions-native.py
+          sudo multipass transfer tests/e2e/apt-transaction-engine.py wf-native:/var/tmp/apt-transaction-engine.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/package-transactions-native.py | tee package-transactions-native-results.txt
           m sudo journalctl -u wallforge-api --no-pager -n 50 > systemd-evidence.txt
           m sudo journalctl -u wallforge-agent -u wallforge-recovery --no-pager > safe-apply-journal.txt
           (cd bundle && sha256sum -c SHA256SUMS.txt)
@@ -415,6 +419,7 @@ jobs:
             safe-apply-journal.txt
             native-browser-results.txt
             apt-catalogue-native-results.txt
+            package-transactions-native-results.txt
             browser-firewall-before.txt
             browser-firewall-after.txt
       - name: Cleanup isolated VM

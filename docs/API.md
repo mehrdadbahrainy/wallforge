@@ -68,3 +68,7 @@ Response: `query, limit, items, nextCursor, cacheVersion, indexCount, oldestInde
 ### Selected package metadata failure — development candidate (#25, not shipped)
 
 Native and attested writable-lab `catalog[]` add `metadataState`: `ready`, `retryable` (known APT exit-100 cache synchronization race persisted after one bounded retry), or `unavailable` (other read/parse failure). Non-ready versions are `unknown`, not `(none)`; actual systemd units and install job states remain visible, and the UI has no install affordance until reliable versions are available and no package job is active. Refresh is an explicit new inventory read, not `apt update`. APT policy is one fixed eight-second read of the three allowed package names with binary cache writes disabled, at most one retry after 100ms for the specific known race. Root journal retains bounded diagnostics; the API does not expose stderr. No new mutation permissions, recovery lock or automatic package retry. A persistent failure is not a successful install; inspect APT/agent locally.
+
+## Candidate-only reviewed APT package transactions (#31/#32)
+
+See [APT transaction contract and safety policy](APT_TRANSACTIONS.md) for role/CSRF, installed upgradable inventory, preview/confirmation, persistent actor-scoped jobs and exact signed package validation. Not available in the published 0.3.0 or existing read-only lab; no package rollback is implied.

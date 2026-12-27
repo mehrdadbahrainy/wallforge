@@ -73,3 +73,6 @@ The explicit Docker lab mode uses only fixed unprivileged bounded local inventor
 
 ## Unreleased local APT catalogue (#19)
 The admin-only catalogue executes only fixed unprivileged reads against configured local APT/dpkg metadata; no APT refresh, package download/install, network search, new sudo rule, root fallback or host socket. The literal query, cursor, results, index metadata, child process resource/CPU/time/output and concurrent/rate bounds are enforced. Missing, changed or invalid cache is reported without fabricating records. Candidate service relationships are not inferred. Existing native root-agent package allowlist and Docker read-only constraints remain unchanged. See [limits and help](APT_CATALOGUE.md).
+
+### Unpublished package-transaction candidate
+See [reviewed APT transaction constraints](APT_TRANSACTIONS.md). Package scripts can have irreversible effects; the candidate blocks protected dependency changes/removals/held versions, revalidates exact signed content under actual APT locks and reports partial/interrupted work without claiming rollback. Independent production qualification remains required.

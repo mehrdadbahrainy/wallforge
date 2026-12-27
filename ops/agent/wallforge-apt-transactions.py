@@ -30,7 +30,7 @@ PROTECTED = re.compile(
     r'openssh(?:-|$)|ssh(?:-|$)|sudo(?:-|$)|ufw(?:-|$)|iptables(?:-|$)|'
     r'ip6tables(?:-|$)|nftables(?:-|$)|libnft|libxtables|libip[46]tc|libnetfilter|libnfnetlink|'
     r'iproute2(?:-|$)|netplan(?:-|$)|network-manager(?:-|$)|networkd(?:-|$)|'
-    r'docker(?:-|$)|containerd(?:-|$)|runc(?:-|$)|'
+    r'docker(?:-|$)|containerd(?:-|$)|runc(?:-|$)|apache2(?:-|$)|caddy(?:-|$)|haproxy(?:-|$)|traefik(?:-|$)|socat(?:-|$)|'
     r'apt(?:-|$)|libapt|dpkg(?:-|$)|libdpkg|'
     r'libc6(?:-|$)|libc-bin(?:-|$)|libc-dev|libpam|pam(?:-|$)|'
     r'passwd(?:-|$)|login(?:-|$)|libssl|openssl(?:-|$)|ca-certificates(?:-|$)|'
@@ -251,8 +251,7 @@ def resolve(cache,apt_pkg,request,held,metadata):
         if len(blocked)>200:
             p=public_plan([], [dict(name='all',reason='More than 200 blocked packages; choose a smaller selected transaction.')], [],can=False);p['operation']=op;return p,None
         if len(chosen)>MAX_SELECTED:
-            blocked.append(dict(name='all',reason='More than 100 eligible packages; select a smaller reviewed transaction.'))
-            chosen=[]
+            p=public_plan([], [dict(name='all',reason=f'{len(chosen)} eligible packages exceed the 100-package transaction limit; choose a smaller selected transaction. No subset was silently selected.')], [],can=False);p['operation']=op;return p,None
     else:
         for name in request['packages']:
             pkg=cache[name] if name in cache else None
@@ -293,7 +292,7 @@ def resolve(cache,apt_pkg,request,held,metadata):
         return p,fingerprint(dict(request=request,metadata=metadata,changes=internal,blocked=blocked))
     except (PlanRejected,ValueError,TypeError,KeyError) as e:
         msg=str(e) if isinstance(e,PlanRejected) else 'APT could not resolve a bounded safe transaction; inspect locally.'
-        p=public_plan(chosen,[dict(name='transaction',reason=msg)]+blocked[:199],[],can=False);p['operation']=op
+        p=public_plan(chosen,[dict(name='transaction',reason=msg)]+(blocked if len(blocked)<200 else []),[],can=False);p['operation']=op
         return p,None
 
 
@@ -331,7 +330,7 @@ def verify_versions(changes):
             fields=line.split('\t')
             if len(fields)!=3:continue
             name,status,version=fields;name=name.split(':',1)[0]
-            if name in names and status=='install ok installed' and VERSION.fullmatch(version):observed[name]=version
+            if name in names and status in ('install ok installed','hold ok installed') and VERSION.fullmatch(version):observed[name]=version
     return [{**item,'observedVersion':observed.get(item['name']),
              'verification':'matched' if observed.get(item['name'])==item['candidateVersion'] else 'unverified'}
             for item in changes]

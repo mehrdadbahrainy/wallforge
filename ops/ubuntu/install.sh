@@ -28,6 +28,7 @@ if [[ -d /var/lib/wallforge-agent ]]; then
     echo "A package operation is running; retry after completion." >&2
     exit 1
   fi
+  [[ ! -e /var/lib/wallforge-agent/package-active.json ]] || { echo 'A reviewed package transaction was queued; retry upgrade after it resolves.' >&2; exit 1; }
 fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq

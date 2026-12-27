@@ -97,6 +97,7 @@ class Repo:
                 run('dpkg','--remove',name,check=False)
         self.sentinel.unlink(missing_ok=True)
         for p in (self.source,self.pin,self.pub):p.unlink(missing_ok=True)
+        run('gpgconf','--homedir',str(self.key),'--kill','gpg-agent',check=False)
         shutil.rmtree(self.base)
         run('apt-get','update','-qq',check=False)
 
@@ -108,7 +109,7 @@ def installed(name):
     result=run('dpkg-query','-W','-f=${Status}\t${Version}',name,check=False)
     if result.returncode==0:
         status,version=result.stdout.split('\t',1)
-        if status=='install ok installed':return version
+        if status in ('install ok installed','hold ok installed'):return version
     return None
 
 def direct_test(path):

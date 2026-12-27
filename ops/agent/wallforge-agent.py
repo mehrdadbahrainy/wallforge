@@ -799,6 +799,11 @@ class SafeApply:
         else:
             job=read_package_job(self,job_id)
             require(job is not None and job['actor']==actor,'Package job not found for this administrator.')
+        if job and job['state'] in ('queued','running') and package_active_id(self)!=job['jobId']:
+            # Power loss between durable job record and lease creation/dispatch.
+            job.update(state='interrupted',finishedAtUtc=package_utc(),error='Package job reservation was interrupted; inspect local package state.')
+            save_package_job(self,job)
+            self.record('package-transaction-interrupted',actor,job['jobId'],required=False)
         return public_package_job(job)
 
     def dispatch(self, actor, request):
