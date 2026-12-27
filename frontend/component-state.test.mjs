@@ -4,14 +4,14 @@ import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
-import { of, throwError } from 'rxjs';
+import { of, throwError, firstValueFrom, Observable } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 
 const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view','apt-catalogue.component','package-transactions.component'];
+const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -76,6 +76,24 @@ try {
   await test('blocked package preview has no confirm eligibility, unknown size stays unknown',()=>{assert.equal(validPackagePlan({...validPlan,canConfirm:false,planId:null,expiresAtUtc:null,changes:[],blocked:[{name:'nginx',reason:'Protected'}]},request),true);assert.equal(validPackagePlan({...validPlan,blocked:[{name:'held',reason:'held'}],additionalDiskBytes:-1048576},{operation:'upgrade',selection:'all',packages:[]}),true);assert.equal(validPackagePlan({...validPlan,downloadBytes:-1},request),false);assert.equal(packageBytes(null),'Unknown');assert.match(packageBytes(1024),/1024 B/);});
   await test('package job status requires known state and actor-visible job ID',()=>{assert.equal(validPackageJob({jobId:null,state:'none',changes:[]}),true);assert.equal(validPackageJob({jobId:'id',state:'running',changes:[change]}),true);assert.equal(validPackageJob({jobId:null,state:'succeeded',changes:[]}),false);assert.equal(validPackageJob({jobId:'id',state:'invented',changes:[]}),false);assert.equal(validPackageJob({jobId:'id',state:'failed',changes:[{...change,observedVersion:'2.0',verification:'matched'},{...change,observedVersion:null,verification:'unverified'}]}),true);assert.equal(validPackageJob({jobId:'id',state:'failed',changes:[{...change,verification:'invented'}]}),false);});
   await test('installed update page distinguishes valid empty metadata from malformed response',()=>{const p={items:[],total:0,nextOffset:null,readOnly:true,observedAtUtc:'2026-12-27T00:00:00Z'};assert.equal(validUpdatePage(p),true);assert.equal(validUpdatePage({...p,total:-1}),false);assert.equal(validUpdatePage({...p,readOnly:'false'}),false);assert.equal(validUpdatePage({...p,nextOffset:10001}),false);});
+  const {ServiceReads,isAgentReadContention}=await import(pathToFileURL(resolve(cache,'service-reads.mjs')).href);
+  const busyRead=new HttpErrorResponse({status:409,error:{error:'Another firewall request is in progress.'}});
+  await test('service read contention classifier accepts only exact known 409',()=>{assert.equal(isAgentReadContention(busyRead),true);assert.equal(isAgentReadContention(new HttpErrorResponse({status:409,error:{error:'Plan changed'}})),false);assert.equal(isAgentReadContention(new HttpErrorResponse({status:503,error:busyRead.error})),false);});
+  await test('service reads serialize and retry only bounded known contention',async()=>{
+    const queue=new ServiceReads();const order=[];let attempts=0;
+    const first=firstValueFrom(queue.read(()=>{order.push('a');attempts++;return attempts<3?throwError(()=>busyRead):of('done');}));
+    const second=firstValueFrom(queue.read(()=>{order.push('b');return of('next');}));
+    assert.equal(queue.reading(),true);assert.deepEqual(await Promise.all([first,second]),['done','next']);assert.deepEqual(order,['a','a','a','b']);assert.equal(queue.reading(),false);
+    let bad=0;await assert.rejects(firstValueFrom(queue.read(()=>{bad++;return throwError(()=>new HttpErrorResponse({status:409,error:{error:'invalid'}}));})));assert.equal(bad,1);
+    let exhausted=0;await assert.rejects(firstValueFrom(queue.read(()=>{exhausted++;return throwError(()=>busyRead);})));assert.equal(exhausted,3);assert.equal(queue.reading(),false);
+  });
+  await test('service read queued and retry cancellation does not leak or replay',async()=>{
+    const queue=new ServiceReads();let attempts=0,second=0;
+    const a=queue.read(()=>{attempts++;return throwError(()=>busyRead);}).subscribe({error:()=>{}});
+    const b=queue.read(()=>{second++;return of(null);}).subscribe();
+    await new Promise(r=>setTimeout(r,25));a.unsubscribe();b.unsubscribe();await new Promise(r=>setTimeout(r,350));assert.equal(attempts,1);assert.equal(second,0);assert.equal(queue.reading(),false);
+    assert.equal(await firstValueFrom(queue.read(()=>of('fresh'))),'fresh');assert.equal(queue.reading(),false);
+  });
   function fixture(status) {
     const http = {
       get: () => of({ token: 'test-only-token' }),

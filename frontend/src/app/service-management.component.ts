@@ -1,14 +1,15 @@
-import { Component, OnInit, OnDestroy, ViewEncapsulation, input, signal, computed } from '@angular/core';
+import { Component, OnInit, OnDestroy, ViewEncapsulation, input, signal, computed, inject } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, Subject, takeUntil } from 'rxjs';
+import { ServiceReads } from './service-reads';
 import { AptCatalogueComponent } from './apt-catalogue.component';
 import { PackageTransactionsComponent } from './package-transactions.component';
 
 import { ServiceUnit, UnitSortKey, UnitSort, defaultUnitSort, stateOptions, unitView, displayState, runtimeGroup } from './service-unit-view';
 interface ServicePackage {package:string;unit:string;installed:string;candidate:string;job:string[];metadataState?:'ready'|'retryable'|'unavailable';}
 interface ServiceLog {timestamp:string;message:string;}
-@Component({selector:'wf-service-management',standalone:true,imports:[FormsModule,AptCatalogueComponent,PackageTransactionsComponent],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
+@Component({selector:'wf-service-management',standalone:true,providers:[ServiceReads],imports:[FormsModule,AptCatalogueComponent,PackageTransactionsComponent],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
 <section class="panel">
   <div class="section-toolbar">
     <h2 id="service-inventory-heading" tabindex="-1">Ubuntu services</h2>
@@ -79,7 +80,7 @@ interface ServiceLog {timestamp:string;message:string;}
       @for(u of filteredUnits();track u.unit){
         <tr><td class="mono">{{u.unit}}</td><td>{{displayState(u.load)}}</td><td><span class="state-pill" [attr.data-state]="runtimeGroup(u.active)">{{displayState(u.active)}} / {{displayState(u.sub)}}</span></td><td>{{displayState(u.boot)}}</td>
         @if(!readOnly()){<td><div class="action-group">
-          @for(a of u.actions;track a){<button type="button" class="button outline compact" [attr.data-action]="a" [disabled]="busy()||transactions.isRunning()" (click)="choose(u.unit,a)">{{a}}</button>}
+          @for(a of u.actions;track a){<button type="button" class="button outline compact" [attr.data-action]="a" [disabled]="busy()||transactions.isRunning()||transactions.readInProgress()" (click)="choose(u.unit,a)">{{a}}</button>}
           @empty {<span class="muted text-small">No allowed actions</span>}
         </div></td>}</tr>
       } @empty {<tr><td class="empty-state" [attr.colspan]="readOnly()?4:5">{{units().length===0?'No service units reported by the local manager.':'No services match the filter.'}}</td></tr>}
@@ -92,7 +93,7 @@ interface ServiceLog {timestamp:string;message:string;}
       <h3>Confirm {{s.action}}: {{s.unit}}</h3>
       @if(s.action==='install'){<p>This fixed, named initial installation is for an absent selected package only, not an upgrade or removal. It may add dependencies and start network listeners or services. If safe signed-source dependencies cannot be resolved without upgrades, use authorized local maintenance. Installation is asynchronous; refresh services to verify installed state. There is no guaranteed rollback.</p>}@else {<p>Changes may affect network exposure or running applications. They are audited but are not generally reversible.</p>}
       <label class="checkline"><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)"> I understand and approve this operation.</label>
-      <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()||transactions.isRunning()||(s.action==='install'&&transactions.transactionBlocked())">{{s.action==='install'?'Confirm initial installation':'Apply service operation'}}</button><button type="button" class="button outline" (click)="selection.set(null)">Cancel</button></div>
+      <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()||transactions.isRunning()||transactions.readInProgress()||(s.action==='install'&&transactions.transactionBlocked())">{{s.action==='install'?'Confirm initial installation':'Apply service operation'}}</button><button type="button" class="button outline" (click)="selection.set(null)">Cancel</button></div>
     </div>
   }
   @if(logUnit()){
@@ -105,10 +106,10 @@ interface ServiceLog {timestamp:string;message:string;}
 <wf-apt-catalogue [deploymentMode]="deploymentMode()" [transactionBlocked]="transactions.transactionBlocked()" (previewInstall)="transactions.previewInstall($event)" />`})
 export class ServiceManagementComponent implements OnInit,OnDestroy {
   readonly token=input.required<string>();readonly deploymentMode=input("native");readonly loaded=signal(false);readonly loading=signal(false);readonly responseReadOnly=signal(false);readonly units=signal<ServiceUnit[]>([]);readonly packages=signal<ServicePackage[]>([]);readonly logs=signal<ServiceLog[]>([]);readonly logUnit=signal('');readonly filter=signal('');readonly error=signal('');readonly message=signal('');readonly busy=signal(false);readonly legacyInstallPending=signal(false);readonly acknowledged=signal(false);readonly selection=signal<{unit:string;action:string}|null>(null);
-  private destroyed=false;
+  private destroyed=false;private readonly destroyed$=new Subject<void>();private readonly reads=inject(ServiceReads);
   constructor(private readonly http:HttpClient){}
   ngOnInit():void{void this.refresh();}
-  ngOnDestroy():void{this.destroyed=true;}
+  ngOnDestroy():void{this.destroyed=true;this.destroyed$.next();this.destroyed$.complete();}
   readOnly():boolean{return (!["native","docker-writable-lab"].includes(this.deploymentMode()))||this.responseReadOnly();}
   readonly runtimeFilter=signal('');readonly loadFilter=signal('');readonly bootFilter=signal('');
   readonly sort=signal<UnitSort>(defaultUnitSort);
@@ -125,7 +126,7 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
     if(this.busy()||this.destroyed)return;
     this.busy.set(true);this.loading.set(true);this.loaded.set(false);this.error.set('');this.message.set('');
     this.units.set([]);this.packages.set([]);this.logs.set([]);this.logUnit.set('');this.selection.set(null);
-    try{const data=await firstValueFrom(this.http.get<{units:ServiceUnit[];catalog:ServicePackage[];readOnly?:boolean}>('/api/host/services/inventory'));
+    try{const data=await firstValueFrom(this.reads.read(()=>this.http.get<{units:ServiceUnit[];catalog:ServicePackage[];readOnly?:boolean}>('/api/host/services/inventory')).pipe(takeUntil(this.destroyed$)));
       if(!this.destroyed){this.units.set(data.units);this.packages.set(data.catalog);this.responseReadOnly.set(data.readOnly===true);this.legacyInstallPending.set(false);this.loaded.set(true);}
     }catch(e){this.showError(e);}finally{this.busy.set(false);this.loading.set(false);}
   }
@@ -133,6 +134,6 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
   legacyInstallRunning():boolean{return this.packages().some(x=>x.job.some(state=>['active','activating','deactivating','reloading'].includes(state)));}
   canInstall(p:ServicePackage):boolean{return (p.metadataState==='ready'||(!this.legacyInstall(p)&&p.metadataState===undefined))&&p.installed==='(none)'&&p.candidate!=='(none)'&&p.candidate!=='unknown'&&p.candidate!==''&&!this.legacyInstallPending()&&!this.legacyInstallRunning();}
   choose(unit:string,action:string):void{if(this.readOnly()||!this.loaded()||(action==='install'&&!this.packages().some(p=>p.package===unit&&this.legacyInstall(p)&&p.metadataState==='ready'&&this.canInstall(p))))return;this.selection.set({unit,action});this.acknowledged.set(false);}
-  async apply():Promise<void>{const s=this.selection();if(!s||!this.acknowledged()||this.busy()||this.readOnly()||!this.loaded()||(s.action==='install'&&!this.packages().some(p=>p.package===s.unit&&this.legacyInstall(p)&&p.metadataState==='ready'&&this.canInstall(p))))return;this.busy.set(true);if(s.action==='install')this.legacyInstallPending.set(true);this.error.set('');this.message.set('');try{await firstValueFrom(this.http.post('/api/host/services/action',{...s,acknowledged:true},{headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));if(!this.destroyed){this.selection.set(null);this.message.set('Operation accepted. Verify resulting service or package state.');}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
-  async loadLogs(unit:string):Promise<void>{if(this.busy()||this.destroyed||this.readOnly()||!this.loaded())return;this.busy.set(true);this.error.set('');this.logs.set([]);this.logUnit.set('');try{const result=await firstValueFrom(this.http.get<{entries:ServiceLog[]}>('/api/host/services/logs',{params:{unit}}));if(!this.destroyed){this.logs.set(result.entries);this.logUnit.set(unit);}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
+  async apply():Promise<void>{const s=this.selection();if(!s||!this.acknowledged()||this.reads.reading()||this.busy()||this.readOnly()||!this.loaded()||(s.action==='install'&&!this.packages().some(p=>p.package===s.unit&&this.legacyInstall(p)&&p.metadataState==='ready'&&this.canInstall(p))))return;this.busy.set(true);if(s.action==='install')this.legacyInstallPending.set(true);this.error.set('');this.message.set('');try{await firstValueFrom(this.http.post('/api/host/services/action',{...s,acknowledged:true},{headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));if(!this.destroyed){this.selection.set(null);this.message.set('Operation accepted. Verify resulting service or package state.');}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
+  async loadLogs(unit:string):Promise<void>{if(this.busy()||this.destroyed||this.readOnly()||!this.loaded())return;this.busy.set(true);this.error.set('');this.logs.set([]);this.logUnit.set('');try{const result=await firstValueFrom(this.reads.read(()=>this.http.get<{entries:ServiceLog[]}>('/api/host/services/logs',{params:{unit}})).pipe(takeUntil(this.destroyed$)));if(!this.destroyed){this.logs.set(result.entries);this.logUnit.set(unit);}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
 }

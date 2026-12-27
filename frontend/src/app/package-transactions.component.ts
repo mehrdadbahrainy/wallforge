@@ -1,7 +1,8 @@
-import { Component, OnInit, OnDestroy, ElementRef, ViewChild, computed, input, output, signal } from '@angular/core';
+import { Component, OnInit, OnDestroy, ElementRef, ViewChild, computed, input, output, signal, inject } from '@angular/core';
 import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, Subject, takeUntil } from 'rxjs';
+import { ServiceReads } from './service-reads';
 
 export interface UpgradablePackage {name:string;installedVersion:string;candidateVersion:string;eligible:boolean;blockedReason:string|null;}
 interface UpdatePage {items:UpgradablePackage[];observedAtUtc:string;readOnly:boolean;total:number;nextOffset:number|null;}
@@ -41,7 +42,7 @@ export function packageBytes(value:number|null):string{
   </div>
   @if(!canWrite()){<p class="notice">Read-only environment. You can inspect available update information where supported; package changes are unavailable.</p>}
   @if(externalBusy()){<p role="status" class="notice">A fixed selected package installation is active or its result has not been verified. Refresh services before starting another package operation.</p>}
-  @if(jobError()){<p class="alert" role="alert">{{jobError()}} Package changes remain disabled until job status is verified.</p>}
+  @if(jobError()){<p class="alert" role="alert">{{jobError()}} Package changes remain disabled until current job status is verified. Any shown job is the last observed state.</p>}
   @if(canWrite()){
     <div class="section-toolbar transaction-status">
       <div><h3>Package operation status</h3>
@@ -97,11 +98,11 @@ export function packageBytes(value:number|null):string{
   <form class="package-update-search" (ngSubmit)="search()">
     <div class="filter-field"><label for="packageUpdateQuery">Search installed updates</label><input id="packageUpdateQuery" name="packageUpdateQuery" type="search" maxlength="64" placeholder="Package name" [(ngModel)]="query" [disabled]="listLoading()||planLocked()"></div>
     <button class="button outline" type="submit" [disabled]="listLoading()||planLocked()">{{requested()?'Search updates':'Check available updates'}}</button>
-    <button class="button ghost compact" type="button" (click)="search()" [disabled]="listLoading()||planLocked()||!requested()">Refresh local results</button>
+    <button class="button ghost compact" type="button" (click)="refreshResults()" [disabled]="listLoading()||planLocked()||!requested()">Refresh local results</button>
   </form>
   <p class="text-small muted">Reads the server's existing local APT information; checking does not refresh repositories or download packages.</p>
   @if(listLoading()){<p class="state-message" role="status">Reading installed package updates…</p>}
-  @else if(listError()){<p class="alert" role="alert">{{listError()}}</p>}
+  @else if(listError()){<p class="alert" role="alert">{{listError()}}</p><p class="muted text-small">Update eligibility is unverified. Refresh local results before selecting or confirming updates.</p>}
   @else if(page();as result){
     <div class="section-toolbar update-summary">
       <span class="filter-summary" role="status">{{result.items.length}} on this page · {{result.total}} updates matching search · Observed {{result.observedAtUtc}}</span>
@@ -141,35 +142,37 @@ export class PackageTransactionsComponent implements OnInit,OnDestroy{
   readonly canWrite=computed(()=>this.writeAllowed()&&['native','docker-writable-lab'].includes(this.deploymentMode()));
   readonly page=signal<UpdatePage|null>(null);readonly listLoading=signal(false);readonly listError=signal('');readonly requested=signal(false);
   readonly selected=signal<ReadonlySet<string>>(new Set());readonly maxSelected=MAX_SELECTED;
-  readonly canUpdate=computed(()=>this.canWrite()&&this.page()!==null&&this.page()?.readOnly===false);
+  readonly canUpdate=computed(()=>this.canWrite()&&!this.listError()&&!this.listLoading()&&this.page()!==null&&this.page()?.readOnly===false);
   readonly plan=signal<PackagePlan|null>(null);readonly planLoading=signal(false);readonly planError=signal('');readonly expired=signal(false);readonly ack=signal(false);readonly confirming=signal(false);
   readonly lastRequest=signal<PlanRequest|null>(null);
   readonly job=signal<PackageJob|null>(null);readonly jobLoading=signal(false);readonly jobError=signal('');readonly jobChecked=signal(false);
   readonly isRunning=computed(()=>activeJob(this.job()));
-  readonly canStart=computed(()=>this.canWrite()&&!this.externalBusy()&&this.page()?.readOnly!==true&&this.jobChecked()&&!this.jobError()&&!this.isRunning()&&!this.jobLoading()&&!this.planLoading()&&!this.confirming()&&!this.listLoading());
+  readonly readInProgress=()=>this.reads.reading();
+  readonly canStart=computed(()=>this.canWrite()&&!this.readInProgress()&&!this.externalBusy()&&this.page()?.readOnly!==true&&this.jobChecked()&&!this.jobError()&&!this.isRunning()&&!this.jobLoading()&&!this.planLoading()&&!this.confirming()&&!this.listLoading());
   readonly planLocked=computed(()=>this.plan()?.canConfirm===true&&!this.expired());
   readonly canStartNew=computed(()=>this.canStart()&&!this.planLocked());
   readonly canConfirmPlan=computed(()=>this.canStart()&&this.plan()?.canConfirm===true&&!!this.plan()?.planId&&!this.expired());
-  readonly transactionBlocked=computed(()=>!this.canWrite()||this.externalBusy()||this.page()?.readOnly===true||!this.jobChecked()||!!this.jobError()||this.isRunning()||this.jobLoading()||this.planLoading()||this.confirming()||this.planLocked());
+  readonly transactionBlocked=computed(()=>!this.canWrite()||this.readInProgress()||this.externalBusy()||this.page()?.readOnly===true||!this.jobChecked()||!!this.jobError()||this.isRunning()||this.jobLoading()||this.planLoading()||this.confirming()||this.planLocked());
   readonly bytes=packageBytes;
-  query='';private activeQuery='';private offsets:number[]=[0];private destroyed=false;
+  query='';private activeQuery='';private offsets:number[]=[0];private destroyed=false;private readonly destroyed$=new Subject<void>();private readonly reads=inject(ServiceReads);
   private expiryTimer?:ReturnType<typeof setTimeout>;private jobTimer?:ReturnType<typeof setTimeout>;
   constructor(private readonly http:HttpClient){}
   ngOnInit():void{if(this.canWrite())void this.refreshJob();}
-  ngOnDestroy():void{this.destroyed=true;this.clearExpiry();this.stopPolling();}
+  ngOnDestroy():void{this.destroyed=true;this.destroyed$.next();this.destroyed$.complete();this.clearExpiry();this.stopPolling();}
   private errorText(e:unknown,fallback:string):string{return e instanceof HttpErrorResponse&&typeof e.error?.error==='string'?e.error.error:fallback;}
   private header(){return {headers:{'X-WallForge-CSRF':this.token()},withCredentials:true};}
   private focusPlan():void{const element=this.heading?.nativeElement;element?.focus({preventScroll:true});element?.scrollIntoView({block:'start',behavior:'instant'});}
   search():void{if(this.listLoading()||this.planLocked())return;this.activeQuery=this.query;this.offsets=[0];this.clearSelection();void this.loadPage(0);}
+  refreshResults():void{if(this.listLoading()||this.planLocked()||!this.requested())return;void this.loadPage(this.offsets.at(-1)??0);}
   hasPrevious():boolean{return this.offsets.length>1;}
   next():void{const offset=this.page()?.nextOffset;if(this.listLoading()||this.planLocked()||offset===null||offset===undefined||this.offsets.at(-1)===offset)return;this.offsets.push(offset);void this.loadPage(offset);}
   previous():void{if(this.listLoading()||this.planLocked()||!this.hasPrevious())return;this.offsets.pop();void this.loadPage(this.offsets.at(-1)??0);}
   private async loadPage(offset:number):Promise<void>{
-    this.listLoading.set(true);this.listError.set('');this.requested.set(true);this.page.set(null);
+    this.listLoading.set(true);this.listError.set('');this.requested.set(true);
     const params=new HttpParams().set('q',this.activeQuery).set('limit','20').set('offset',String(offset));
-    try{const result=await firstValueFrom(this.http.get<UpdatePage>(PATH+'/upgradable',{params}));if(this.destroyed)return;if(!validUpdatePage(result)){this.clearSelection();this.listError.set('Invalid or incomplete installed update response. Refresh to retry.');return;}this.page.set(result);
+    try{const result=await firstValueFrom(this.reads.read(()=>this.http.get<UpdatePage>(PATH+'/upgradable',{params})).pipe(takeUntil(this.destroyed$)));if(this.destroyed)return;if(!validUpdatePage(result)){this.listError.set('Invalid or incomplete installed update response. Refresh to retry.');return;}this.page.set(result);
       if(result.readOnly)this.clearSelection();else {const blocked=new Set(result.items.filter(x=>!x.eligible).map(x=>x.name));this.selected.update(old=>new Set([...old].filter(x=>!blocked.has(x))));}
-    }catch(e){if(!this.destroyed){this.clearSelection();this.listError.set(this.errorText(e,'Installed update information unavailable. Refresh to retry.'));}}
+    }catch(e){if(!this.destroyed){this.listError.set(this.errorText(e,'Installed update information unavailable. Refresh to retry.'));}}
     finally{if(!this.destroyed)this.listLoading.set(false);}
   }
   toggle(row:UpgradablePackage,value:boolean):void{if(!this.canUpdate()||!this.canStartNew()||!row.eligible)return;this.selected.update(old=>{const next=new Set(old);if(value&&old.size<MAX_SELECTED)next.add(row.name);else if(!value)next.delete(row.name);return next;});}
@@ -207,9 +210,9 @@ export class PackageTransactionsComponent implements OnInit,OnDestroy{
     if(this.destroyed||!this.canWrite()||this.jobLoading()||this.confirming())return;
     this.stopPolling();this.jobLoading.set(true);this.jobError.set('');
     const wasRunning=this.isRunning();
-    try{const result=await firstValueFrom(this.http.get<PackageJob>(PATH+'/job'));if(this.destroyed)return;if(!validPackageJob(result)){this.jobChecked.set(false);this.jobError.set('Invalid job status response. Refresh job status before changing packages.');return;}this.job.set(result);this.jobChecked.set(true);
+    try{const result=await firstValueFrom(this.reads.read(()=>this.http.get<PackageJob>(PATH+'/job')).pipe(takeUntil(this.destroyed$)));if(this.destroyed)return;if(!validPackageJob(result)){this.jobChecked.set(false);this.jobError.set('Invalid job status response. Refresh job status before changing packages.');return;}this.job.set(result);this.jobChecked.set(true);
       if(activeJob(result))this.jobTimer=setTimeout(()=>void this.refreshJob(),2000);
-      else if(wasRunning){this.operationFinished.emit();if(this.requested())this.search();}
+      else if(wasRunning){this.operationFinished.emit();if(this.requested()){this.offsets=[0];void this.loadPage(0);}}
     }catch(e){if(!this.destroyed){this.jobChecked.set(false);this.jobError.set(this.errorText(e,'Current package operation status unavailable. Refresh job status.'));}}
     finally{if(!this.destroyed)this.jobLoading.set(false);}
   }

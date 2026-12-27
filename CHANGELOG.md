@@ -1,5 +1,10 @@
 # Changelog
 
+## [Development — next local stabilization, unpublished]
+
+### Fixed
+- [#41](https://github.com/mehrdadbahrainy/wallforge/issues/41) scoped UI development: serialize service inventory/journal and package job/update GETs in Services, at most two deferred retries only for exact broker-busy 409, cancel queued/in-flight reads and timers on navigation, preserve selection on retry; do not replay POST preview/confirmation/service mutations. Actual installed acceptance remains pending.
+
 ## [Unreleased — local 0.3.2 integrated candidate]
 
 ### Fixed

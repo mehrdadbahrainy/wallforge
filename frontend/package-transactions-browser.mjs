@@ -10,6 +10,7 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));const browser=await chromiu
 await mkdir(output,{recursive:true});
 try{
  const page=await browser.newPage({viewport:{width:1440,height:900}});let signed=false,role='admin',mode='native',caseMode='normal',planRequests=[],confirmRequests=[],jobReads=0,unexpectedMutation=false;
+ let stressReads=false,gateActive=0,maxGate=0,readCounts={inventory:0,job:0,upgradable:0},readBusy={inventory:0,job:0,upgradable:0};
  let job={jobId:null,state:'none',changes:[],startedAtUtc:null,finishedAtUtc:null,error:null};
  const units=Array.from({length:80},(_,i)=>({unit:'fixture-'+i+'.service',load:'loaded',active:'active',sub:'running',boot:'enabled',actions:[]}));
  const updates=[
@@ -29,6 +30,11 @@ try{
  const resetJob=()=>{job={jobId:null,state:'none',changes:[],startedAtUtc:null,finishedAtUtc:null,error:null};};
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname,method=route.request().method(),body=()=>route.request().postDataJSON(),reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
+  const key=path.endsWith('/services/inventory')?'inventory':path.endsWith('/packages/job')?'job':path.endsWith('/packages/upgradable')?'upgradable':null;
+  if(key){readCounts[key]++;gateActive++;maxGate=Math.max(maxGate,gateActive);}
+  try{
+  if(key&&stressReads)await new Promise(r=>setTimeout(r,80));
+  if(key&&readBusy[key]>0){readBusy[key]--;return await reply(409,{error:'Another firewall request is in progress.'});}
   if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
   if(path.endsWith('/login')){signed=true;return reply(200,{userName:'fixture',role,mode});}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
@@ -38,16 +44,17 @@ try{
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});
   if(path.endsWith('/audit'))return reply(200,[]);
   if(path.endsWith('/changes/pending'))return reply(200,{pending:false});
-  if(path.endsWith('/services/inventory'))return reply(200,{readOnly:mode==='docker-lab',units,catalog:[{package:'nginx',unit:'nginx.service',installed:'(none)',candidate:'1.2',metadataState:'ready',job:['inactive','success']}]});
+  if(path.endsWith('/services/inventory'))return await reply(200,{readOnly:mode==='docker-lab',units,catalog:[{package:'nginx',unit:'nginx.service',installed:'(none)',candidate:'1.2',metadataState:'ready',job:['inactive','success']}]});
   if(path.endsWith('/services/packages'))return reply(200,{query:'',limit:20,items:catalogue,nextCursor:null,cacheVersion:'a'.repeat(64),indexCount:2,oldestIndexUtc:now,newestIndexUtc:now,observedAtUtc:now,readOnly:true});
   if(path.endsWith('/packages/upgradable')){
    const q=url.searchParams.get('q')??'',offset=Number(url.searchParams.get('offset')??0);
-   if(caseMode==='list-unavailable')return reply(503,{error:'Local installed package metadata unavailable'});
+   if(caseMode==='list-unavailable')return await reply(503,{error:'Local installed package metadata unavailable'});
+   if(caseMode==='list-unknown-conflict')return await reply(409,{error:'Different conflict; do not retry'});
    assert.equal(method,'GET');assert.equal(url.searchParams.get('limit'),'20');
    const all=updates.filter(x=>x.name.includes(q));const pageRows=all.slice(offset,offset+3);
-   return reply(200,{items:pageRows,observedAtUtc:now,readOnly:mode==='docker-lab',total:all.length,nextOffset:offset+3<all.length?offset+3:null});
+   return await reply(200,{items:pageRows,observedAtUtc:now,readOnly:mode==='docker-lab',total:all.length,nextOffset:offset+3<all.length?offset+3:null});
   }
-  if(path.endsWith('/packages/job')){jobReads++;assert.equal(method,'GET');return mode==='docker-lab'||role!=='admin'?reply(403,{}):reply(200,job);}
+  if(path.endsWith('/packages/job')){jobReads++;assert.equal(method,'GET');return await (mode==='docker-lab'||role!=='admin'?reply(403,{}):reply(200,job));}
   if(path.endsWith('/packages/plan')){
    assert.equal(method,'POST');assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-token');
    assert.equal(role,'admin');assert.notEqual(mode,'docker-lab');const req=body();planRequests.push(req);
@@ -64,6 +71,7 @@ try{
   }
   if(method!=='GET')unexpectedMutation=true;
   return reply(404,{});
+  }finally{if(key)gateActive--;}
  });
  const button=name=>page.getByRole('button',{name,exact:true});
  const section=page.locator('section.package-transactions'),updatesTable=page.getByRole('region',{name:'Installed package updates table'}),planTable=page.getByRole('region',{name:'APT transaction plan'});
@@ -75,7 +83,7 @@ try{
  async function planReady(){await page.getByRole('heading',{name:/Review .* plan/}).waitFor();await planTable.waitFor();}
  async function acknowledge(){await section.getByLabel(/I reviewed all requested/).check();}
  async function shot(name){await page.screenshot({path:resolve(output,name+'.png'),animations:'disabled'});}
- await page.goto('http://127.0.0.1:'+server.address().port);await login();await services();await readyJob();
+ await page.goto('http://127.0.0.1:'+server.address().port);await login();stressReads=true;readBusy.inventory=1;readBusy.job=1;await services();await readyJob();assert.equal(readCounts.inventory,2);assert.equal(readCounts.job,2);assert.equal(maxGate,1,'Initial inventory + package job must serialize');stressReads=false;
  await page.getByRole('link',{name:'Package updates',exact:true}).first().focus();await page.getByRole('link',{name:'Package updates',exact:true}).first().press('Enter');
  await page.waitForFunction(()=>document.activeElement?.id==='package-updates'&&scrollY===0);
  await showList();await updatesTable.getByRole('cell',{name:'held-tool',exact:true}).waitFor();assert.equal(await updatesTable.getByRole('checkbox',{name:'Select held-tool'}).isEnabled(),false);
@@ -89,8 +97,10 @@ try{
  job={...job,state:'failed',finishedAtUtc:now,error:'Package script failed; inspect dpkg',changes:job.changes.map((c,i)=>({...c,observedVersion:i===0?c.candidateVersion:null,verification:i===0?'matched':'unverified'}))};await button('Refresh job status').click();await section.getByText(/Job did not complete successfully/).waitFor();await section.getByText(/Observed: 2.0 · Verified match/).first().waitFor();await section.getByText(/Observed: Unknown · Unverified/).first().waitFor();await shot('04-failed-job-observed');
  await showList();await page.getByLabel('Search installed updates').fill('held');await button('Search updates').click();await section.getByText(/1 on this page · 1 updates matching search/).waitFor();await updatesTable.getByText('held-tool',{exact:true}).waitFor();assert.equal(await updatesTable.getByRole('row').count(),2);
  caseMode='blocked';await button('Preview all eligible updates').click();await section.getByText('Blocked packages / conditions',{exact:true}).waitFor();assert.deepEqual(planRequests.at(-1),{operation:'upgrade',selection:'all',packages:[]});assert.equal(await button('Confirm package changes').count(),0);await shot('05-blocked-all');await button('Close preview').click();caseMode='no-op';await button('Preview all eligible updates').click();await section.getByText('No eligible package changes were found for this request.',{exact:true}).waitFor();assert.equal(await button('Confirm package changes').count(),0);await button('Close preview').click();
- caseMode='all-safe';await button('Preview all eligible updates').click();await planReady();await section.getByText(/These exclusions will not be changed by this plan/).waitFor();await planTable.getByRole('cell',{name:'alpha',exact:true}).waitFor();assert.equal(await planTable.getByRole('cell',{name:'held-tool',exact:true}).count(),0);await acknowledge();await button('Confirm package changes').click();await section.getByText('running',{exact:true}).waitFor();job={...job,state:'succeeded',finishedAtUtc:now};await button('Refresh job status').click();await section.getByText(/Package job reports success/).waitFor();
+ caseMode='all-safe';await button('Preview all eligible updates').click();await planReady();await section.getByText(/These exclusions will not be changed by this plan/).waitFor();await planTable.getByRole('cell',{name:'alpha',exact:true}).waitFor();assert.equal(await planTable.getByRole('cell',{name:'held-tool',exact:true}).count(),0);await acknowledge();await button('Confirm package changes').click();await section.getByText('running',{exact:true}).waitFor();job={...job,state:'succeeded',finishedAtUtc:now};const beforeTerminalReads=readCounts.upgradable;const beforeTerminalMutations=confirmRequests.length;stressReads=true;readBusy.upgradable=2;await button('Refresh job status').click();await section.getByText(/Package job reports success/).waitFor();await updatesTable.waitFor();assert.equal(readCounts.upgradable-beforeTerminalReads,3);assert.equal(confirmRequests.length,beforeTerminalMutations,'No mutation retry during automatic list contention');assert.equal(maxGate,1,'Post-transaction inventory and updates must serialize');stressReads=false;
  await page.getByLabel('Search installed updates').fill('alpha');await button('Search updates').click();await updatesTable.getByText('alpha',{exact:true}).waitFor();
+ await selected('alpha');const beforeExhaust=readCounts.upgradable;readBusy.upgradable=3;await section.getByRole('button',{name:'Refresh local results',exact:true}).click();await section.getByText('Another firewall request is in progress.',{exact:true}).waitFor();assert.equal(readCounts.upgradable-beforeExhaust,3);assert.equal(await updatesTable.count(),0);assert.equal(await button('Confirm package changes').count(),0);await section.getByRole('button',{name:'Refresh local results',exact:true}).click();await updatesTable.waitFor();await section.getByText('1 selected across pages (maximum 100)',{exact:true}).waitFor();assert.equal(await updatesTable.getByRole('checkbox',{name:'Select alpha'}).isChecked(),true);
+ const unknownBefore=readCounts.upgradable;caseMode='list-unknown-conflict';await section.getByRole('button',{name:'Refresh local results',exact:true}).click();await section.getByText('Different conflict; do not retry',{exact:true}).waitFor();assert.equal(readCounts.upgradable-unknownBefore,1);caseMode='normal';await section.getByRole('button',{name:'Refresh local results',exact:true}).click();await updatesTable.waitFor();await button('Clear selection').click();
  caseMode='expired';await updatesTable.getByRole('button',{name:'Preview update alpha',exact:true}).click();await planReady();await section.getByText('This plan has expired. Create a fresh preview.',{exact:true}).waitFor();assert.equal(await button('Confirm package changes').count(),0);await shot('06-expired');
  caseMode='malformed';await button('Create fresh preview').click();await section.getByText(/Invalid or incomplete package plan response/).waitFor();assert.equal(await button('Confirm package changes').count(),0);
  caseMode='conflict';await button('Create fresh preview').click();await planReady();await acknowledge();await button('Confirm package changes').click();await section.getByText('Plan changed. Create a fresh preview.',{exact:true}).waitFor();assert.equal(await button('Confirm package changes').count(),0);await shot('07-conflict');
@@ -100,8 +110,10 @@ try{
  await page.setViewportSize({width:320,height:700});await page.getByRole('heading',{name:'Review installation plan'}).scrollIntoViewIfNeeded();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));await shot('10-small-mobile-plan');
  await page.setViewportSize({width:1280,height:800});await acknowledge();await button('Confirm package changes').click();await section.getByText('running',{exact:true}).waitFor();job={...job,state:'succeeded',finishedAtUtc:now};await button('Refresh job status').click();await section.getByText(/Package job reports success/).waitFor();
  caseMode='list-unavailable';await button('Refresh local results').first().click();await section.getByText('Local installed package metadata unavailable',{exact:true}).waitFor();assert.equal(await updatesTable.count(),0);await shot('11-unavailable');
+ // Cancel a retry on navigation; no read retries after leaving, and no mutation replay.
+ caseMode='normal';readBusy.job=3;const beforeRetry=readCounts.job;const beforeCancelMutations=confirmRequests.length;const firstBusy=page.waitForResponse(r=>r.url().endsWith('/packages/job')&&r.status()===409);await button('Refresh job status').click();await firstBusy;await button('Overview').click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await page.waitForTimeout(1200);assert.equal(readCounts.job-beforeRetry,1);assert.equal(confirmRequests.length,beforeCancelMutations);readBusy.job=0;
  // Actual browser preview/discard lifecycle regression with warmup and repeated component recreation.
- caseMode='normal';await button('Overview').click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await services();await section.getByText(/Package job reports success/).waitFor();
+ caseMode='normal';await services();await section.getByText(/Package job reports success/).waitFor();await button('Overview').click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await services();await section.getByText(/Package job reports success/).waitFor();
  const cdp=await page.context().newCDPSession(page);await cdp.send('Performance.enable');const durations=[];
  async function sample(){await cdp.send('HeapProfiler.collectGarbage');await cdp.send('HeapProfiler.collectGarbage');const {metrics}=await cdp.send('Performance.getMetrics');return {heap:metrics.find(x=>x.name==='JSHeapUsedSize').value,...await cdp.send('Memory.getDOMCounters')};}
  let baseline,finish;
@@ -120,6 +132,6 @@ try{
  await button('Sign out').click();role='viewer';await login();assert.equal(await button('Services').count(),0);assert.equal(await page.getByRole('heading',{name:'Installed package updates'}).count(),0);
  assert.equal(unexpectedMutation,false);assert.equal(confirmRequests.length,4,'Only explicit approved confirmation requests sent (selected, eligible-all, conflict, install)');
  await writeFile(resolve(output,'report.json'),JSON.stringify({scope:'Actual Chromium with synthetic API contracts, no real package operation',plans:planRequests.length,confirmationRequests:confirmRequests.length,jobReads,scenes:12,lifecycle},null,2));
- console.log('PASS package update/install transaction preview, selected/all/blocked, reload job, expiry/conflict/malformed, read-only/viewer, keyboard/mobile and no direct mutation');
+ console.log('PASS package transaction and bounded serialized read-only recovery, known contention/exhaustion/cancellation, selected/all/blocked, role/keyboard/mobile and no mutation replay');
  await page.close();
 }finally{await browser.close();await new Promise(r=>server.close(r));}
