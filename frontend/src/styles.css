@@ -53,6 +53,8 @@
     margin:0 auto;
     overflow:auto;
     overscroll-behavior:contain;
+    /* Preserve explicit route scroll reset when Angular replaces long views. */
+    overflow-anchor:none;
   }
 }
 .content:focus-visible { outline:2px solid #ff8a55; outline-offset:-3px; }

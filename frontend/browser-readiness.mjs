@@ -83,7 +83,7 @@ try {
     await page.getByRole('button',{name:role==='admin'?'Activity':'Local users',exact:true}).focus();
     assert.ok(await nav.evaluate(e=>e.scrollTop>0),'Focused navigation action must become visible');
     await page.setViewportSize({width:1280,height:800});
-    if(role==='admin'){await page.getByRole('button',{name:'Activity'}).click();await page.getByRole('heading',{name:/Recent events/}).waitFor();assert.ok(audits>0);assert.equal(await main.evaluate(e=>e.scrollTop),0,'New long page starts at its top');}
+    if(role==='admin'){await page.getByRole('button',{name:'Activity'}).click();await page.getByRole('heading',{name:/Recent events/}).waitFor();assert.ok(audits>0);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));assert.equal(await main.evaluate(e=>e.scrollTop),0,'New long page starts at its top after render');}
     else {assert.equal(await page.getByRole('button',{name:'Activity'}).count(),0);assert.equal(audits,0);}
     await page.setViewportSize({width:390,height:844});
     await page.getByRole('button',{name:'Local users'}).click();
