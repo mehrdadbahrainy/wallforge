@@ -50,7 +50,7 @@ builder.Services.AddAuthentication("WallForgeCookie").AddCookie("WallForgeCookie
     options.Cookie.SameSite = SameSiteMode.Strict;
     options.Cookie.Path = "/";
     options.SlidingExpiration = false;
-    options.ExpireTimeSpan = TimeSpan.FromMinutes(20);
+    options.ExpireTimeSpan = SessionMetadata.Lifetime;
     options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = 401; return Task.CompletedTask; };
     options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = 403; return Task.CompletedTask; };
 });
@@ -124,19 +124,24 @@ app.MapPost("/api/auth/login", async (
     }
     var principal = new ClaimsPrincipal(new ClaimsIdentity(
         new[] { new Claim(ClaimTypes.Name, input.UserName) }, "WallForgeCookie"));
-    await context.SignInAsync("WallForgeCookie", principal);
+    // Cookie ticket timestamps are serialized at whole-second precision.
+    var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    var properties = new AuthenticationProperties { IssuedUtc = now, ExpiresUtc = now + SessionMetadata.Lifetime, AllowRefresh = false };
+    await context.SignInAsync("WallForgeCookie", principal, properties);
     audit.Record("login", input.UserName);
     context.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(new UserSession(input.UserName, role, mode.Name));
+    return Results.Ok(new UserSession(input.UserName, role, mode.Name, now, now + SessionMetadata.Lifetime, DateTimeOffset.UtcNow));
 }).RequireRateLimiting("login");
 
 var session = app.MapGroup("/api").RequireAuthorization();
 session.AddEndpointFilter(SessionRoleFilter.InvokeAsync);
 
-session.MapGet("/auth/me", (HttpContext context, DeploymentMode mode) =>
+session.MapGet("/auth/me", async (HttpContext context, DeploymentMode mode) =>
 {
     context.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(new UserSession(context.User.Identity!.Name!, (string)context.Items["wallforge-role"]!, mode.Name));
+    var ticket = await context.AuthenticateAsync("WallForgeCookie");
+    var metadata = SessionMetadata.FromTicket(context.User.Identity!.Name!, (string)context.Items["wallforge-role"]!, mode.Name, ticket.Properties, DateTimeOffset.UtcNow);
+    return metadata is null ? Results.Unauthorized() : Results.Ok(metadata);
 });
 
 session.MapPost("/auth/logout", async (HttpContext context, IAntiforgery antiforgery, AuditStore audit) =>
@@ -174,5 +179,5 @@ app.MapFallbackToFile("index.html");
 app.Run();
 
 public sealed record LoginRequest(string UserName, string Password);
-public sealed record UserSession(string UserName, string Role, string Mode);
+public sealed record UserSession(string UserName, string Role, string Mode, DateTimeOffset IssuedAtUtc, DateTimeOffset ExpiresAtUtc, DateTimeOffset ServerTimeUtc);
 public partial class Program { }

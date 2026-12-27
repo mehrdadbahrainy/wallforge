@@ -1,3 +1,5 @@
+import { fixtureSession, refreshFixtureClock } from './session-test-fixture.mjs';
+let authenticationFixture;
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -18,10 +20,10 @@ try{
   const path=new URL(route.request().url()).pathname;const body=()=>route.request().postDataJSON();
   const reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
   if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
-  if(path.endsWith('/login')){signed=true;return reply(200,{userName:'fixture',role,mode});}
+  if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(path.endsWith('/me'))return reply(200,{userName:'fixture',role,mode});
+  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
   if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:pending?after:before,error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});
   if(path.endsWith('/audit'))return reply(role==='admin'?200:403,[]);

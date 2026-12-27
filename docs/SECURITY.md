@@ -22,7 +22,7 @@ This page retains the actual v0.1 read-only model. v0.2 adds a separate root-own
 - Root and service account sign-in denied regardless of password.
 - Missing Linux group = no session, even if PAM accepts the account.
 - Revalidate local group membership for **every** authenticated API operation.
-- Cookie: Secure, HttpOnly, SameSite=Strict, session expiry after 20 minutes, no sliding renewal.
+- Cookie: Secure, HttpOnly, SameSite=Strict, absolute session expiry 20 minutes after login, no sliding renewal or refresh token. The client shows remaining time and warns during the last two minutes. Authenticated status checks every 15 seconds (and on relevant browser wake) do not extend the session. Expiry or an authenticated API returning 401 immediately clears protected client state and returns to login; an unavailable verification connection locks management until reverified; 403 means permission denied, not expiry. Cross-tab changes trigger verification without sharing credentials. A completed server operation is not undone by login expiry; unconfirmed firewall changes recover independently, and no mutation is retried automatically.
 - All present POST routes (login and logout) require explicit antiforgery header.
 - Login limited to five attempts per minute per remote IP. Avoid changing reverse-proxy forwarded-header trust without review.
 - No host-state mutation endpoints. Role 'admin' in this release only expands read-only audit visibility.

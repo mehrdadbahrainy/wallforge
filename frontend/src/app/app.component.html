@@ -9,7 +9,7 @@
       @if (session(); as user) {
         <div class="account">
           <span class="account-avatar" aria-hidden="true">{{ user.userName.slice(0, 1).toUpperCase() }}</span>
-          <div class="account-details"><strong class="account-name" [title]="user.userName">{{ user.userName }}</strong><span class="account-role">{{ user.role === 'admin' ? 'Administrator' : 'Viewer' }}</span></div>
+          <div class="account-details"><strong class="account-name" [title]="user.userName">{{ user.userName }}</strong><span class="account-role">{{ user.role === 'admin' ? 'Administrator' : 'Viewer' }}</span><span class="account-expiry" [class.session-warning]="lifecycle.warning()" [title]="user.expiresAtUtc">{{ lifecycle.status() }}</span></div>
           <button type="button" class="button ghost sign-out" (click)="logout()">Sign out</button>
         </div>
       } @else {
@@ -32,6 +32,15 @@
         <p class="hint">v0.3.3 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
       </form>
     </main>
+  } @else if (!lifecycle.verified()) {
+    <main class="center">
+      <section class="login" aria-labelledby="session-locked-heading">
+        <h1 id="session-locked-heading">Session verification required</h1>
+        <p role="status">{{ lifecycle.message() }}</p>
+        <button type="button" class="button primary" (click)="lifecycle.verify()" [disabled]="lifecycle.checking()">{{ lifecycle.checking() ? 'Checking…' : 'Retry session check' }}</button>
+        @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
+      </section>
+    </main>
   } @else {
     <div class="workspace">
       <nav class="sidebar" aria-label="Main navigation">
@@ -51,6 +60,7 @@
           <h1 id="page-title">{{ currentView()==='overview' ? 'Overview' : currentView()==='firewall' ? 'Firewall' : currentView()==='users' ? 'Local users' : currentView()==='services' ? 'Services' : 'Activity' }}</h1>
           <p class="muted">{{session()?.mode==='docker-writable-lab'?'Manage only this isolated disposable Ubuntu container. The Docker host is not managed.':session()?.mode==='docker-lab'?'Inspect local container inventory in read-only mode.':session()?.mode==='restricted'?'Inspect available local data. Native administrative operations are unavailable in this environment.':currentView()==='overview'?'Current local host status and your access level.':currentView()==='firewall'?'Inspect UFW rules. Any enabled administrative change requires Safe Apply.':currentView()==='users'?'Inspect local Linux accounts and group membership.':currentView()==='services'?'Inspect systemd runtime and boot policy, selected packages and allowed operations.':'Review recent events and persistent firewall audit where available.'}}</p>
           </div>@if(currentView()!=='services'){<button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button>}</div>
+        @if (lifecycle.warning()) { <p class="notice session-warning" role="status">Your session ends soon. Sign in again when it expires. Finish or safely roll back any pending changes; unconfirmed firewall changes recover independently.</p> }
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
         @if (currentView()==='overview') {
           <h2 class="section-title">Host snapshot</h2>

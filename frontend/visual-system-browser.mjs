@@ -1,3 +1,5 @@
+import { fixtureSession, refreshFixtureClock } from './session-test-fixture.mjs';
+let authenticationFixture;
 // Sanctioned synthetic visual/contrast acceptance: no production credentials,
 // host services, or mutations. The HTTP contracts below are fixtures only.
 import { chromium } from 'playwright';
@@ -29,10 +31,10 @@ try {
   const p=new URL(route.request().url()).pathname;
   const reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
   if(p.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
-  if(p.endsWith('/login')){if(deny)return reply(401,{});signed=true;return reply(200,{userName:'review-admin',role,mode});}
+  if(p.endsWith('/login')){if(deny)return reply(401,{});signed=true;authenticationFixture=fixtureSession('review-admin',role,mode);return reply(200,authenticationFixture);}
   if(p.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(p.endsWith('/me'))return reply(200,{userName:'review-admin',role,mode});
+  if(p.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
   if(p.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules,error:null});
   if(p.endsWith('/users'))return reply(200,{users,groups});
   if(p.endsWith('/audit'))return reply(role==='admin'?200:403,audit);

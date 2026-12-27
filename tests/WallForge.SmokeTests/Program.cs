@@ -14,6 +14,18 @@ void Verify(bool condition, string message)
     count++;
 }
 
+var metadataNow = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+Microsoft.AspNetCore.Authentication.AuthenticationProperties Ticket(DateTimeOffset? issued, DateTimeOffset? expires) =>
+    new() { IssuedUtc = issued, ExpiresUtc = expires };
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", null, metadataNow) is null, "session metadata rejects missing ticket");
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(null, metadataNow.AddMinutes(1)), metadataNow) is null, "session metadata requires issue time");
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow, null), metadataNow) is null, "session metadata requires expiry");
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow.AddSeconds(1), metadataNow.AddMinutes(1)), metadataNow) is null, "session metadata rejects future issue");
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow.AddMinutes(-20), metadataNow), metadataNow) is null, "session expiry exact boundary");
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow, metadataNow.AddMinutes(21)), metadataNow) is null, "session lifetime cannot exceed fixed policy");
+var metadata = SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow, metadataNow.AddMinutes(20)), metadataNow);
+Verify(metadata is not null && metadata.ExpiresAtUtc - metadata.IssuedAtUtc == TimeSpan.FromMinutes(20), "session metadata preserves fixed policy");
+
 if (args.Contains("--platform-coverage"))
 {
     Verify(!DeploymentMode.HasLabAttestation("unused-fixture"), "Windows never accepts a Linux Docker attestation");
@@ -305,11 +317,11 @@ try
         BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = false
     });
     var options = host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
-    string Cookie(string name)
+    string Cookie(string name, int minutes = 5)
     {
         var identity = new System.Security.Claims.ClaimsIdentity(
             new[] { new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, name) }, "WallForgeCookie");
-        var props = new Microsoft.AspNetCore.Authentication.AuthenticationProperties { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(5) };
+        var props = new Microsoft.AspNetCore.Authentication.AuthenticationProperties { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(minutes) };
         return "__Host-wallforge-session=" + options.TicketDataFormat.Protect(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(new System.Security.Claims.ClaimsPrincipal(identity), props, "WallForgeCookie"));
     }
     async Task<HttpResponseMessage> Send(string path, string name, HttpMethod? method = null)
@@ -317,6 +329,12 @@ try
         using var req = new HttpRequestMessage(method ?? HttpMethod.Get, path);
         req.Headers.TryAddWithoutValidation("Cookie", Cookie(name));
         return await client.SendAsync(req);
+    }
+    using (var malformed = new HttpRequestMessage(HttpMethod.Get, "/api/auth/me"))
+    {
+        malformed.Headers.TryAddWithoutValidation("Cookie", Cookie("alex", 21));
+        using var rejected = await client.SendAsync(malformed);
+        Verify(rejected.StatusCode == System.Net.HttpStatusCode.Unauthorized, "me rejects overlong authenticated ticket");
     }
     foreach (var name in new[] { "alex", "bob" })
     {
@@ -510,10 +528,19 @@ if (Environment.GetEnvironmentVariable("WF_REAL_PAM_TEST") == "1")
     using var loginResponse = await realClient.PostAsync("/api/auth/login", loginBody);
     Verify(loginResponse.StatusCode == System.Net.HttpStatusCode.OK, "real PAM HTTP login succeeds");
     Verify(loginResponse.Headers.GetValues("Set-Cookie").Any(x => x.StartsWith("__Host-wallforge-session=", StringComparison.Ordinal) && x.Contains("secure", StringComparison.OrdinalIgnoreCase) && x.Contains("httponly", StringComparison.OrdinalIgnoreCase)), "real login issues secure session");
+    using var loginJson = JsonDocument.Parse(await loginResponse.Content.ReadAsStringAsync());
     using var me = await realClient.GetAsync("/api/auth/me");
     Verify(me.IsSuccessStatusCode, "real login session accepted");
     using var meJson = System.Text.Json.JsonDocument.Parse(await me.Content.ReadAsStringAsync());
     Verify(meJson.RootElement.GetProperty("role").GetString() == "admin", "real account role is admin");
+    var loginExpiry = loginJson.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset();
+    Verify(loginExpiry - loginJson.RootElement.GetProperty("issuedAtUtc").GetDateTimeOffset() == TimeSpan.FromMinutes(20), "real login advertises fixed maximum lifetime");
+    Verify(meJson.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset() == loginExpiry &&
+        meJson.RootElement.GetProperty("issuedAtUtc").GetDateTimeOffset() == loginJson.RootElement.GetProperty("issuedAtUtc").GetDateTimeOffset(), "real me retains ticket timestamps");
+    Verify(!me.Headers.Contains("Set-Cookie") && me.Headers.CacheControl?.NoStore == true, "me neither renews nor caches session");
+    using var laterMe = await realClient.GetAsync("/api/auth/me");
+    using var laterJson = JsonDocument.Parse(await laterMe.Content.ReadAsStringAsync());
+    Verify(laterJson.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset() == loginExpiry && !laterMe.Headers.Contains("Set-Cookie"), "repeated me does not slide expiry");
     var snapshot = await new UfwInspector().GetStatusAsync(CancellationToken.None);
     Verify(snapshot.Available, "real UFW status read succeeds");
     Verify(snapshot.Status == "active" || snapshot.Status == "inactive", "real UFW status recognized");
