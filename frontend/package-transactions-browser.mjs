@@ -27,7 +27,7 @@ try{
  {name:'ufw',description:'Firewall',installedState:'installed',installedVersion:'1.0',candidateState:'available',candidateVersion:'1.1',installationSupported:true,serviceEvidence:'installed-package-file-list',units:['ufw.service'],unitsTruncated:false},
  {name:'mystery',description:'Unknown metadata',installedState:'unknown',installedVersion:null,candidateState:'available',candidateVersion:'3.0',installationSupported:false,serviceEvidence:'unknown',units:[],unitsTruncated:false}
  ];
- const now='2026-12-27T12:00:00Z';let currentPlan=null;
+ const now='2026-12-27T12:00:00Z';let currentPlan=null,releaseSlowPlan=null;
  const change=(name,action,requested=true)=>({name,action,installedVersion:action==='install'?null:'1.0',candidateVersion:'2.0',origin:'Ubuntu noble-updates · verified source',requested});
  const resetJob=()=>{job={jobId:null,state:'none',changes:[],startedAtUtc:null,finishedAtUtc:null,error:null};};
  await page.route('**/api/**',async route=>{
@@ -63,6 +63,7 @@ try{
    const blocked=caseMode==='blocked'||caseMode==='no-op'||(req.selection==='all'&&caseMode!=='all-safe'),names=caseMode==='no-op'?[]:req.selection==='all'?updates.filter(x=>x.eligible).map(x=>x.name):req.packages;
    currentPlan={operation:req.operation,planId:blocked?null:'plan-'+planRequests.length,expiresAtUtc:blocked?null:new Date(Date.now()+(caseMode==='expired'?500:120000)).toISOString(),requested:names,changes:blocked?[]:[...names.map(n=>change(n,req.operation)),change('dependency-lib','install',false)],blocked:caseMode==='no-op'?[]:blocked?[{name:'critical-runtime',reason:'Protected dependency would be affected'}]:caseMode==='all-safe'?[{name:'held-tool',reason:'Held package excluded'},{name:'critical-runtime',reason:'Protected package excluded'}]:[],downloadBytes:1048576,additionalDiskBytes:null,restartRisk:'APT maintainer scripts may restart services; check reachability.',warning:'Review exact request and dependency changes.',canConfirm:!blocked};
    if(caseMode==='malformed')currentPlan={...currentPlan,changes:[{...change('danger','upgrade'),action:'remove'}]};
+   if(caseMode==='slow-plan'){const saved=currentPlan;await new Promise(r=>releaseSlowPlan=r);return reply(200,saved).catch(()=>{});}
    return reply(200,currentPlan);
   }
   if(path.endsWith('/packages/confirm')){
@@ -105,11 +106,30 @@ try{
  const unknownBefore=readCounts.upgradable;caseMode='list-unknown-conflict';await section.getByRole('button',{name:'Refresh local results',exact:true}).click();await section.getByText('Different conflict; do not retry',{exact:true}).waitFor();assert.equal(readCounts.upgradable-unknownBefore,1);caseMode='normal';await section.getByRole('button',{name:'Refresh local results',exact:true}).click();await updatesTable.waitFor();await button('Clear selection').click();
  caseMode='expired';await updatesTable.getByRole('button',{name:'Preview update alpha',exact:true}).click();await planReady();await section.getByText('This plan has expired. Create a fresh preview.',{exact:true}).waitFor();assert.equal(await button('Confirm package changes').count(),0);await shot('06-expired');
  caseMode='malformed';await button('Create fresh preview').click();await section.getByText(/Invalid or incomplete package plan response/).waitFor();assert.equal(await button('Confirm package changes').count(),0);
- caseMode='conflict';await button('Create fresh preview').click();await planReady();await acknowledge();await button('Confirm package changes').click();await section.getByText('Plan changed. Create a fresh preview.',{exact:true}).waitFor();assert.equal(await button('Confirm package changes').count(),0);await shot('07-conflict');
+ caseMode='conflict';await button('Create fresh preview').click();await planReady();await acknowledge();await button('Confirm package changes').click();await section.getByText('Plan changed. Create a fresh preview.',{exact:true}).waitFor();assert.equal(await button('Confirm package changes').count(),0);await shot('07-conflict');await button('Close preview').click();
  caseMode='normal';await page.getByRole('link',{name:'APT catalogue',exact:true}).click();await button('Browse packages').click();const catalogueTable=page.getByRole('region',{name:'APT package catalogue table'});await catalogueTable.waitFor();assert.equal(await catalogueTable.getByRole('button',{name:'Preview install mystery'}).count(),0);assert.equal(await catalogueTable.getByRole('button',{name:'Preview install ufw'}).count(),0);await shot('08-catalogue');
- await catalogueTable.getByRole('button',{name:'Preview install curl',exact:true}).click();await planReady();assert.deepEqual(planRequests.at(-1),{operation:'install',selection:'selected',packages:['curl']});await page.waitForFunction(()=>document.activeElement?.id==='package-updates'&&scrollY===0);
+ const curlTrigger=catalogueTable.getByRole('button',{name:'Preview install curl',exact:true});
+ caseMode='slow-plan';await curlTrigger.click();
+ const loadingModal=page.getByRole('dialog',{name:'Review installation plan'});await loadingModal.getByText('Generating a read-only APT plan. No package changes are being made.').waitFor();
+ while(!releaseSlowPlan)await new Promise(r=>setTimeout(r,10));
+ const beforeLoadingCancel=confirmRequests.length;await page.keyboard.press('Escape');await loadingModal.waitFor({state:'hidden'});
+ await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Preview install curl');
+ caseMode='normal';releaseSlowPlan();await page.waitForTimeout(100);assert.equal(await loadingModal.isVisible(),false);assert.equal(confirmRequests.length,beforeLoadingCancel);
+ await curlTrigger.scrollIntoViewIfNeeded();
+ const beforeScroll=await page.locator('main.content').evaluate(e=>e.scrollTop);
+ await curlTrigger.click();await planReady();assert.deepEqual(planRequests.at(-1),{operation:'install',selection:'selected',packages:['curl']});
+ const modal=page.getByRole('dialog',{name:'Review installation plan'});
+ assert.equal(await modal.isVisible(),true);assert.ok(await modal.evaluate(e=>e.matches(':modal')));
+ await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Close package review'&&scrollY===0);
+ assert.ok(Math.abs((await page.locator('main.content').evaluate(e=>e.scrollTop))-beforeScroll)<2,'Opening plan must not jump the background');
+ assert.equal(await modal.getByText('curl',{exact:true}).first().isVisible(),true);
+ await modal.getByRole('button',{name:'Discard preview'}).focus();await page.keyboard.press('Tab');assert.equal(await modal.getByRole('button',{name:'Close package review'}).evaluate(e=>e===document.activeElement),true);await page.keyboard.press('Shift+Tab');assert.equal(await modal.getByRole('button',{name:'Discard preview'}).evaluate(e=>e===document.activeElement),true);
+ const beforeEscape=confirmRequests.length;await page.keyboard.press('Escape');await modal.waitFor({state:'hidden'});
+ await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Preview install curl');
+ assert.equal(confirmRequests.length,beforeEscape);
+ await curlTrigger.click();await planReady();
  await page.setViewportSize({width:390,height:844});await page.getByRole('heading',{name:'Review installation plan'}).scrollIntoViewIfNeeded();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));await shot('09-mobile-plan');
- await page.setViewportSize({width:320,height:700});await page.getByRole('heading',{name:'Review installation plan'}).scrollIntoViewIfNeeded();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));await shot('10-small-mobile-plan');
+ await page.setViewportSize({width:320,height:700});await page.getByRole('heading',{name:'Review installation plan'}).scrollIntoViewIfNeeded();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));await shot('10-small-mobile-plan');assert.ok(await modal.getByRole('button',{name:'Confirm package changes'}).evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight+1;}),'Confirm must remain visible on 320px mobile');
  await page.setViewportSize({width:1280,height:800});await acknowledge();await button('Confirm package changes').click();await section.getByText('running',{exact:true}).waitFor();job={...job,state:'succeeded',finishedAtUtc:now};await button('Refresh job status').click();await section.getByText(/Package job reports success/).waitFor();
  caseMode='list-unavailable';await button('Refresh local results').first().click();await section.getByText('Local installed package metadata unavailable',{exact:true}).waitFor();assert.equal(await updatesTable.count(),0);await shot('11-unavailable');
  // Cancel a retry on navigation; no read retries after leaving, and no mutation replay.

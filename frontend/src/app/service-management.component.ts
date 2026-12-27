@@ -19,7 +19,7 @@ interface ServicePackage {package:string;unit:string;installed:string;candidate:
   @if(readOnly()){<p class="notice">Read-only environment. Inventory describes the local container only; service changes, package installation and journal access are unavailable.</p>}
   @else {<p class="muted">Inventory distinguishes current runtime state and boot policy. Only selected non-critical lifecycle operations are allowed. SSH stop/restart/disable and WallForge/system services are protected. UFW enable or disable is in Firewall Safe Apply.</p>}
   @if(transactions.isRunning()){<p class="notice warning" role="status">Package operation running. Service changes are temporarily unavailable; inventory and logs remain readable.</p>}
-  @if(error()){<p role="alert" class="alert">{{error()}}</p>}
+  @if(error()&&!actionError()){<p role="alert" class="alert">{{error()}}</p>}
   @if(message()){<p role="status" class="state-message success">{{message()}}</p>}
   @if(loading()){<p role="status" class="state-message">Reading service inventory…</p>}
   @else if(!loaded()){<p class="state-message">No service information is available. Refresh to retry.</p>}
@@ -35,7 +35,7 @@ interface ServicePackage {package:string;unit:string;installed:string;candidate:
           @if(p.metadataState==='retryable'){<p class="muted text-small" role="status">Package metadata is temporarily unavailable. Refresh after the package operation.</p>}
           @else if(p.metadataState==='unavailable'){<p class="muted text-small" role="status">Package metadata unavailable. Inspect local APT.</p>}</td>
         @if(!readOnly()){<td>{{p.job.join(' / ')}}</td><td><div class="action-group">
-          @if(canInstall(p)){@if(legacyInstall(p)){<button type="button" class="button outline compact" [disabled]="busy()||transactions.transactionBlocked()" (click)="choose(p.package,'install')">{{p.package==='ufw'?'Install UFW':'Install OpenSSH Server'}}</button><span class="text-small muted">Fixed initial install only</span>}@else {<button type="button" class="button outline compact" [disabled]="busy()||transactions.transactionBlocked()" (click)="transactions.previewInstall(p.package)">Preview install</button>}}
+          @if(canInstall(p)){@if(legacyInstall(p)){<button type="button" class="button outline compact" [disabled]="busy()||!!error()||transactions.transactionBlocked()" (click)="choose(p.package,'install')">{{p.package==='ufw'?'Install UFW':'Install OpenSSH Server'}}</button><span class="text-small muted">Fixed initial install only</span>}@else {<button type="button" class="button outline compact" [disabled]="busy()||transactions.transactionBlocked()" (click)="transactions.previewInstall(p.package)">Preview install</button>}}
           @if(isJournalUnit(p.unit)){<button type="button" class="button outline compact" [disabled]="busy()" [attr.aria-label]="'Logs: '+p.unit" (click)="openJournal(p.unit,$event)">Logs</button>}
         </div></td>}</tr>
       } @empty {<tr><td class="empty-state" [attr.colspan]="readOnly()?3:5">No selected package records reported.</td></tr>}
@@ -80,7 +80,7 @@ interface ServicePackage {package:string;unit:string;installed:string;candidate:
       @for(u of filteredUnits();track u.unit){
         <tr><td class="mono">{{u.unit}}</td><td>{{displayState(u.load)}}</td><td><span class="state-pill" [attr.data-state]="runtimeGroup(u.active)">{{displayState(u.active)}} / {{displayState(u.sub)}}</span></td><td>{{displayState(u.boot)}}</td>
         @if(!readOnly()){<td><div class="action-group">
-          @for(a of u.actions;track a){<button type="button" class="button outline compact" [attr.data-action]="a" [disabled]="busy()||transactions.isRunning()||transactions.readInProgress()" (click)="choose(u.unit,a)">{{a}}</button>}
+          @for(a of u.actions;track a){<button type="button" class="button outline compact" [attr.data-action]="a" [disabled]="busy()||!!error()||transactions.isRunning()||transactions.readInProgress()" (click)="choose(u.unit,a)">{{a}}</button>}
           @empty {<span class="muted text-small">No allowed actions</span>}
         </div></td>}</tr>
       } @empty {<tr><td class="empty-state" [attr.colspan]="readOnly()?4:5">{{units().length===0?'No service units reported by the local manager.':'No services match the filter.'}}</td></tr>}
@@ -88,14 +88,23 @@ interface ServicePackage {package:string;unit:string;installed:string;candidate:
     </div>
     </div>
   }
-  @if(selection();as s){
-    <div class="notice warning">
-      <h3>Confirm {{s.action}}: {{s.unit}}</h3>
-      @if(s.action==='install'){<p>This fixed, named initial installation is for an absent selected package only, not an upgrade or removal. It may add dependencies and start network listeners or services. If safe signed-source dependencies cannot be resolved without upgrades, use authorized local maintenance. Installation is asynchronous; refresh services to verify installed state. There is no guaranteed rollback.</p>}@else {<p>Changes may affect network exposure or running applications. They are audited but are not generally reversible.</p>}
-      <label class="checkline"><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)"> I understand and approve this operation.</label>
-      <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()||transactions.isRunning()||transactions.readInProgress()||(s.action==='install'&&transactions.transactionBlocked())">{{s.action==='install'?'Confirm initial installation':'Apply service operation'}}</button><button type="button" class="button outline" (click)="selection.set(null)">Cancel</button></div>
+  <dialog #actionDialog class="service-action-dialog" aria-labelledby="service-action-title" (cancel)="cancelAction($event)" (close)="actionClosed()" (keydown)="actionKeydown($event)">
+    <div class="service-action-header">
+      <h2 id="service-action-title">Confirm {{selection()?.action}}: {{selection()?.unit}}</h2>
+      <button #actionClose type="button" class="button outline" (click)="closeAction()" [disabled]="busy()" aria-label="Close service action" autofocus>Close</button>
     </div>
-  }
+    @if(selection();as s){
+      <div class="service-action-body" tabindex="0" role="region" aria-label="Service action details">
+        @if(s.action==='install'){<p>This fixed, named initial installation is for an absent selected package only, not an upgrade or removal. It may add dependencies and start network listeners or services. If safe signed-source dependencies cannot be resolved without upgrades, use authorized local maintenance. Installation is asynchronous; refresh services to verify installed state. There is no guaranteed rollback.</p>}@else {<p>Changes may affect network exposure or running applications. They are audited but are not generally reversible.</p>}
+        @if(actionError()){<p role="alert" class="alert">{{actionError()}} Refresh services before starting another operation.</p>}
+        @if(busy()){<p role="status" class="state-message">Submitting this operation. Wait for the result.</p>}
+      </div>
+      <div class="service-action-footer">
+        <label class="checkline"><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)" [disabled]="busy()||!!actionError()"> I understand and approve this operation.</label>
+        <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()||!!actionError()||transactions.isRunning()||transactions.readInProgress()||(s.action==='install'&&transactions.transactionBlocked())">{{s.action==='install'?'Confirm initial installation':'Apply service operation'}}</button><button type="button" class="button outline" (click)="closeAction()" [disabled]="busy()">Cancel</button></div>
+      </div>
+    }
+  </dialog>
 </section>
 <dialog #journalDialog class="journal-dialog" aria-labelledby="service-journal-title" aria-describedby="service-journal-description" (cancel)="cancelJournal($event)" (close)="journalClosed()" (keydown)="journalKeydown($event)">
   <div class="journal-dialog-header">
@@ -116,17 +125,20 @@ interface ServicePackage {package:string;unit:string;installed:string;candidate:
     }
   </div>
 </dialog>
-<wf-package-transactions #transactions [token]="token()" [deploymentMode]="deploymentMode()" [writeAllowed]="!readOnly()" [externalBusy]="legacyInstallPending()||legacyInstallRunning()" (operationFinished)="refresh()" />
+<wf-package-transactions #transactions [token]="token()" [deploymentMode]="deploymentMode()" [writeAllowed]="!readOnly()" [externalBusy]="legacyInstallPending()||legacyInstallRunning()||actionUnverified()" (operationFinished)="refresh()" />
 <wf-apt-catalogue [deploymentMode]="deploymentMode()" [transactionBlocked]="transactions.transactionBlocked()" (previewInstall)="transactions.previewInstall($event)" />`})
 export class ServiceManagementComponent implements OnInit,OnDestroy {
   readonly token=input.required<string>();readonly deploymentMode=input("native");readonly loaded=signal(false);readonly loading=signal(false);readonly responseReadOnly=signal(false);readonly units=signal<ServiceUnit[]>([]);readonly packages=signal<ServicePackage[]>([]);readonly logs=signal<JournalEntry[]>([]);readonly logUnit=signal('');readonly logLoading=signal(false);readonly logError=signal('');readonly logFilter=signal('');readonly filteredLogs=computed(()=>filterJournal(this.logs(),this.logFilter()));readonly journalZone=journalTimeZone;readonly isJournalUnit=isJournalUnit;readonly filter=signal('');readonly error=signal('');readonly message=signal('');readonly busy=signal(false);readonly legacyInstallPending=signal(false);readonly acknowledged=signal(false);readonly selection=signal<{unit:string;action:string}|null>(null);
+  readonly actionError=signal('');readonly actionUnverified=signal(false);private actionTrigger?:HTMLElement;
+  @ViewChild('actionDialog') private actionDialog?:ElementRef<HTMLDialogElement>;
+  @ViewChild('actionClose') private actionClose?:ElementRef<HTMLButtonElement>;
   private destroyed=false;private journalTrigger?:HTMLElement;private logGeneration=0;private readonly logCancelled$=new Subject<void>();
   @ViewChild('journalDialog') private journalDialog?:ElementRef<HTMLDialogElement>;
   @ViewChild('journalClose') private journalClose?:ElementRef<HTMLButtonElement>;
   private readonly destroyed$=new Subject<void>();private readonly reads=inject(ServiceReads);
   constructor(private readonly http:HttpClient){}
   ngOnInit():void{void this.refresh();}
-  ngOnDestroy():void{this.destroyed=true;this.closeJournal();this.logCancelled$.complete();this.destroyed$.next();this.destroyed$.complete();}
+  ngOnDestroy():void{this.destroyed=true;this.actionDialog?.nativeElement.close();this.closeJournal();this.logCancelled$.complete();this.destroyed$.next();this.destroyed$.complete();}
   readOnly():boolean{return (!["native","docker-writable-lab"].includes(this.deploymentMode()))||this.responseReadOnly();}
   readonly runtimeFilter=signal('');readonly loadFilter=signal('');readonly bootFilter=signal('');
   readonly sort=signal<UnitSort>(defaultUnitSort);
@@ -141,17 +153,39 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
   private showError(e:unknown):void{if(!this.destroyed)this.error.set(e instanceof HttpErrorResponse&&typeof e.error?.error==='string'?e.error.error:'Service information or operation unavailable. Refresh before retrying.');}
   async refresh():Promise<void>{
     if(this.busy()||this.destroyed)return;
-    this.busy.set(true);this.loading.set(true);this.loaded.set(false);this.error.set('');this.message.set('');
+    this.closeAction();this.busy.set(true);this.loading.set(true);this.loaded.set(false);this.error.set('');this.message.set('');
     this.units.set([]);this.packages.set([]);this.selection.set(null);
     try{const data=await firstValueFrom(this.reads.read(()=>this.http.get<{units:ServiceUnit[];catalog:ServicePackage[];readOnly?:boolean}>('/api/host/services/inventory')).pipe(takeUntil(this.destroyed$)));
-      if(!this.destroyed){this.units.set(data.units);this.packages.set(data.catalog);this.responseReadOnly.set(data.readOnly===true);if(this.readOnly())this.closeJournal();this.legacyInstallPending.set(false);this.loaded.set(true);}
+      if(!this.destroyed){this.units.set(data.units);this.packages.set(data.catalog);this.responseReadOnly.set(data.readOnly===true);if(this.readOnly())this.closeJournal();this.legacyInstallPending.set(false);this.actionUnverified.set(false);this.loaded.set(true);}
     }catch(e){this.showError(e);}finally{this.busy.set(false);this.loading.set(false);}
   }
   legacyInstall(p:ServicePackage):boolean{return ['ufw','openssh-server'].includes(p.package);}
   legacyInstallRunning():boolean{return this.packages().some(x=>x.job.some(state=>['active','activating','deactivating','reloading'].includes(state)));}
   canInstall(p:ServicePackage):boolean{return (p.metadataState==='ready'||(!this.legacyInstall(p)&&p.metadataState===undefined))&&p.installed==='(none)'&&p.candidate!=='(none)'&&p.candidate!=='unknown'&&p.candidate!==''&&!this.legacyInstallPending()&&!this.legacyInstallRunning();}
-  choose(unit:string,action:string):void{if(this.readOnly()||!this.loaded()||(action==='install'&&!this.packages().some(p=>p.package===unit&&this.legacyInstall(p)&&p.metadataState==='ready'&&this.canInstall(p))))return;this.selection.set({unit,action});this.acknowledged.set(false);}
-  async apply():Promise<void>{const s=this.selection();if(!s||!this.acknowledged()||this.reads.reading()||this.busy()||this.readOnly()||!this.loaded()||(s.action==='install'&&!this.packages().some(p=>p.package===s.unit&&this.legacyInstall(p)&&p.metadataState==='ready'&&this.canInstall(p))))return;this.busy.set(true);if(s.action==='install')this.legacyInstallPending.set(true);this.error.set('');this.message.set('');try{await firstValueFrom(this.http.post('/api/host/services/action',{...s,acknowledged:true},{headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));if(!this.destroyed){this.selection.set(null);this.message.set('Operation accepted. Verify resulting service or package state.');}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
+  choose(unit:string,action:string):void{
+    const dialog=this.actionDialog?.nativeElement;
+    if(!dialog||dialog.open||this.busy()||this.destroyed||this.readOnly()||!this.loaded()||!!this.error()||(action==='install'&&!this.packages().some(p=>p.package===unit&&this.legacyInstall(p)&&p.metadataState==='ready'&&this.canInstall(p))))return;
+    if(action!=='install'&&!this.units().some(u=>u.unit===unit&&u.actions.includes(action)))return;
+    this.actionTrigger=document.activeElement instanceof HTMLElement?document.activeElement:undefined;
+    this.selection.set({unit,action});this.acknowledged.set(false);this.actionError.set('');
+    dialog.showModal();this.actionClose?.nativeElement.focus();
+  }
+  actionKeydown(event:KeyboardEvent):void{this.trapFocus(event,this.actionDialog?.nativeElement);}
+  cancelAction(event:Event):void{event.preventDefault();this.closeAction();}
+  closeAction():void{if(this.busy())return;const dialog=this.actionDialog?.nativeElement;if(dialog?.open)dialog.close();this.actionClosed();}
+  actionClosed():void{
+    if(this.actionDialog?.nativeElement.open)return;
+    const trigger=this.actionTrigger;this.actionTrigger=undefined;
+    this.selection.set(null);this.acknowledged.set(false);this.actionError.set('');
+    if(!this.destroyed&&trigger)requestAnimationFrame(()=>{if(this.destroyed||this.actionDialog?.nativeElement.open)return;if(trigger.isConnected&&!trigger.matches(':disabled'))trigger.focus({preventScroll:true});else document.getElementById('service-inventory-heading')?.focus({preventScroll:true});});
+  }
+  async apply():Promise<void>{
+    const s=this.selection();if(!s||!this.acknowledged()||this.actionError()||this.reads.reading()||this.busy()||this.readOnly()||!this.loaded()||(s.action==='install'&&!this.packages().some(p=>p.package===s.unit&&this.legacyInstall(p)&&p.metadataState==='ready'&&this.canInstall(p))))return;
+    this.busy.set(true);this.acknowledged.set(false);if(s.action==='install')this.legacyInstallPending.set(true);this.error.set('');this.message.set('');let accepted=false;
+    try{await firstValueFrom(this.http.post('/api/host/services/action',{...s,acknowledged:true},{headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));if(!this.destroyed){accepted=true;this.message.set('Operation accepted. Verify resulting service or package state.');}}
+    catch(e){if(!this.destroyed){this.showError(e);this.actionError.set(this.error());this.actionUnverified.set(true);}}
+    finally{this.busy.set(false);if(accepted)this.closeAction();}
+  }
   openJournal(unit:string,event:Event):void{
     if(this.busy()||this.destroyed||this.readOnly()||!this.loaded()||!isJournalUnit(unit))return;
     const dialog=this.journalDialog?.nativeElement;if(!dialog||dialog.open)return;
@@ -160,8 +194,11 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
     dialog.showModal();this.journalClose?.nativeElement.focus();void this.refreshJournal();
   }
   journalKeydown(event:KeyboardEvent):void{
-    const dialog=this.journalDialog?.nativeElement;if(event.key!=='Tab'||!dialog?.open)return;
-    const focusable=Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),[tabindex="0"]')).filter(e=>e.getClientRects().length>0);
+    this.trapFocus(event,this.journalDialog?.nativeElement);
+  }
+  private trapFocus(event:KeyboardEvent,dialog:HTMLDialogElement|undefined):void{
+    if(event.key!=='Tab'||!dialog?.open)return;
+    const focusable=Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),summary,a[href],[tabindex="0"]')).filter(e=>e.getClientRects().length>0);
     if(!focusable.length)return;
     const active=document.activeElement,first=focusable[0],last=focusable[focusable.length-1];
     if(event.shiftKey&&active===first||!event.shiftKey&&active===last||!dialog.contains(active)){
