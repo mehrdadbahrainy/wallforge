@@ -1,6 +1,6 @@
 # Isolated writable Docker lab — unpublished candidate (#21)
 
-**Status:** previous integrated local 0.3.1 accepted in actual Windows Docker; corrected local 0.3.2 integrated candidate passed actual isolated Windows package transactions and #40; next experimental 0.3.3 requires fresh exact acceptance if separately authorized. No public/production qualification. No prior lab, stable release or host configuration is changed. The Docker host is trusted and always retains unrestricted control of its own containers.
+**Status:** previous integrated local 0.3.1 accepted in actual Windows Docker; corrected local 0.3.2 integrated candidate passed actual isolated Windows package transactions and #40; experimental 0.3.3 passed separately authorized fresh exact local acceptance (not a public release or production qualification). No public/production qualification. No prior lab, stable release or host configuration is changed. The Docker host is trusted and always retains unrestricted control of its own containers.
 
 ## Purpose and capability parity
 
