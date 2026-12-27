@@ -432,7 +432,7 @@ jobs:
           m sudo useradd -m -s /bin/bash -G wallforge-admin wf-browser-admin
           printf 'wf-browser-admin:%s\n' "$browser_password" | m sudo chpasswd
           (cd frontend && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
-          (cd frontend && WF_EXPECT_P0=1 WF_EXPECT_P1=1 WF_NATIVE_URL="https://127.0.0.1:15443" WF_NATIVE_GUEST_IP="$guest_ip" WF_NATIVE_SPKI="$pin" WF_NATIVE_PASSWORD="$browser_password" node native-safe-apply-browser.mjs) | tee native-browser-results.txt
+          (cd frontend && WF_EXPECT_P0=1 WF_EXPECT_P1=1 WF_EXPECT_P2A=1 WF_NATIVE_URL="https://127.0.0.1:15443" WF_NATIVE_GUEST_IP="$guest_ip" WF_NATIVE_SPKI="$pin" WF_NATIVE_PASSWORD="$browser_password" node native-safe-apply-browser.mjs) | tee native-browser-results.txt
           unset browser_password
           kill "$browser_relay_pid"
           browser_relay_pid=
