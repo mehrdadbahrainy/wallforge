@@ -15,10 +15,13 @@ try{
  await page.getByRole('button',{name:'Sign in'}).click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
  await page.getByRole('button',{name:'Services',exact:true}).click();await page.getByRole('heading',{name:'APT package catalogue'}).waitFor();
  await page.getByLabel('Search package name').fill('ufw');
- const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/host/services/packages');
+ const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/host/services/packages'&&new URL(r.url()).searchParams.get('q')==='ufw');
  await page.getByRole('button',{name:'Browse packages'}).click();const api=await response;assert.equal(api.status(),200);
- const data=await api.json();const ufw=data.items.find(p=>p.name==='ufw');assert.ok(ufw&&ufw.installedVersion&&ufw.candidateVersion&&ufw.installationSupported===false);
  const table=page.getByRole('region',{name:'APT package catalogue table'});const row=table.getByRole('row').filter({has:page.getByText('ufw',{exact:true})});await row.waitFor();
+ // Confirm real installed candidate metadata using a stable same-origin read after
+ // the page is rendered, not a CDP body of a superseded/canceled UI request.
+ const result=await page.evaluate(async()=>{const r=await fetch('/api/host/services/packages?q=ufw&limit=20',{credentials:'same-origin',cache:'no-store'});return {status:r.status,body:await r.json()};});
+ assert.equal(result.status,200);const ufw=result.body.items.find(p=>p.name==='ufw');assert.ok(ufw&&ufw.installedVersion&&ufw.candidateVersion&&ufw.installationSupported===false);
  await row.getByText(ufw.installedVersion,{exact:true}).first().waitFor();await row.getByText('Read-only in this environment',{exact:true}).waitFor();
  assert.equal(await table.getByRole('button',{name:'Install',exact:true}).count(),0);
  await page.getByRole('button',{name:'Sign out'}).click();await page.getByRole('heading',{name:'Secure sign in'}).waitFor();

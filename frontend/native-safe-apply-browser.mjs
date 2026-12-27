@@ -20,9 +20,23 @@ try {
  await page.goto(url.href);await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  await page.locator('#loginName').fill('wf-browser-admin');await page.locator('#loginPassword').fill(password);
  await page.getByRole('button',{name:'Sign in'}).click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
- const initialRulesResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/host/firewall/rules'&&r.status()===200);
+ // Read the real installed endpoint only after the actual rendered table is ready.
+ // The UI can cancel superseded reads; CDP may report their headers yet lose the body.
+ // This independent GET never replays a mutation and retains exact response assertions.
+ const readRules=async()=>await page.evaluate(async()=>{
+   for(const delay of [0,300,700]){
+     if(delay)await new Promise(r=>setTimeout(r,delay));
+     const response=await fetch('/api/host/firewall/rules',{credentials:'same-origin',cache:'no-store'});
+     const body=await response.json();
+     if(response.status===200)return body;
+     if(response.status!==409||body.error!=='Another firewall request is in progress.')throw new Error('Unexpected rules response '+response.status);
+   }
+   throw new Error('Rules read-only contention exhausted');
+ });
  await page.getByRole('button',{name:'Firewall',exact:true}).click();await page.getByRole('heading',{name:'Firewall Safe Apply'}).waitFor();
- const discovered=await (await initialRulesResponse).json();
+ await page.getByRole('button',{name:'Add rule',exact:true}).waitFor();
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
+ const discovered=await readRules();
  await page.getByRole('button',{name:'Add rule'}).click();await page.getByLabel('First port',{exact:true}).fill('18090');await page.getByLabel('Last port',{exact:true}).fill('18090');
  await page.getByRole('button',{name:'Preview change'}).click();const apply=page.getByRole('button',{name:'Apply with rollback'});await apply.waitFor();assert.equal(await apply.isEnabled(),false);
  await page.getByLabel(/understand the risks/).check();await apply.click();await page.getByText(/Confirmation pending/).waitFor();
@@ -50,19 +64,19 @@ try {
      }else assert.equal(await dialog.locator('input[type=number]').count(),0);
      const review=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/preview')&&r.status()===200);
      await page.getByRole('button',{name:'Preview change',exact:true}).click();
-     const plan=await (await review).json();
+     const applyP0=page.getByRole('button',{name:'Apply with rollback',exact:true});await applyP0.waitFor();assert.equal(await applyP0.isEnabled(),false);
+     const previewResponse=await review;await previewResponse.finished();const plan=await previewResponse.json();
      assert.equal(plan.after.protocol,protocol);assert.equal(plan.after.family,4);
      assert.deepEqual([plan.after.portStart,plan.after.portEnd],protocol==='any'?[18100,18100]:[null,null]);
-     const applyP0=page.getByRole('button',{name:'Apply with rollback',exact:true});await applyP0.waitFor();assert.equal(await applyP0.isEnabled(),false);
      const applying=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200);
      await page.getByLabel(/understand the risks/).check();await applyP0.click();
-     const applied=await (await applying).json();assert.equal(applied.pending,true);assert.notDeepEqual(applied.before,applied.after);
      await page.getByText(/Confirmation pending/).waitFor();
+     const applyResponse=await applying;await applyResponse.finished();const applied=await applyResponse.json();assert.equal(applied.pending,true);assert.notDeepEqual(applied.before,applied.after);
      assert.equal(await page.getByRole('button',{name:'Confirm change',exact:true}).isEnabled(),false);
-     const restoring=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/host/firewall/rules'&&r.status()===200);
      await page.getByRole('button',{name:'Roll back now',exact:true}).click();
-     const restored=await (await restoring).json();assert.equal(restored.snapshot,discovered.snapshot,'Exact original state restored');
      await page.getByRole('button',{name:'Add rule',exact:true}).waitFor();
+     await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
+     const restored=await readRules();assert.equal(restored.snapshot,discovered.snapshot,'Exact original state restored');
    }
    console.log('PASS actual installed native browser P0 Any single destination and portless GRE exact preview, apply and rollback');
  }else console.log('P0 backend not present in this standalone 0.3.5-derived UI validation; P0 native browser qualification deferred');
