@@ -1,0 +1,385 @@
+name: Native GC mode A-B diagnostic (no product changes)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-gc-ab.yml'
+      - 'tests/gc-diagnostics/**'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8ad7e8fd7094d297626cd8270a7f6a0e5df44222
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build candidate once
+        run: |
+          set -euo pipefail
+          dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -o preview/api
+          (cd frontend && npm ci --no-audit --no-fund && npm run build)
+          mkdir -p preview/api/wwwroot
+          cp -a frontend/dist/wallforge/browser/. preview/api/wwwroot/
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc libpam0g-dev
+          gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          cp ops/pam.d/wallforge preview/pam-wallforge
+          cp ops/sudoers.d/wallforge preview/sudoers-wallforge
+          cp ops/local-preview/install.sh preview/install.sh
+          cp ops/ubuntu/install.sh preview/install-ubuntu.sh
+          cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
+          cp ops/agent/wallforge-agent.py ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
+          printf "0.3.0\n" > preview/VERSION.txt
+          bash -n preview/install-ubuntu.sh
+          bash -n preview/install.sh
+          test -x preview/api/WallForge.Api
+          test -f preview/api/wwwroot/index.html
+          test "$(git rev-parse HEAD)" = "8ad7e8fd7094d297626cd8270a7f6a0e5df44222"
+          printf '%s\n' "8ad7e8fd7094d297626cd8270a7f6a0e5df44222" > preview/SOURCE_COMMIT.txt
+          tar -czf wallforge-v0.3.0-linux-x64.tar.gz -C preview .
+          sha256sum wallforge-v0.3.0-linux-x64.tar.gz > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-gc-ab-exact-source
+          path: |
+            wallforge-v0.3.0-linux-x64.tar.gz
+            SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Build pinned numeric diagnostics collector and same-runtime GC probe
+        run: |
+          set -euo pipefail
+          dotnet tool install --tool-path wf17-tools dotnet-counters --version 10.0.750501
+          wf17-tools/dotnet-counters --version
+          tar -czf wf17-tools.tar.gz -C wf17-tools .
+          runtime_root="$(dirname "$(readlink -f "$(command -v dotnet)")")"
+          runtime_version="$(dotnet --list-runtimes | awk '$1=="Microsoft.NETCore.App" && $2 ~ /^10\./ {print $2}' | sort -V | tail -1)"
+          test -n "$runtime_version"
+          tar -czf wf17-runtime.tar.gz -C "$runtime_root" dotnet host "shared/Microsoft.NETCore.App/$runtime_version"
+          mkdir -p gc-probe
+          printf '%s\n' '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ServerGarbageCollection>true</ServerGarbageCollection></PropertyGroup></Project>' > gc-probe/GcProbe.csproj
+          printf '%s\n' 'System.Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {serverGC=System.Runtime.GCSettings.IsServerGC,processorCount=System.Environment.ProcessorCount}));' > gc-probe/Program.cs
+          dotnet publish gc-probe/GcProbe.csproj -c Release --no-self-contained -o gc-probe-publish
+          tar -czf gc-probe.tar.gz -C gc-probe-publish .
+          sha256sum wf17-tools.tar.gz wf17-runtime.tar.gz gc-probe.tar.gz > GC-TOOLS-SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-gc-ab-tools
+          path: |
+            wf17-tools.tar.gz
+            wf17-runtime.tar.gz
+            gc-probe.tar.gz
+            GC-TOOLS-SHA256SUMS.txt
+          if-no-files-found: error
+  targeted:
+    name: ${{ matrix.gc_mode }} independent native GC experiment
+    runs-on: ubuntu-24.04
+    needs: package
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        gc_mode: [server, workstation]
+    env:
+      WF_GC_MODE: ${{ matrix.gc_mode }}
+      WF_SOURCE_SHA: 8ad7e8fd7094d297626cd8270a7f6a0e5df44222
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8ad7e8fd7094d297626cd8270a7f6a0e5df44222
+      - uses: actions/checkout@v4
+        with:
+          path: diagnostic-source
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-gc-ab-exact-source
+          path: bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-gc-ab-tools
+          path: gc-tools
+      - name: Measure exact source in isolated native VM
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          sudo snap install multipass
+          sudo snap start multipass.multipassd
+          ready=0
+          for i in $(seq 1 60); do
+            if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list; then ready=1; break; fi
+            sleep 5
+          done
+          test "$ready" = 1
+          sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
+          m() { sudo multipass exec wf-native -- "$@"; }
+          m cloud-init status --wait
+          sudo multipass transfer bundle/wallforge-v0.3.0-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.0-linux-x64.tar.gz
+          sudo multipass transfer bundle/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
+          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir wf-bundle && tar -xzf wallforge-v0.3.0-linux-x64.tar.gz -C wf-bundle'
+          test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$WF_SOURCE_SHA"
+          m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          m sudo apt-get install -y --no-install-recommends nginx python3 util-linux
+          m sudo systemctl start nginx.service
+          m sudo systemctl stop nginx.service
+          m sudo systemctl start nginx.service
+          m sudo systemctl restart nginx.service
+          m sudo systemctl stop nginx.service
+          (cd gc-tools && sha256sum -c GC-TOOLS-SHA256SUMS.txt)
+          sudo multipass transfer gc-tools/wf17-runtime.tar.gz wf-native:/tmp/wf17-runtime.tar.gz
+          sudo multipass transfer gc-tools/gc-probe.tar.gz wf-native:/tmp/gc-probe.tar.gz
+          m sudo mkdir -p /opt/wf17-runtime /opt/wf-gc-probe
+          m sudo tar -xzf /tmp/wf17-runtime.tar.gz -C /opt/wf17-runtime
+          m sudo tar -xzf /tmp/gc-probe.tar.gz -C /opt/wf-gc-probe
+          sudo multipass transfer diagnostic-source/tests/gc-diagnostics/configure-mode.sh wf-native:/var/tmp/configure-mode.sh
+          sudo multipass transfer diagnostic-source/tests/gc-diagnostics/verify-gc-mode.py wf-native:/var/tmp/verify-gc-mode.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 bash /var/tmp/configure-mode.sh "$WF_GC_MODE"
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/verify-gc-mode.py "$WF_GC_MODE" | tee gc-mode-verification.txt
+          sudo multipass transfer gc-tools/wf17-tools.tar.gz wf-native:/tmp/wf17-tools.tar.gz
+          m sudo mkdir -p /opt/wf17-tools
+          m sudo tar -xzf /tmp/wf17-tools.tar.gz -C /opt/wf17-tools
+          sudo multipass transfer diagnostic-source/tests/gc-diagnostics/native-gc-ab.py wf-native:/var/tmp/native-gc-ab.py
+          sudo multipass transfer tests/e2e/safe-apply-native.py wf-native:/var/tmp/safe-apply-native.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/native-gc-ab.py --source "$WF_SOURCE_SHA" --mode "$WF_GC_MODE"
+      - name: Preserve numeric evidence from completed and failed runs
+        if: always()
+        run: |
+          mkdir -p evidence
+          cp gc-mode-verification.txt evidence/ 2>/dev/null || true
+          cp bundle/SHA256SUMS.txt evidence/ 2>/dev/null || true
+          if sudo multipass list | grep -q '^wf-native '; then
+            sudo multipass exec wf-native -- sudo cat /var/tmp/wf17-evidence/native-memory.jsonl > evidence/native-memory.jsonl || true
+            sudo multipass exec wf-native -- sudo cat /var/tmp/wf17-evidence/runtime-counters.csv > evidence/runtime-counters.csv || true
+            sudo multipass exec wf-native -- sudo cat /var/tmp/wf17-evidence/counters-tool.txt > evidence/counters-tool.txt || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-gc-targeted-${{ matrix.gc_mode }}
+          path: evidence/
+          if-no-files-found: warn
+      - name: Destroy only disposable VM
+        if: always()
+        run: |
+          if sudo multipass list | grep -q '^wf-native '; then
+            sudo multipass delete --purge wf-native
+          fi
+  native-full:
+    name: ${{ matrix.gc_mode }} original full native acceptance
+    runs-on: ubuntu-24.04
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        gc_mode: [server, workstation]
+    env:
+      WF_GC_MODE: ${{ matrix.gc_mode }}
+      WF_SOURCE_SHA: 8ad7e8fd7094d297626cd8270a7f6a0e5df44222
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8ad7e8fd7094d297626cd8270a7f6a0e5df44222
+      - uses: actions/checkout@v4
+        with:
+          path: diagnostic-source
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-gc-ab-exact-source
+          path: bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-gc-ab-tools
+          path: gc-tools
+      - name: Install exact candidate on an isolated native Ubuntu VM
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          sudo snap install multipass
+          sudo snap start multipass.multipassd
+          ready=0
+          for i in $(seq 1 60); do
+            if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list; then ready=1; break; fi
+            sleep 5
+          done
+          test "$ready" = 1
+          sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
+          m() { sudo multipass exec wf-native -- "$@"; }
+          collect_failure() {
+            rc=$?
+            if [[ -n "${browser_relay_pid:-}" ]]; then kill "$browser_relay_pid" 2>/dev/null || true; fi
+            if [ "$rc" -ne 0 ]; then
+              m sudo journalctl -u wallforge-agent -u wallforge-recovery -u wallforge-boot-recovery --no-pager -n 120 | tee safe-apply-journal.txt || true
+              m sudo systemctl status wallforge-agent wallforge-recovery.timer wallforge-api --no-pager || true
+              m sudo ufw status numbered || true
+              m sudo ls -la /var/lib/wallforge-agent || true
+            fi
+            return "$rc"
+          }
+          trap collect_failure EXIT
+          m cloud-init status --wait
+          sudo multipass transfer bundle/wallforge-v0.3.0-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.0-linux-x64.tar.gz
+          sudo multipass transfer bundle/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
+          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.3.0-linux-x64.tar.gz -C wf-bundle'
+          test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$WF_SOURCE_SHA"
+          # Upgrade from immutable, previously validated stable v0.1.0 on this isolated guest only.
+          curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/wallforge-v0.1.0-linux-x64.tar.gz -o old-v0.1.0.tar.gz
+          echo 'a7700c212fd3476c2a6fc29660463e23d6989c2d8526591d453659f798a79be6  old-v0.1.0.tar.gz' | sha256sum -c
+          sudo multipass transfer old-v0.1.0.tar.gz wf-native:/tmp/old-v0.1.0.tar.gz
+          m bash -c 'mkdir -p /tmp/wf-old && tar -xzf /tmp/old-v0.1.0.tar.gz -C /tmp/wf-old && test "$(cat /tmp/wf-old/SOURCE_COMMIT.txt)" = 8bb2bcb967862976676439cd8edf02fa158d9dcd'
+          m sudo bash /tmp/wf-old/install-ubuntu.sh
+          m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1' | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"]=="0.1.0"'
+          curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.2.0/wallforge-v0.2.0-linux-x64.tar.gz -o old-v0.2.0.tar.gz
+          echo '6a79799c5637e75646ff6dd1e2720c9001aebb8585e00a3870f2322005098c00  old-v0.2.0.tar.gz' | sha256sum -c
+          sudo multipass transfer old-v0.2.0.tar.gz wf-native:/tmp/old-v0.2.0.tar.gz
+          m bash -c 'mkdir -p /tmp/wf-old2 && tar -xzf /tmp/old-v0.2.0.tar.gz -C /tmp/wf-old2 && test "$(cat /tmp/wf-old2/SOURCE_COMMIT.txt)" = fd8550cbd1ed1eaa63e3f3d0ed43e24ac36f0609'
+          m sudo bash /tmp/wf-old2/install-ubuntu.sh
+          m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-before.txt
+          m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          (cd gc-tools && sha256sum -c GC-TOOLS-SHA256SUMS.txt)
+          sudo multipass transfer gc-tools/wf17-runtime.tar.gz wf-native:/tmp/wf17-runtime.tar.gz
+          sudo multipass transfer gc-tools/gc-probe.tar.gz wf-native:/tmp/gc-probe.tar.gz
+          m sudo mkdir -p /opt/wf17-runtime /opt/wf-gc-probe
+          m sudo tar -xzf /tmp/wf17-runtime.tar.gz -C /opt/wf17-runtime
+          m sudo tar -xzf /tmp/gc-probe.tar.gz -C /opt/wf-gc-probe
+          sudo multipass transfer diagnostic-source/tests/gc-diagnostics/configure-mode.sh wf-native:/var/tmp/configure-mode.sh
+          sudo multipass transfer diagnostic-source/tests/gc-diagnostics/verify-gc-mode.py wf-native:/var/tmp/verify-gc-mode.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 bash /var/tmp/configure-mode.sh "$WF_GC_MODE"
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/verify-gc-mode.py "$WF_GC_MODE" | tee gc-mode-verification.txt
+          m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-after.txt
+          diff -u upgrade-cert-before.txt upgrade-cert-after.txt
+          m sudo systemctl is-active wallforge-api
+          m sudo systemctl is-enabled wallforge-api
+          m sudo systemctl show wallforge-api -p User -p ExecMainPID
+          m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"] == "0.3.0"'
+          m sudo apt-get install -y --no-install-recommends python3
+          m sudo bash -c 'useradd -m -s /bin/bash wf-native-admin; useradd -m -s /bin/bash wf-native-viewer; usermod -aG wallforge-admin wf-native-admin; usermod -aG wallforge-viewer wf-native-viewer'
+          m sudo python3 - <<'PY'
+          import json, ssl, secrets, subprocess, urllib.request, urllib.error, http.cookiejar
+          # Disposable guest accounts only; passwords are generated inside the guest.
+          base = 'https://127.0.0.1:5443'
+          tls = ssl.create_default_context(cafile='/opt/wallforge/tls/localhost.crt')
+          def client():
+              return urllib.request.build_opener(urllib.request.HTTPSHandler(context=tls), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          def request(c, path, body=None, token=None):
+              headers = {'Content-Type':'application/json'} if body is not None else {}
+              if token: headers['X-WallForge-CSRF'] = token
+              req = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None, headers=headers)
+              try:
+                  with c.open(req, timeout=15) as r: return r.status, r.read()
+              except urllib.error.HTTPError as e: return e.code, e.read()
+          for user, role in [('wf-native-admin','admin'), ('wf-native-viewer','viewer')]:
+              password = secrets.token_hex(24)
+              subprocess.run(['chpasswd'], input=f'{user}:{password}\n', text=True, check=True)
+              c = client()
+              status, body = request(c, '/api/auth/csrf')
+              assert status == 200
+              token = json.loads(body)['token']
+              status, body = request(c, '/api/auth/login', {'userName':user,'password':password}, token)
+              assert status == 200, (role, status)
+              status, body = request(c, '/api/auth/me')
+              assert status == 200 and json.loads(body)['role'] == role
+              status, body = request(c, '/api/host/firewall')
+              assert status == 200 and json.loads(body)['available'], (role, status, body)
+              assert request(c, '/api/host/users')[0] == 200
+              assert request(c, '/api/audit')[0] == (200 if role == 'admin' else 403)
+              subprocess.run(['gpasswd','-d',user,'wallforge-'+role], check=True, stdout=subprocess.DEVNULL)
+              assert request(c, '/api/auth/me')[0] == 401
+              print('PASS native systemd PAM, UFW and live role revocation:', role)
+          PY
+          m sudo sha256sum /opt/wallforge/tls/localhost.crt | tee cert-before.txt
+          m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          m sudo sha256sum /opt/wallforge/tls/localhost.crt | tee cert-after.txt
+          diff -u cert-before.txt cert-after.txt
+          sudo multipass transfer tests/e2e/safe-apply-native.py wf-native:/var/tmp/safe-apply-native.py
+          m sudo systemctl is-active wallforge-agent.service wallforge-recovery.timer
+          m sudo apt-get install -y --no-install-recommends curl iproute2
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py apply | tee safe-apply-native-results.txt
+          m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
+          sudo multipass restart wf-native
+          ready=0
+          for i in $(seq 1 30); do
+            if boot=$(timeout 20s sudo multipass exec wf-native -- cat /proc/sys/kernel/random/boot_id) && [ -n "$boot" ] && [ "$boot" != "$(cat boot-before.txt)" ]; then printf '%s\n' "$boot" > boot-after.txt; ready=1; break; fi
+            sleep 10
+          done
+          test "$ready" = 1
+          m sudo systemctl is-active wallforge-api
+          m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py post-reboot | tee -a safe-apply-native-results.txt
+          # Native browser uses a private, source-restricted temporary relay in this disposable VM only.
+          guest_ip=$(sudo multipass info wf-native --format json | jq -r '.info["wf-native"].ipv4[0]')
+          host_ip=$(ip -4 route get "$guest_ip" | awk '{for(i=1;i<NF;i++) if($i=="src") print $(i+1)}')
+          python3 -c 'import ipaddress,sys; assert all(ipaddress.ip_address(x).version==4 and ipaddress.ip_address(x).is_private for x in sys.argv[1:])' "$guest_ip" "$host_ip"
+          m sudo test ! -e /var/lib/wallforge-agent/pending.json
+          m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > browser-firewall-before.txt
+          m sudo apt-get install -y --no-install-recommends socat
+          m sudo ufw allow proto tcp from "$host_ip" to "$guest_ip" port 15443
+          m sudo systemd-run --unit=wf-browser-relay --collect --uid=ubuntu /usr/bin/socat "TCP4-LISTEN:15443,bind=$guest_ip,reuseaddr,fork,range=$host_ip/32" TCP4:127.0.0.1:5443
+          # Mirror the documented loopback/SSH forwarding topology without changing AllowedHosts.
+          sudo apt-get install -y --no-install-recommends socat
+          socat TCP4-LISTEN:15443,bind=127.0.0.1,reuseaddr,fork "TCP4:$guest_ip:15443" &
+          browser_relay_pid=$!
+          m sudo cat /opt/wallforge/tls/localhost.crt > browser-guest-cert.pem
+          pin=$(openssl x509 -in browser-guest-cert.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64 -w0)
+          curl --noproxy '*' --cacert browser-guest-cert.pem --retry 5 --retry-connrefused -fsS https://127.0.0.1:15443/api/health
+          curl --noproxy '*' --cacert browser-guest-cert.pem -fsS https://127.0.0.1:15443/ | grep -q "wf-root"
+          browser_password=$(openssl rand -hex 24)
+          echo "::add-mask::$browser_password"
+          m sudo useradd -m -s /bin/bash -G wallforge-admin wf-browser-admin
+          printf 'wf-browser-admin:%s\n' "$browser_password" | m sudo chpasswd
+          (cd frontend && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
+          (cd frontend && WF_NATIVE_URL="https://127.0.0.1:15443" WF_NATIVE_GUEST_IP="$guest_ip" WF_NATIVE_SPKI="$pin" WF_NATIVE_PASSWORD="$browser_password" node native-safe-apply-browser.mjs) | tee native-browser-results.txt
+          unset browser_password
+          kill "$browser_relay_pid"
+          browser_relay_pid=
+          m sudo test ! -e /var/lib/wallforge-agent/pending.json
+          m sudo systemctl stop wf-browser-relay
+          relay_rule=$(m sudo ufw status numbered | awk -v src="$host_ip" -v dst="$guest_ip" '$0 ~ /15443\/tcp/ && index($0,src) && index($0,dst) {line=$0; sub(/^\[ */, "",line); sub(/\].*$/, "",line); print line}')
+          [[ "$relay_rule" =~ ^[0-9]+$ ]]
+          m sudo ufw --force delete "$relay_rule"
+          m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > browser-firewall-after.txt
+          diff -u browser-firewall-before.txt browser-firewall-after.txt
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/verify-gc-mode.py "$WF_GC_MODE" | tee -a gc-mode-verification.txt
+          sudo multipass transfer tests/e2e/services-native.py wf-native:/var/tmp/services-native.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/services-native.py | tee services-native-results.txt
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py performance | tee safe-apply-performance.txt
+          m sudo cat /tmp/wf-perf-native.json > wf-perf-native.json
+          python3 -c 'import json; d=json.load(open("wf-perf-native.json")); assert d["measuredRequests"]==1050 and len(d["memory"])==7'
+          m sudo journalctl -u wallforge-api --no-pager -n 50 > systemd-evidence.txt
+          m sudo journalctl -u wallforge-agent -u wallforge-recovery --no-pager > safe-apply-journal.txt
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          cp bundle/SHA256SUMS.txt native-validated-SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-gc-full-${{ matrix.gc_mode }}
+          path: |
+            gc-mode-verification.txt
+            upgrade-cert-before.txt
+            upgrade-cert-after.txt
+            cert-before.txt
+            cert-after.txt
+            boot-before.txt
+            boot-after.txt
+            systemd-evidence.txt
+            native-validated-SHA256SUMS.txt
+            safe-apply-native-results.txt
+            safe-apply-performance.txt
+            services-native-results.txt
+            wf-perf-native.json
+            safe-apply-journal.txt
+            native-browser-results.txt
+            browser-firewall-before.txt
+            browser-firewall-after.txt
+      - name: Cleanup isolated VM
+        if: always()
+        run: sudo multipass delete --purge wf-native || true

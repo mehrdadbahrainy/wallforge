@@ -1,10 +1,14 @@
-import { Component, OnInit, signal } from '@angular/core';
+import { AfterViewChecked, Component, ElementRef, OnInit, ViewChild, signal } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-import { SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent } from './safe-apply.component';
+import { SafeApplyComponent } from './safe-apply.component';
+import { SafeApplyHistoryComponent } from './safe-apply-history.component';
+import { ServiceManagementComponent } from './service-management.component';
+import { LocalInventoryComponent } from './local-inventory.component';
+import { RecentActivityComponent } from './recent-activity.component';
 
-interface Session { userName: string; role: 'admin' | 'viewer'; }
+interface Session { userName: string; role: 'admin' | 'viewer'; mode?: 'native' | 'docker-lab' | 'restricted'; }
 interface Firewall { available: boolean; status: string; rules: string[]; error: string | null; }
 interface SystemUser { userName: string; uid: number; gid: number; home: string; shell: string; systemAccount: boolean; }
 interface SystemGroup { name: string; gid: number; members: string[]; }
@@ -15,10 +19,10 @@ type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services';
 @Component({
   selector: 'wf-root',
   standalone: true,
-  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent],
+  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent],
   templateUrl: './app.component.html'
 })
-export class AppComponent implements OnInit {
+export class AppComponent implements OnInit, AfterViewChecked {
   readonly session = signal<Session | null>(null);
   readonly currentView = signal<View>('overview');
   readonly firewall = signal<Firewall | null>(null);
@@ -30,6 +34,8 @@ export class AppComponent implements OnInit {
   readonly loginName = signal('');
   readonly loginPassword = signal('');
   protected csrf = '';
+  @ViewChild('mainContent') private mainContent?: ElementRef<HTMLElement>;
+  private resetMainScroll = false;
 
   constructor(private readonly http: HttpClient) {}
 
@@ -116,5 +122,14 @@ export class AppComponent implements OnInit {
     this.session.set(null); this.inventory.set(null); this.firewall.set(null);
     this.events.set([]); this.currentView.set('overview'); this.csrf = '';
   }
-  go(view: View): void { this.currentView.set(view); }
+  go(view: View): void {
+    this.resetMainScroll = true;
+    this.currentView.set(view);
+  }
+  ngAfterViewChecked(): void {
+    // Reset after Angular has replaced the selected view, not against stale content.
+    if (!this.resetMainScroll) return;
+    this.resetMainScroll = false;
+    this.mainContent?.nativeElement.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  }
 }
