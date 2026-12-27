@@ -1,0 +1,9 @@
+.system-overview { margin-block: 1rem; }
+.system-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: .75rem; flex-wrap: wrap; }
+.system-heading h2 { margin: 0 0 .25rem; }
+.system-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; }
+.system-grid .tile { min-width: 0; overflow-wrap: anywhere; }
+.system-grid h3 { margin: .4rem 0; font-size: 1.15rem; }
+.system-grid p { margin: .3rem 0; }
+.scope-label, .sample-note { font-size: .875rem; }
+.sample-note { margin-bottom: 0; }

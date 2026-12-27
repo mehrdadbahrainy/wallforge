@@ -28,6 +28,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.AddSingleton<LocalAccountStore>();
 builder.Services.AddSingleton<PamAuthenticator>();
 builder.Services.AddSingleton<UfwInspector>();
+builder.Services.AddSingleton<HostOverviewInspector>();
 builder.Services.AddSingleton(DeploymentMode.Detect(builder.Configuration["WALLFORGE_DOCKER_LAB_READONLY"], builder.Configuration["WALLFORGE_DOCKER_LAB_WRITABLE"]));
 builder.Services.AddSingleton<LabServiceInspector>();
 builder.Services.AddSingleton<AptCatalogueInspector>();
@@ -146,6 +147,12 @@ session.MapPost("/auth/logout", async (HttpContext context, IAntiforgery antifor
     audit.Record("logout", context.User.Identity!.Name!);
     await context.SignOutAsync("WallForgeCookie");
     return Results.NoContent();
+});
+
+session.MapGet("/host/overview", async (HostOverviewInspector overview, DeploymentMode mode, CancellationToken ct) =>
+{
+    var sample = await overview.SampleAsync(mode, ct);
+    return sample is null ? Results.StatusCode(429) : Results.Ok(sample);
 });
 
 session.MapGet("/host/firewall", async (HttpContext context, UfwInspector ufw, AuditStore audit, CancellationToken ct) =>

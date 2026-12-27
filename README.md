@@ -44,6 +44,8 @@ The owner accepted the previous unpublished local 0.3.1 lab. Those service-disco
 
 Existing selected service lifecycle allowlist and default Docker read-only boundary remain unchanged; [#21 opt-in isolated writable lab](docs/DOCKER_LAB_WRITABLE.md) is a separate host-attested experimental mode, with no arbitrary commands or unreviewed installation permissions. See [local candidate version/installation/test checklist](docs/LOCAL_CANDIDATE_0.3.1.md). Previous local 0.3.1 and corrected 0.3.2 were accepted in isolated Windows labs; this new 0.3.3 requires independent exact acceptance. Latest public release is 0.3.0.
 
+Development candidate only: [System information / host Overview (#52)](docs/HOST_OVERVIEW.md) adds an authenticated, read-only scoped CPU, memory, OS, uptime and root filesystem summary. Native and container resource semantics are distinguished; exact installed verification remains pending.
+
 Development candidate only: [#25 selected package metadata race handling](docs/API.md#selected-package-metadata-failure--development-candidate-25-not-shipped) preserves actual service/job status while APT metadata is unavailable, with bounded retry and honest unknown states. No new install permission or public release.
 
 ### Accepted local 0.3.2 baseline: verified package transactions (unpublished)

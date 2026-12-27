@@ -6,6 +6,7 @@ import { SafeApplyComponent } from './safe-apply.component';
 import { SafeApplyHistoryComponent } from './safe-apply-history.component';
 import { ServiceManagementComponent } from './service-management.component';
 import { LocalInventoryComponent } from './local-inventory.component';
+import { HostOverviewComponent } from './host-overview.component';
 import { RecentActivityComponent } from './recent-activity.component';
 
 interface Session { userName: string; role: 'admin' | 'viewer'; mode?: 'native' | 'docker-lab' | 'docker-writable-lab' | 'restricted'; }
@@ -19,7 +20,7 @@ type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services';
 @Component({
   selector: 'wf-root',
   standalone: true,
-  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent],
+  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostOverviewComponent],
   templateUrl: './app.component.html'
 })
 export class AppComponent implements OnInit, AfterViewChecked {
