@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual installed API/PAM/systemd/UFW against a fresh host-attested isolated lab."""
 import importlib.util
+import json
 import os
 import pathlib
 import sys
@@ -13,10 +14,16 @@ assert pathlib.Path('/.dockerenv').exists()
 assert os.uname().nodename.startswith('wf-writable-')
 assert pathlib.Path('/etc/wallforge/docker-writable-lab').read_text() == f'wallforge-docker-writable-v1 {os.uname().nodename}\n'
 base=pathlib.Path('/var/lib/wallforge-agent/writable-acceptance-baseline')
+bootfile=base.with_name('writable-acceptance-boot')
+agent_spec=importlib.util.spec_from_file_location('agent','/usr/local/libexec/wallforge-agent.py')
+agent=importlib.util.module_from_spec(agent_spec);agent_spec.loader.exec_module(agent)
+assert os.stat('/proc/self/ns/net').st_ino==os.stat('/proc/1/ns/net').st_ino
+boot=agent.docker_boot_id()
 def status():return system('ufw','status').stdout.splitlines()[0]
 def health():return Client().call('/api/health')
 if sys.argv[1:]==['post-restart']:
     assert not JOURNAL.exists()
+    assert bootfile.read_text()!=boot, 'Container restart must change boot identity'
     assert status()=='Status: active' and snapshot()==base.read_text().splitlines()
     assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
     assert 'boot-preimage-restored' in system('journalctl','-b','-u','wallforge-boot-recovery','--no-pager').stdout
@@ -34,6 +41,7 @@ def state(unit):return next(r for r in inventory()['units'] if r['unit']==unit)
 def package(name):return next(r for r in inventory()['catalog'] if r['package']==name)
 def changes(op, r=None, idx=None, confirm=True):
     cid=admin.preview(r,op,idx)['changeId']; assert admin.change('apply',cid)['pending']
+    assert json.loads(JOURNAL.read_text())['boot']==boot, 'Hardened agent and container console must share boot identity'
     if confirm:assert not admin.change('confirm',cid)['pending']
     return cid
 viewer.call(service+'inventory',status=403)
@@ -53,17 +61,23 @@ for op,prop,target in [('stop','active','inactive'),('disable','boot','disabled'
 assert admin.call(service+'logs?unit=nginx.service')['entries']
 evidence('signed selected APT installation, actual nginx lifecycle, boot policy and logs')
 changes('enable'); assert status()=='Status: active'
-before=snapshot();base.write_text('\n'.join(before)+'\n')
+before=snapshot();base.write_text('\n'.join(before)+'\n');bootfile.write_text(boot)
 for port in (22,5443,5444):admin.preview(rule(port),status=409)
 admin.preview(None,'delete',1,status=409)
+def kernel_rule(port,family,expected):
+    r=rule(port,family)
+    result=system('iptables' if family==4 else 'ip6tables','-C','ufw-user-input','-p','tcp',
+                  '-s',r['source'],'-d',r['destination'],'--dport',str(port),'-j','ACCEPT',check=False)
+    assert result.returncode==(0 if expected else 1),(result.returncode,result.stderr)
 for family in (4,6):
-    changes('create',rule(family=family))
+    kernel_rule(18080,family,False)
+    changes('create',rule(family=family));kernel_rule(18080,family,True)
     lines=admin.rules();idx=next(i for i,line in enumerate(lines,1) if '18080/tcp' in line)
-    changes('update',rule(18081,family),idx)
+    changes('update',rule(18081,family),idx);kernel_rule(18080,family,False);kernel_rule(18081,family,True)
     idx=next(i for i,line in enumerate(admin.rules(),1) if '18081/tcp' in line)
-    changes('delete',idx)
+    changes('delete',idx);kernel_rule(18081,family,False)
     assert snapshot()==before
-    evidence(f'actual IPv{family} UFW create/update/delete and exact rule-file baseline')
+    evidence(f'actual IPv{family} UFW create/update/delete, live kernel rules and exact rule-file baseline')
 cid=changes('disable',confirm=False);assert status()=='Status: inactive'
 admin.change('rollback',cid);assert status()=='Status: active' and snapshot()==before
 changes('disable');assert status()=='Status: inactive'
@@ -82,7 +96,8 @@ while True:
     except OSError:
         if time.monotonic()>=end:raise
         time.sleep(1)
-evidence('independent timed UFW recovery with API and agent stopped')
+assert boot==agent.docker_boot_id(), 'Agent restart must retain container boot identity'
+evidence('independent timed UFW recovery with API and agent stopped; shared boot identity verified')
 admin=Client();admin.login('wf-writable-reboot-admin','admin')
 changes('create',rule(18082),confirm=False)
 assert JOURNAL.exists()

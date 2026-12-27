@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Bounded local UFW Safe Apply agent; only native Ubuntu installations enable it."""
+"""Bounded local UFW Safe Apply agent for native Ubuntu or host-attested isolated labs."""
 import argparse
 import base64
 import contextlib
@@ -289,9 +289,11 @@ def require_docker_lab_marker():
 
 def docker_boot_id():
     # The kernel boot ID is shared by containers and unchanged by docker restart.
-    # A new PID1 start time and network namespace identify the container boot.
+    # A new PID1 start time and the agent's own network namespace identify the container boot.
+    # All three hardened units share the attested private Docker network; reading PID1's
+    # namespace link requires ptrace permission in some containers. Never grant that capability.
     stat_fields = pathlib.Path('/proc/1/stat').read_text().rsplit(')', 1)[1].split()
-    return f"{boot_id()}:{stat_fields[19]}:{os.stat('/proc/1/ns/net').st_ino}"
+    return f"{boot_id()}:{stat_fields[19]}:{os.stat('/proc/self/ns/net').st_ino}"
 
 
 class DockerLabBackend(Backend):
