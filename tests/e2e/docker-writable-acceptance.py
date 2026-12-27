@@ -25,6 +25,9 @@ def health():
     assert value['status']=='ok' and value['version']=='0.3.1' and value['channel']=='local-candidate',value
     return value
 if sys.argv[1:]==['post-restart']:
+    # Boot restores files before UFW; API health may precede the agent's final live
+    # verification/clear by a few seconds. Keep the pre-UFW journal and exact bytes gates.
+    wait_for(lambda:not JOURNAL.exists(),timeout=20)
     assert not JOURNAL.exists()
     assert bootfile.read_text()!=boot, 'Container restart must change boot identity'
     assert status()=='Status: active' and snapshot()==base.read_text().splitlines()
