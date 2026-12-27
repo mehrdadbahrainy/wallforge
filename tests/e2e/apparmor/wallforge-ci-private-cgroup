@@ -1,7 +1,7 @@
 # Test-only profile, adapted from Moby v27.5.1 default AppArmor template
 # https://github.com/moby/moby/blob/v27.5.1/profiles/apparmor/template.go
 # Moby copyright Docker, Inc.; Apache-2.0. Keep standard denials, but
-# allow a remount of the isolated private cgroup v2 mount only.
+# allow only the isolated private cgroup v2 view/remount at its fixed path.
 #include <tunables/global>
 profile wallforge-ci-private-cgroup flags=(attach_disconnected,mediate_deleted) {
   #include <abstractions/base>
@@ -20,7 +20,8 @@ profile wallforge-ci-private-cgroup flags=(attach_disconnected,mediate_deleted) 
   deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
   deny @{PROC}/sysrq-trigger rwklx,
   deny @{PROC}/kcore rwklx,
-  # No blanket permission to mount filesystems; only private cgroup remount.
+  # No blanket permission to mount filesystems; only the private cgroup2 view/remount.
+  mount fstype=cgroup2 options in (rw,nosuid,nodev,noexec,relatime) -> /sys/fs/cgroup/,
   mount options=(rw,remount) -> /sys/fs/cgroup/,
   mount options=(rw,remount,nosuid,nodev,noexec,relatime) -> /sys/fs/cgroup/,
   deny /sys/[^f]*/** wklx,

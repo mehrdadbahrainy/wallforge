@@ -111,6 +111,7 @@ jobs:
             if [[ "$rc" -ne 0 ]]; then
               docker logs --tail 80 wf-systemd-lab-ci || true
               docker inspect --format '{{.State.Status}} {{.State.Error}} {{.State.ExitCode}}' wf-systemd-lab-ci || true
+              sudo journalctl -k -n 100 --no-pager | grep -E 'apparmor="DENIED".*(wallforge-ci-private-cgroup|docker-default).*cgroup' || true
             fi
             docker rm -f wf-systemd-lab-ci >/dev/null 2>&1 || true
             docker network rm wf-systemd-lab-ci-net >/dev/null 2>&1 || true
@@ -120,7 +121,8 @@ jobs:
           # SYS_ADMIN is used only for the PRIVATE cgroup v2 mount required by systemd PID1.
           # No privileged container, host network, host binds or Docker socket.
           run_lab() {
-            docker run -d --name wf-systemd-lab-ci --hostname wf-systemd-lab-ci --network wf-systemd-lab-ci-net --cgroupns=private --cap-add=SYS_ADMIN --tmpfs /run:rw,nosuid,nodev --tmpfs /run/lock:rw,nosuid,nodev --stop-signal SIGRTMIN+3 -p 127.0.0.1:16443:5443 "$@" --entrypoint /bin/bash wf-systemd-lab-ci -c 'mount -o remount,rw /sys/fs/cgroup && exec /lib/systemd/systemd'
+            local startup="$1"; shift
+            docker run -d --name wf-systemd-lab-ci --hostname wf-systemd-lab-ci --network wf-systemd-lab-ci-net --cgroupns=private --cap-add=SYS_ADMIN --tmpfs /run:rw,nosuid,nodev --tmpfs /run/lock:rw,nosuid,nodev --stop-signal SIGRTMIN+3 -p 127.0.0.1:16443:5443 "$@" --entrypoint /bin/bash wf-systemd-lab-ci -c "$startup"
           }
           wait_lab() {
             for i in $(seq 1 30); do
@@ -130,18 +132,19 @@ jobs:
             done
             return 1
           }
-          run_lab
+          run_lab 'test "$(cat /proc/self/cgroup)" = "0::/" && mount -o remount,rw /sys/fs/cgroup && exec /lib/systemd/systemd'
           if ! wait_lab; then
             docker logs --tail 80 wf-systemd-lab-ci 2>&1 | tee /tmp/wf-systemd-startup.log
-            # A Linux runner may deny the private remount in docker-default AppArmor,
-            # unlike Docker Desktop. Retry only this confirmed permission-denied case
-            # with the narrow test profile; never disable AppArmor or host isolation.
-            grep -Ei 'mount:.*cgroup.*(permission denied|operation not permitted)' /tmp/wf-systemd-startup.log
+            # Linux runners can have a write-protected inherited cgroup mount,
+            # unlike Docker Desktop. For this confirmed startup failure only,
+            # mount a fresh cgroup2 view rooted at the already-private cgroup namespace
+            # with a narrow test profile; never disable AppArmor or host isolation.
+            grep -Ei 'mount:.*cgroup.*(permission denied|operation not permitted|write-protected)' /tmp/wf-systemd-startup.log
             docker info --format '{{json .SecurityOptions}}' | grep -q apparmor
             sudo apparmor_parser -r tests/e2e/apparmor/wallforge-ci-private-cgroup
             profile_loaded=1
             docker rm -f wf-systemd-lab-ci >/dev/null
-            run_lab --security-opt apparmor=wallforge-ci-private-cgroup
+            run_lab 'test "$(cat /proc/self/cgroup)" = "0::/" && mount -t cgroup2 -o rw,nosuid,nodev,noexec none /sys/fs/cgroup && exec /lib/systemd/systemd' --security-opt apparmor=wallforge-ci-private-cgroup
             wait_lab
           fi
           docker exec wf-systemd-lab-ci bash -c 'test "$(cat /proc/1/comm)" = systemd && grep -q "^0::/init.scope" /proc/1/cgroup && systemctl list-units --all --type=service --no-pager'
