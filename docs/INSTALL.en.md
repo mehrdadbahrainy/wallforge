@@ -1,4 +1,4 @@
-> Current unpublished experimental local 0.3.6 P0 protocol candidate: [installation and qualification checklist](LOCAL_CANDIDATE_0.3.6.md). Previously accepted [local 0.3.5](LOCAL_CANDIDATE_0.3.5.md) remains unchanged until separately coordinated validation. Public stable v0.3.0; no production qualification.
+> Current unpublished experimental local 0.3.6 P0 protocol candidate: [installation and qualification checklist](LOCAL_CANDIDATE_0.3.6.md). Exact 0.3.6 verified locally in fresh isolated Windows, previous accepted 0.3.5 unchanged during testing and retired after verified replacement. Corrected native browser test-only rerun separate. Public stable v0.3.0; no production qualification.
 > Latest published installation guide: [v0.3.0](INSTALL_v0.3.0.en.md).
 
 # WallForge v0.1.0 — native Ubuntu installation
