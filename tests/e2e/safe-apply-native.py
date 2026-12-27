@@ -536,10 +536,27 @@ assert s.recv(64)==b'wf-direction'
                 row_change(out,'rule-disable');row_change(out,'rule-discard')
                 assert not DISABLED.exists() and packet(f,proto,'out',25006,18140)
                 row_change(right,'delete');assert snapshot()==baseline
+            # Direction-changing replacement at a non-tail family position:
+            # actual INPUT removed, OUTPUT inserted at same logical row,
+            # then exact rollback and confirmed reverse replacement.
+            old=dict(rule(family=f),direction='in',interface='wf-veth')
+            tail=dict(rule(18090,f),direction='in',interface='wf-veth')
+            cid=begin(admin,old);admin.change('confirm',cid)
+            cid=begin(admin,tail);admin.change('confirm',cid)
+            out=dict(family=f,action='deny',protocol='tcp',source=old['destination'],destination=old['source'],
+                     portStart=None,portEnd=None,sourcePorts=[[25200,25209]],destinationPorts=[[18140,18140]],direction='out',interface='wf-veth')
+            cid=row_change(old,'update',False,out);kernel(out,True);kernel(old,False)
+            assert locate(out)[1]['position']<locate(tail)[1]['position']
+            assert not packet(f,'tcp','out',25200,18140) and not packet(f,'tcp','in',25201,18080)
+            admin.change('rollback',cid);kernel(old,True);kernel(out,False)
+            assert packet(f,'tcp','in',25202,18080)
+            row_change(old,'update',True,out);row_change(out,'update',True,old)
+            assert locate(old)[1]['position']<locate(tail)[1]['position']
+            row_change(tail,'delete');row_change(old,'delete');assert snapshot()==baseline
             # Scope on P0 portless is incoming only; kernel check, not tunnel traffic claim.
             gre=dict(rule(family=f),protocol='gre',portStart=None,portEnd=None,direction='in',interface='wf-veth')
             cid=begin(admin,gre);kernel(gre,True);admin.change('rollback',cid);kernel(gre,False);assert snapshot()==baseline
-        evidence('actual IPv4/IPv6 TCP/UDP INPUT interface negative/wrong-link/positive and OUTPUT deny scoped/any-interface, adjacent source/destination positive, direction independence, exact kernel, dual lifecycle/order/rollback and inbound GRE kernel')
+        evidence('actual IPv4/IPv6 TCP/UDP INPUT interface negative/wrong-link/positive and OUTPUT deny scoped/any-interface, adjacent source/destination positive, direction independence, exact cross-direction non-tail replacement, dual lifecycle/order/rollback and inbound GRE kernel')
     finally:
         for proc in servers:proc.terminate();proc.wait(timeout=10)
         system('ip','link','del','wf-other',check=False)

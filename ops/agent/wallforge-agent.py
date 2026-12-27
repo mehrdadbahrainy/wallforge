@@ -1239,6 +1239,9 @@ class SafeApply:
                 else:
                     require(not overlaps(rule,existing['rule']),'Overlapping supported rule detected. Resolve conflict manually.')
         bindings=self.backend.interface_bindings(rule,selected['rule'] if selected else None)
+        observed={item['name']:item['index'] for item in inventory['ruleCapabilities']['directionSelectors']['interfaces']}
+        require(all(observed.get(name)==index for name,index in bindings.items()),
+                'Network interface changed since inventory. Preview again.')
         if backend_op is not None:self.backend.validate_syntax(backend_op,rule,backend_index,lines)
         require(self.backend.interface_bindings(rule,selected['rule'] if selected else None)==bindings,'Network interface changed during preflight. Preview again.')
         require(self.backend.snapshot()==snapshot and self.backend.status()==lines and self.disabled_preimage()==raw,
@@ -1364,7 +1367,7 @@ class SafeApply:
                         'Network interface changed during confirmation.')
                 protected=self.backend.protected_ports()
                 for r in (selected,result):
-                    if scoped_rule(r):
+                    if r is not None:
                         normalized_rule(r,protected);self.backend.verify_protocol(r)
             actual = fingerprint(self.backend.toggle_snapshot(),[self.backend.state()]) if pending.get('kind')=='toggle' else self.state_fingerprint(self.backend.snapshot(),self.backend.status(),self.disabled_preimage())
         except (Rejected,OSError,ValueError):

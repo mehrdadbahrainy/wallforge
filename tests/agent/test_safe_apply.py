@@ -253,6 +253,21 @@ class SafeApplyTests(unittest.TestCase):
         with mock.patch.object(a,'run_fixed',side_effect=[good,'Rules updated','']) as run:
             a.Backend().apply('create',r,None,[])
             self.assertEqual(run.call_args_list[-1],mock.call('/usr/sbin/iptables',['-C','ufw-user-output','-o','eth0','-p','tcp','--dport','18080','--sport','23000','-j','ACCEPT'],timeout=5))
+    def test_scope_preview_same_observation_and_confirm_unscoped_replacement(self):
+        r=dict(rule(),direction='in',interface='eth0')
+        answers=iter([{'eth0':2},{'eth0':3}])
+        self.backend.rule_interfaces=lambda:next(answers)
+        with self.assertRaises(a.Rejected):self.preview(r)
+        self.assertEqual(self.backend.list,[rule(22)])
+        self.backend.rule_interfaces=lambda:{'eth0':4}
+        cid,_=self.apply(r);self.change('confirm',cid)
+        inv=self.agent.rule_inventory();row=next(x for x in inv['rules'] if x['rule']==r)
+        p=self.agent.preview('alice',dict(operation='update',index=row['position'],rule=rule(18081),snapshot=inv['snapshot'],identity=row['identity']))
+        cid=p['changeId'];self.change('apply',cid)
+        self.backend.protected_ports=lambda:{22,2222,5443,18081}
+        with self.assertRaises(a.Rejected):self.change('confirm',cid)
+        self.assertIn(r,self.backend.list);self.assertNotIn(rule(18081),self.backend.list)
+        self.assertIsNone(self.agent.pending())
     def test_typed_selector_bounds_protection_and_legacy_normalization(self):
         def typed(src,dst,**kw):
             return dict(rule(),portStart=None,portEnd=None,sourcePorts=src,destinationPorts=dst,**kw)
