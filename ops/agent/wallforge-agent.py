@@ -272,6 +272,41 @@ class Backend:
         self.status()
 
 
+LAB_MARKER = pathlib.Path('/etc/wallforge/docker-writable-lab')
+
+
+def require_docker_lab_marker():
+    """Root-owned marker created only by the trusted host launcher after Docker inspection."""
+    require(pathlib.Path('/.dockerenv').exists(), 'Not a Docker lab.')
+    parent, marker = LAB_MARKER.parent.lstat(), LAB_MARKER.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and not parent.st_mode & 0o022,
+            'Untrusted Docker lab attestation directory.')
+    require(stat.S_ISREG(marker.st_mode) and marker.st_uid == 0 and stat.S_IMODE(marker.st_mode) == 0o444
+            and marker.st_size <= 256, 'Untrusted Docker lab attestation.')
+    require(LAB_MARKER.read_text() == f'wallforge-docker-writable-v1 {os.uname().nodename}\n',
+            'Docker lab attestation does not match container.')
+
+
+def docker_boot_id():
+    # The kernel boot ID is shared by containers and unchanged by docker restart.
+    # A new PID1 start time and network namespace identify the container boot.
+    stat_fields = pathlib.Path('/proc/1/stat').read_text().rsplit(')', 1)[1].split()
+    return f"{boot_id()}:{stat_fields[19]}:{os.stat('/proc/1/ns/net').st_ino}"
+
+
+class DockerLabBackend(Backend):
+    def protected_ports(self):
+        return super().protected_ports() | {5444}
+
+    def toggle(self, target):
+        if target == 'active':
+            rules = run_fixed('/usr/sbin/ufw', ['show', 'added'])
+            require('ufw allow 5443/tcp' in rules.splitlines(),
+                    'Docker management allow rule missing; recover via local Docker console.')
+        super().toggle(target)
+
+
+
 def fingerprint(snapshot, lines):
     return hashlib.sha256(json.dumps([snapshot,lines],sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
@@ -637,7 +672,7 @@ def service_mutation(agent,actor,request):
         if unit=='nginx.service' and action in ('stop','restart','disable'):
             # Refuse disruption when nginx may be the trusted WallForge reverse proxy.
             config=run_fixed('/usr/sbin/nginx',['-T'])
-            require(not re.search(r'(?<![0-9])5443(?![0-9])',config),'Nginx configuration references the WallForge management port; use local recovery access.')
+            require(not re.search(r'(?<![0-9])544[34](?![0-9])' if isinstance(agent.backend,DockerLabBackend) else r'(?<![0-9])5443(?![0-9])',config),'Nginx configuration references the WallForge management port; use local recovery access.')
         command=['start',f"wallforge-boot-policy@{unit.removesuffix('.service')}-{action}.service"] if action in ('enable','disable') else [action,unit]
     change_id=secrets.token_hex(24)
     agent.record('service-operation-requested',actor,change_id,unit=unit,operation=action)
@@ -746,7 +781,11 @@ def main():
     STATE.mkdir(mode=0o700,exist_ok=True)
     info=STATE.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid==0 and stat.S_IMODE(info.st_mode)==0o700,'Untrusted rollback state directory.')
-    agent=SafeApply(Backend())
+    if pathlib.Path('/.dockerenv').exists():
+        require_docker_lab_marker()
+        agent=SafeApply(DockerLabBackend(), boot=docker_boot_id)
+    else:
+        agent=SafeApply(Backend())
     with agent.lock():
         if options.restore_before_ufw:
             pending=agent.pending()

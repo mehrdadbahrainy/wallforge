@@ -32,6 +32,10 @@ jobs:
           cp ops/sudoers.d/wallforge preview/sudoers-wallforge
           cp ops/local-preview/install.sh preview/install.sh
           cp ops/ubuntu/install.sh preview/install-ubuntu.sh
+          cp ops/docker-writable/install.sh preview/install-docker-writable.sh
+          cp ops/docker-writable/launch.py preview/launch-docker-writable.py
+          cp tests/e2e/docker-writable-acceptance.py tests/e2e/safe-apply-native.py preview/
+          bash -n preview/install-docker-writable.sh
           cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
           cp ops/agent/wallforge-agent.py ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
           printf "0.3.0\n" > preview/VERSION.txt
@@ -187,6 +191,29 @@ jobs:
             docker-lab-services-evidence.txt
             docker-lab-browser-evidence.txt
           if-no-files-found: error
+
+  writable-docker:
+    runs-on: ubuntu-24.04
+    needs: package
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wallforge-candidate-unpublished
+          path: bundle
+      - name: Run exact candidate isolated writable Docker launcher and acceptance (no daemon changes)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          sha=$(cut -d' ' -f1 bundle/SHA256SUMS.txt)
+          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.3.0-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance | tee writable-docker-evidence.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: writable-docker-evidence
+          path: writable-docker-evidence.txt
 
   native-ubuntu:
     runs-on: ubuntu-24.04

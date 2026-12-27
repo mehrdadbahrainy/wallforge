@@ -84,7 +84,7 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
   constructor(private readonly http:HttpClient){}
   ngOnInit():void{void this.refresh();}
   ngOnDestroy():void{this.destroyed=true;}
-  readOnly():boolean{return this.deploymentMode()!=="native"||this.responseReadOnly();}
+  readOnly():boolean{return (!["native","docker-writable-lab"].includes(this.deploymentMode()))||this.responseReadOnly();}
   readonly filteredUnits=computed(()=>this.units().filter(u=>u.unit.includes(this.filter())));
   private showError(e:unknown):void{if(!this.destroyed)this.error.set(e instanceof HttpErrorResponse&&typeof e.error?.error==='string'?e.error.error:'Service information or operation unavailable. Refresh before retrying.');}
   async refresh():Promise<void>{

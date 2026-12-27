@@ -130,3 +130,6 @@ On each actual release:
 3. Add migration and operational recovery instructions when needed.
 4. Link relevant PRs/issues and the release tag.
 5. Do not mark a milestone complete unless its defined acceptance tests pass.
+
+### Unpublished candidate — issue #21
+- Opt-in fresh isolated Docker lab implementation with the same Safe Apply and selected service controls; actual Docker acceptance remains required.

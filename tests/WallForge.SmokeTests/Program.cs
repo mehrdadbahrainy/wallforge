@@ -26,6 +26,11 @@ Verify(new DeploymentMode(true,true).LabReadOnly && !new DeploymentMode(true,tru
 Verify(!new DeploymentMode(true,false).LabReadOnly && !new DeploymentMode(true,false).Native, "Docker without explicit opt-in restricted");
 Verify(!new DeploymentMode(false,true).LabReadOnly && !new DeploymentMode(false,true).Native, "lab flag on native restricted instead of enabling mutation");
 Verify(new DeploymentMode(false,false).Native, "native deployment unchanged");
+Verify(new DeploymentMode(true,false,true,true).CanMutate && !new DeploymentMode(true,false,true,true).Native, "attested writable Docker lab");
+Verify(!new DeploymentMode(true,false,true,false).CanMutate, "unattested Docker write flag denied");
+Verify(!new DeploymentMode(true,true,true,true).CanMutate, "conflicting Docker flags denied");
+Verify(!new DeploymentMode(false,false,true,true).CanMutate, "native write lab flag denied");
+
 Verify(DeploymentMode.Detect("1").Name is "docker-lab" or "restricted", "opt-in never selects native mode");
 var labUnits = LabServiceInspector.ParseUnits("nginx.service enabled enabled\nssh.service disabled enabled\nmalformed\n", "nginx.service loaded active running description\ntransient.service loaded inactive dead description\nmalformed\n");
 Verify(labUnits.Length==3 && labUnits.Any(x=>x.Unit=="nginx.service" && x.Active=="active" && x.Boot=="enabled") && labUnits.Any(x=>x.Unit=="ssh.service" && x.Active=="unknown") && labUnits.Any(x=>x.Unit=="transient.service" && x.Boot=="unknown") && labUnits.All(x=>x.Actions.Length==0), "real unit file/runtime merge, no fabricated state or actions");

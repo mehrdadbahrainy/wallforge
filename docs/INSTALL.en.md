@@ -65,3 +65,5 @@ sudo systemctl restart wallforge-api.service
 401: check local account/password/group. 403 for viewer audit is expected. 429: wait at least one minute; do not weaken the limiter. TLS errors: check name, expiry and trust. Re-running the same verified installer reinstalls and restarts the service, with temporary interruption; this is not cross-version rollback. Stop/disable with `sudo systemctl disable --now wallforge-api.service` (files and state remain). Plan backups and removal separately. Recent audit is memory-only; journal retention depends on the host.
 
 See [release verification and limitations](CI_STATUS_v0.1.0.md) and [complete Persian guide asset](https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/INSTALL-v0.1.0.fa.md). Historical [RC2 Docker guide](INSTALL_v0.1.0-rc.2.en.md) is not current installation guidance.
+
+For the **unpublished** isolated writable Docker candidate and its prerequisites, read [Docker lab contract](DOCKER_LAB_WRITABLE.md). The native installer still refuses containers.

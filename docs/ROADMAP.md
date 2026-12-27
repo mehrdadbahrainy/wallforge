@@ -143,3 +143,5 @@ A version is not complete merely because its UI exists.
 | **1.2.0** | مدیریت چند سرور با ارتباط رمزگذاری‌شده و احراز هویت‌شده |
 
 **قانون انتشار:** هر نسخه باید فهرست دقیق قابلیت‌های جدید، تغییرات، اصلاح خطاها، موارد امنیتی و محدودیت‌های شناخته‌شده داشته باشد. تا زمانی که تست‌ها و معیارهای پذیرش کامل نشده‌اند، آن نسخه منتشرشده محسوب نمی‌شود.
+
+- [#21](https://github.com/mehrdadbahrainy/wallforge/issues/21): capability parity across supported environments with separate Docker, VM and bare-metal evidence; fresh isolated Docker candidate, not released. [Acceptance contract](DOCKER_LAB_WRITABLE.md).

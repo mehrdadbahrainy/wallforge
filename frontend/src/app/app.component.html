@@ -5,7 +5,7 @@
       <span class="header-context">Host console</span>
     </div>
     <div class="header-controls">
-      <span class="environment" [attr.data-mode]="session()?.mode ?? (session() ? 'native' : 'guest')"><span class="status-dot" aria-hidden="true"></span>{{ !session() ? 'Sign-in required' : session()?.mode === 'docker-lab' ? 'Docker lab · read-only' : session()?.mode === 'restricted' ? 'Restricted · read-only' : session()?.role === 'admin' ? 'Native host · admin' : 'Native host · read-only' }}</span>
+      <span class="environment" [attr.data-mode]="session()?.mode ?? (session() ? 'native' : 'guest')"><span class="status-dot" aria-hidden="true"></span>{{ !session() ? 'Sign-in required' : session()?.mode === 'docker-writable-lab' ? (session()?.role === 'admin' ? 'Docker lab · isolated write' : 'Docker lab · read-only') : session()?.mode === 'docker-lab' ? 'Docker lab · read-only' : session()?.mode === 'restricted' ? 'Restricted · read-only' : session()?.role === 'admin' ? 'Native host · admin' : 'Native host · read-only' }}</span>
       @if (session(); as user) {
         <div class="account">
           <span class="account-avatar" aria-hidden="true">{{ user.userName.slice(0, 1).toUpperCase() }}</span>
@@ -47,9 +47,9 @@
       </nav>
       <main #mainContent class="content" tabindex="0" aria-labelledby="page-title">
         <div class="content-inner">
-        <div class="page-heading"><div><span class="eyebrow">{{session()?.mode==='docker-lab'?'LOCAL DOCKER LAB':session()?.mode==='restricted'?'RESTRICTED ENVIRONMENT':'LOCAL UBUNTU HOST'}}</span>
+        <div class="page-heading"><div><span class="eyebrow">{{(session()?.mode==='docker-lab'||session()?.mode==='docker-writable-lab')?'LOCAL DOCKER LAB':session()?.mode==='restricted'?'RESTRICTED ENVIRONMENT':'LOCAL UBUNTU HOST'}}</span>
           <h1 id="page-title">{{ currentView()==='overview' ? 'Overview' : currentView()==='firewall' ? 'Firewall' : currentView()==='users' ? 'Local users' : currentView()==='services' ? 'Services' : 'Activity' }}</h1>
-          <p class="muted">{{session()?.mode==='docker-lab'?'Inspect local container inventory in read-only mode.':session()?.mode==='restricted'?'Inspect available local data. Native administrative operations are unavailable in this environment.':currentView()==='overview'?'Current local host status and your access level.':currentView()==='firewall'?'Inspect UFW rules. Any enabled administrative change requires Safe Apply.':currentView()==='users'?'Inspect local Linux accounts and group membership.':currentView()==='services'?'Inspect systemd runtime and boot policy, selected packages and allowed operations.':'Review recent events and persistent firewall audit where available.'}}</p>
+          <p class="muted">{{session()?.mode==='docker-writable-lab'?'Manage only this isolated disposable Ubuntu container. The Docker host is not managed.':session()?.mode==='docker-lab'?'Inspect local container inventory in read-only mode.':session()?.mode==='restricted'?'Inspect available local data. Native administrative operations are unavailable in this environment.':currentView()==='overview'?'Current local host status and your access level.':currentView()==='firewall'?'Inspect UFW rules. Any enabled administrative change requires Safe Apply.':currentView()==='users'?'Inspect local Linux accounts and group membership.':currentView()==='services'?'Inspect systemd runtime and boot policy, selected packages and allowed operations.':'Review recent events and persistent firewall audit where available.'}}</p>
           </div>@if(currentView()!=='services'){<button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button>}</div>
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
         @if (currentView()==='overview') {

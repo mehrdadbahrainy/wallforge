@@ -8,7 +8,7 @@ import { ServiceManagementComponent } from './service-management.component';
 import { LocalInventoryComponent } from './local-inventory.component';
 import { RecentActivityComponent } from './recent-activity.component';
 
-interface Session { userName: string; role: 'admin' | 'viewer'; mode?: 'native' | 'docker-lab' | 'restricted'; }
+interface Session { userName: string; role: 'admin' | 'viewer'; mode?: 'native' | 'docker-lab' | 'docker-writable-lab' | 'restricted'; }
 interface Firewall { available: boolean; status: string; rules: string[]; error: string | null; }
 interface SystemUser { userName: string; uid: number; gid: number; home: string; shell: string; systemAccount: boolean; }
 interface SystemGroup { name: string; gid: number; members: string[]; }

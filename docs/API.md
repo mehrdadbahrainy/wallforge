@@ -52,3 +52,7 @@ Use same-origin HTTPS access (or a trusted local TLS reverse proxy). Avoid recor
 | POST | `/api/host/services/action` | `{unit,action,acknowledged:true}`; admin plus CSRF; response means accepted/dispatched, not independently verified final state |
 
 Operations: nginx.service start/stop/restart/enable/disable; ssh.service start/enable; `install` uses package name rather than unit (`nginx`, `openssh-server`, `ufw` only). `enable`/`disable` of UFW engine use existing Safe Apply preview with null index/rule, apply and confirm/rollback. Boot enable/disable runs a separate fixed native helper with scoped systemd/SysV link directories. Package operations run fixed native systemd units and block other mutations during installation. Unknown/unsafe operations refused; no arbitrary APT options or service names. Journal has bounded size and heuristic redaction, not a guarantee of no sensitive content. Read-only viewers cannot access the service administration endpoints.
+
+### Unpublished candidate deployment mode
+
+The session mode can also be `docker-writable-lab` only with the host launcher attestation. Role/CSRF checks and the root protocol remain identical; operations apply only to the container. See [contract](DOCKER_LAB_WRITABLE.md).

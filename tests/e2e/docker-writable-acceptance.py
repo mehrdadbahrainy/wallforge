@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Actual installed API/PAM/systemd/UFW against a fresh host-attested isolated lab."""
+import importlib.util
+import os
+import pathlib
+import sys
+import time
+spec=importlib.util.spec_from_file_location('safe_apply',pathlib.Path(__file__).with_name('safe-apply-native.py'))
+native=importlib.util.module_from_spec(spec);spec.loader.exec_module(native)
+Client,system,wait_for,evidence,snapshot,JOURNAL,rule=(getattr(native,n) for n in ('Client','system','wait_for','evidence','snapshot','JOURNAL','rule'))
+assert os.geteuid()==0 and os.environ.get('WALLFORGE_DISPOSABLE_LAB')=='1'
+assert pathlib.Path('/.dockerenv').exists()
+assert os.uname().nodename.startswith('wf-writable-')
+assert pathlib.Path('/etc/wallforge/docker-writable-lab').read_text() == f'wallforge-docker-writable-v1 {os.uname().nodename}\n'
+base=pathlib.Path('/var/lib/wallforge-agent/writable-acceptance-baseline')
+def status():return system('ufw','status').stdout.splitlines()[0]
+def health():return Client().call('/api/health')
+if sys.argv[1:]==['post-restart']:
+    assert not JOURNAL.exists()
+    assert status()=='Status: active' and snapshot()==base.read_text().splitlines()
+    assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
+    assert 'boot-preimage-restored' in system('journalctl','-b','-u','wallforge-boot-recovery','--no-pager').stdout
+    evidence('actual container restart: pre-UFW restore, timer and exact baseline')
+    sys.exit(0)
+assert len(sys.argv)==1 and status()=='Status: inactive'
+admin=Client();viewer=Client()
+admin.login('wf-writable-test-admin','admin');viewer.login('wf-writable-test-viewer','viewer')
+assert admin.call('/api/auth/me')['mode']=='docker-writable-lab'
+service='/api/host/services/'
+def action(unit,op,status=200,ack=True,csrf=True):
+    return admin.call(service+'action',dict(unit=unit,action=op,acknowledged=ack),status=status,csrf=csrf)
+def inventory():return admin.call(service+'inventory')
+def state(unit):return next(r for r in inventory()['units'] if r['unit']==unit)
+def package(name):return next(r for r in inventory()['catalog'] if r['package']==name)
+def changes(op, r=None, idx=None, confirm=True):
+    cid=admin.preview(r,op,idx)['changeId']; assert admin.change('apply',cid)['pending']
+    if confirm:assert not admin.change('confirm',cid)['pending']
+    return cid
+viewer.call(service+'inventory',status=403)
+viewer.preview(rule(),status=403)
+admin.call(native.PREFIX+'preview',dict(operation='enable',index=None,rule=None),status=400,csrf=False)
+for unit,op in [('wallforge-api.service','stop'),('ssh.service','stop'),('ufw.service','stop'),('nginx.service;id','start'),('nginx','upgrade')]:action(unit,op,409)
+action('nginx','install',409,ack=False)
+assert state('wallforge-api.service')['active']=='active'
+evidence('real container inventory, protected services, injection rejection, viewer and CSRF')
+assert package('nginx')['candidate']!='(none)'
+if package('nginx')['installed']=='(none)':
+    assert action('nginx','install')['accepted']
+    wait_for(lambda: package('nginx')['installed']!='(none)' and 'activating' not in package('nginx')['job'],timeout=300)
+    assert 'success' in package('nginx')['job'],package('nginx')
+for op,prop,target in [('stop','active','inactive'),('disable','boot','disabled'),('enable','boot','enabled'),('start','active','active'),('restart','active','active'),('stop','active','inactive'),('disable','boot','disabled')]:
+    assert action('nginx.service',op)['accepted'] and state('nginx.service')[prop]==target
+assert admin.call(service+'logs?unit=nginx.service')['entries']
+evidence('signed selected APT installation, actual nginx lifecycle, boot policy and logs')
+changes('enable'); assert status()=='Status: active'
+before=snapshot();base.write_text('\n'.join(before)+'\n')
+for port in (22,5443,5444):admin.preview(rule(port),status=409)
+admin.preview(None,'delete',1,status=409)
+for family in (4,6):
+    changes('create',rule(family=family))
+    lines=admin.rules();idx=next(i for i,line in enumerate(lines,1) if '18080/tcp' in line)
+    changes('update',rule(18081,family),idx)
+    idx=next(i for i,line in enumerate(admin.rules(),1) if '18081/tcp' in line)
+    changes('delete',idx)
+    assert snapshot()==before
+    evidence(f'actual IPv{family} UFW create/update/delete and exact rule-file baseline')
+cid=changes('disable',confirm=False);assert status()=='Status: inactive'
+admin.change('rollback',cid);assert status()=='Status: active' and snapshot()==before
+changes('disable');assert status()=='Status: inactive'
+changes('enable');assert status()=='Status: active'
+cid=changes('disable',confirm=False)
+try:
+    system('systemctl','stop','wallforge-agent.service','wallforge-api.service')
+    wait_for(lambda:not JOURNAL.exists() and status()=='Status: active',timeout=125)
+    assert snapshot()==before
+finally:
+    system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+# Wait for API via actual TLS connection after intentionally stopping it.
+end=time.monotonic()+60
+while True:
+    try: health();break
+    except OSError:
+        if time.monotonic()>=end:raise
+        time.sleep(1)
+evidence('independent timed UFW recovery with API and agent stopped')
+admin=Client();admin.login('wf-writable-reboot-admin','admin')
+changes('create',rule(18082),confirm=False)
+assert JOURNAL.exists()
+evidence('unconfirmed changeset ready for host-controlled Docker restart')

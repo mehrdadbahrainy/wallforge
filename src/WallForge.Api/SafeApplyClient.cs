@@ -18,7 +18,7 @@ public sealed class SafeApplyClient
 
     public async Task<IResult> RequestAsync(object payload, CancellationToken cancel, bool serviceRead = false)
     {
-        if (!_mode.Native) return Results.Json(new {error = "This Docker or restricted environment does not support Safe Apply, service changes, or journal access."}, statusCode:503);
+        if (!_mode.CanMutate) return Results.Json(new {error = "This Docker or restricted environment does not support Safe Apply, service changes, or journal access."}, statusCode:503);
         if (!OperatingSystem.IsLinux()) return Results.Json(new { error = "The native Safe Apply agent is unavailable." }, statusCode: 503);
         if (!await _singleRequest.WaitAsync(0, cancel)) return Results.Json(new { error = "Another firewall request is in progress." }, statusCode: 409);
         try
@@ -49,7 +49,7 @@ public sealed class SafeApplyClient
         }
         catch (Exception e) when (e is SocketException or IOException or JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException)
         {
-            return Results.Json(new {error=serviceRead ? "Native service inventory or journal agent unavailable. Check the native installation and agent status." : "Safe Apply agent unavailable or response interrupted. Reconnect and check pending change; unconfirmed changes roll back."},statusCode:503);
+            return Results.Json(new {error=serviceRead ? "Service inventory or journal agent unavailable. Check the installation and agent status." : "Safe Apply agent unavailable or response interrupted. Reconnect and check pending change; unconfirmed changes roll back."},statusCode:503);
         }
         finally { _singleRequest.Release(); }
     }
