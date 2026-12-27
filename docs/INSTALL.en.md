@@ -1,4 +1,4 @@
-> Current unpublished local 0.3.2 integrated candidate: [installation and qualification checklist](LOCAL_CANDIDATE_0.3.2.md), [package transactions help](PACKAGE_TRANSACTIONS_CANDIDATE.md), [signed APT safety contract](APT_TRANSACTIONS.md). Public stable remains v0.3.0. This source is not production-qualified, and no existing local instance should be overwritten.
+> Current experimental unpublished local 0.3.3 candidate: [qualification checklist](LOCAL_CANDIDATE_0.3.3.md); previously accepted [local 0.3.2](LOCAL_CANDIDATE_0.3.2.md) unchanged, [package transactions help](PACKAGE_TRANSACTIONS_CANDIDATE.md), [signed APT safety contract](APT_TRANSACTIONS.md). Public stable remains v0.3.0. This source is not production-qualified, and no existing local instance should be overwritten.
 > Latest published installation guide: [v0.3.0](INSTALL_v0.3.0.en.md).
 
 # WallForge v0.1.0 — native Ubuntu installation

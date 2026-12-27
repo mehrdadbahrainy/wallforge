@@ -1,11 +1,13 @@
 # Changelog
 
-## [Development — next local stabilization, unpublished]
+## [Unreleased — experimental local 0.3.3 stabilization]
 
 ### Fixed
 - [#41](https://github.com/mehrdadbahrainy/wallforge/issues/41) scoped UI development: serialize service inventory/journal and package job/update GETs in Services, at most two deferred retries only for exact broker-busy 409, cancel queued/in-flight reads and timers on navigation, preserve selection on retry; do not replay POST preview/confirmation/service mutations. Actual installed acceptance remains pending.
 
-## [Unreleased — local 0.3.2 integrated candidate]
+- Candidate-only response allocation reduction in the fixed agent broker, based on native sampled allocation profiling (#17): bounded cleared pooled buffer, independently owned JSON response, unchanged request/response/time/concurrency/authorization/recovery limits. Exact qualification pending; no GC policy change. [Evidence and tests](docs/AGENT_RESPONSE_ALLOCATION.md).
+
+## [Historical accepted local 0.3.2 candidate — unpublished]
 
 ### Fixed
 - Candidate-only SSH socket activation regression [#40](https://github.com/mehrdadbahrainy/wallforge/issues/40): if OpenSSH is installed but its daemon has not started, securely establish its fixed root-owned runtime directory under `/run` before validating the real `sshd -T` configuration. Preserve effective listener and management-port protection, fail closed for malformed configuration, untrusted ownership/mode or symlinks. No service start, privileges or firewall bypass; real socket-only stop/restart acceptance required.

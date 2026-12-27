@@ -1,4 +1,4 @@
-# Local 0.3.2 candidate — integrated, unpublished
+# Historical accepted local 0.3.2 candidate — unpublished
 
 The previous local 0.3.1 [#28 candidate](https://github.com/mehrdadbahrainy/wallforge/pull/28) was accepted by the owner after actual isolated Windows Docker testing. It remains unchanged. Latest public stable is [0.3.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.0). This candidate is not a tag, release, upgrade recommendation or production qualification.
 
@@ -24,3 +24,7 @@ The first exact integrated artifact e9b8d44 passed actual native package-worker/
 - Independent security audit #7, representative operational qualification #11 and intermittent native memory gate #17 remain unresolved unless separately evidenced. Do not publish or deploy to production solely because a local lab operates.
 
 Exact current results are recorded in the associated candidate PR and project evidence; this checklist is not a claim that every gate passed.
+
+## Final exact acceptance record
+
+Corrected [#38](https://github.com/mehrdadbahrainy/wallforge/pull/38#issuecomment-8128106207) exact 206caa99 / synthetic beab508f: 20/22 CI passed (two hosted Linux cgroup prerequisites failed), full native and fresh Windows installed Chrome real packages/SSH/firewall accepted. #41 transient read-only 409 recovered with explicit job/local results refresh. Previous diagnostic e9 artifact not accepted. This locally accepted artifact remains unchanged; next experimental [0.3.3](LOCAL_CANDIDATE_0.3.3.md) is not deployed/released.

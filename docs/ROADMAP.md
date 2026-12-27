@@ -65,6 +65,10 @@ Our guiding rule is **security before feature count**. Each version has an expli
 - Broader package/service maintenance requirements and staged P0/P1/P2 acceptance are recorded in [Epic #34](https://github.com/mehrdadbahrainy/wallforge/issues/34). Do not delay the current narrowly scoped candidate by declaring the entire epic complete.
 - Integrated UI/backend source and metadata 0.3.2; exact local/native/writable lab acceptance and production qualification remain distinct gates. Accepted local 0.3.1 remains unchanged. [User guide](PACKAGE_TRANSACTIONS_CANDIDATE.md).
 
+### Local v0.3.3 experimental stabilization (unpublished)
+- Scope #41 actual transient read coordination in Services and #17 measured #37 allocation-path candidate based on #39 same-VM paired evidence. Preserve current package/service capabilities, role and safety limits, no mutation replay.
+- Do not overwrite owner-accepted local #38 0.3.2. Exact new native multi-run/resource/installed gates and separately authorized fresh local acceptance required; [qualification checklist](LOCAL_CANDIDATE_0.3.3.md). No new module features or public release, no change to 0.4.0 roadmap.
+
 ### v0.4.0 — Linux account administration
 **Added**
 - Create/lock/unlock non-system accounts, manage supplementary groups, inspect shells/home directories and UID/GID.

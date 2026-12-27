@@ -74,3 +74,6 @@ Native and attested writable-lab `catalog[]` add `metadataState`: `ready`, `retr
 See [APT transaction contract and safety policy](APT_TRANSACTIONS.md) for role/CSRF, installed upgradable inventory, preview/confirmation, persistent actor-scoped jobs and exact signed package validation. Not available in the published 0.3.0 or existing read-only lab; no package rollback is implied.
 
 The fixed selected legacy action install (only absent nginx/ufw/openssh-server) is a separate named, explicit acknowledgement flow. The root worker verifies signed fresh-only dependencies under APT locks; any existing-package upgrade/removal/held change is refused. No generalized protected package exception.
+### Candidate agent response allocation path (#17, not shipped)
+
+HTTP success data and conflict/unavailable status contracts are unchanged. Bounded pooled response buffers are cleared on return; only independently owned validated JSON bytes are sent to the response, after disposal of the parser and buffer. The original 524,288-byte framed limit, 45-second deadline, single in-flight broker, role/CSRF checks and independent recovery stay unchanged. See [evidence and qualification limits](AGENT_RESPONSE_ALLOCATION.md).

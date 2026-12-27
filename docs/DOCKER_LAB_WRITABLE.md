@@ -1,6 +1,6 @@
 # Isolated writable Docker lab — unpublished candidate (#21)
 
-**Status:** previous integrated local 0.3.1 accepted in actual Windows Docker; current local 0.3.2 integrated candidate adds guarded package transactions and requires fresh exact acceptance. No public/production qualification. No prior lab, stable release or host configuration is changed. The Docker host is trusted and always retains unrestricted control of its own containers.
+**Status:** previous integrated local 0.3.1 accepted in actual Windows Docker; corrected local 0.3.2 integrated candidate passed actual isolated Windows package transactions and #40; next experimental 0.3.3 requires fresh exact acceptance if separately authorized. No public/production qualification. No prior lab, stable release or host configuration is changed. The Docker host is trusted and always retains unrestricted control of its own containers.
 
 ## Purpose and capability parity
 
@@ -22,10 +22,10 @@ Prerequisites: local Docker Engine/Desktop with Linux x86_64 containers, bridge 
 Download the exact unpublished candidate and verify its trusted SHA-256. Extract the launcher from that verified package, then use an unused loopback port (choose a fresh unused port; existing labs remain untouched):
 
 ```text
-python launch-docker-writable.py --archive wallforge-v0.3.2-linux-x64.tar.gz --sha256 <verified-digest> --port 6043 --confirm-disposable
+python launch-docker-writable.py --archive wallforge-v0.3.3-linux-x64.tar.gz --sha256 <verified-digest> --port <unused-loopback-port> --confirm-disposable
 ```
 
-Choose the local administrator password. The launcher creates a unique disposable container, dedicated dual-stack network, root-owned attestation after host inspection, fresh install, and verifies TLS health from the local host. The UI is at https://127.0.0.1:6043; trust only the specific lab certificate after verifying it. The API binds to 0.0.0.0:5443 **inside** that private container; Docker publishes only host 127.0.0.1. The installer seeds the management allow rule before activation and never activates the firewall automatically. Ports 22, 5443 and 5444 are protected. Keep Docker console access as out-of-band recovery. Do not attach other network peers, change container runtime configuration or treat the attestation as proof against a malicious Docker host; the contract depends on a trusted launcher and host. If prerequisites fail, the launcher stops its new container and retains diagnostic resources, not the existing lab.
+Choose the local administrator password. The launcher creates a unique disposable container, dedicated dual-stack network, root-owned attestation after host inspection, fresh install, and verifies TLS health from the local host. The UI is at https://127.0.0.1:<unused-loopback-port>; trust only the specific lab certificate after verifying it. The API binds to 0.0.0.0:5443 **inside** that private container; Docker publishes only host 127.0.0.1. The installer seeds the management allow rule before activation and never activates the firewall automatically. Ports 22, 5443 and 5444 are protected. Keep Docker console access as out-of-band recovery. Do not attach other network peers, change container runtime configuration or treat the attestation as proof against a malicious Docker host; the contract depends on a trusted launcher and host. If prerequisites fail, the launcher stops its new container and retains diagnostic resources, not the existing lab.
 
 `--acceptance` runs the disposable test (nginx installation, lifecycle/boot/logs, IPv4/IPv6 rule CRUD, UFW toggle, exact rollback with API and agent stopped, container restart pre-UFW restore, signed package transaction fixture, protected/held exclusion, failure/interruption and audit). It needs a fresh lab, and uses separate temporary fixture identities. This does not substitute for actual external IPv4/IPv6 ingress or browser acceptance. A failure is an open gate, not permission to weaken isolation. Linux hosted runner cgroup-mount failures before WallForge startup remain platform prerequisite failures.
 
