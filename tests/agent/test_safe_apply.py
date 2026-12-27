@@ -140,6 +140,7 @@ class SafeApplyTests(unittest.TestCase):
 
     def test_create_confirm_and_delete(self):
         cid,p=self.apply();self.assertTrue(p['pending']);self.assertEqual(len(self.backend.list),2)
+        self.assertEqual(p['protectedPorts'],[22,2222,5443]);self.assertEqual(self.agent.public_pending(self.agent.pending())['protectedPorts'],[22,2222,5443])
         self.assertFalse(self.change('confirm',cid)['pending']);self.assertFalse(self.agent.journal.exists())
         p=self.preview(None,'delete',2);self.change('apply',p['changeId']);self.change('confirm',p['changeId'])
         self.assertEqual(self.backend.list,[rule(22)])

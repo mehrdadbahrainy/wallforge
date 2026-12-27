@@ -186,7 +186,7 @@ def setup_and_validate():
         pending=admin.pending();assert pending['pending'];[admin,second][next(i for i,x in enumerate(results) if x[0]==409)].change('rollback',pending['changeId']);assert snapshot()==before
         evidence('concurrent administrators contend safely; exactly one pending, another admin can roll back')
         cid=begin(admin,rule());assert probe(expected=True) and not probe(6)
-        assert admin.pending()['changeId']==cid;admin.preview(rule(18081),status=409)
+        pending=admin.pending();assert pending['changeId']==cid and {22,5443}<=set(pending['protectedPorts']);admin.preview(rule(18081),status=409)
         admin.change('confirm',cid);assert not JOURNAL.exists() and probe();evidence('IPv4 create, one pending change, explicit confirmation')
         idx=next(i for i,line in enumerate(admin.rules(),1) if '18080/tcp' in line and '(v6)' not in line)
         plan=admin.preview(rule(18081),'update',idx);admin.change('apply',plan['changeId'])

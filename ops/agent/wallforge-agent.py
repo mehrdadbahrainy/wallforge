@@ -807,7 +807,7 @@ class SafeApply:
     def apply_toggle(self,actor,change_id,plan):
         before=[self.backend.state()];snapshot=self.backend.toggle_snapshot()
         require(fingerprint(snapshot,before)==plan['fingerprint'],'Firewall changed since preview. Preview again.')
-        pending=dict(kind='toggle',changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None)
+        pending=dict(kind='toggle',changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None,protectedPorts=sorted(self.backend.protected_ports()))
         self.save(pending)
         try:
             self.record('apply-start',actor,change_id,operation=plan['operation'],before=before)
@@ -842,7 +842,7 @@ class SafeApply:
         if rule:
             normalized_rule(rule, protected)
         pending = dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
-                       deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None)
+                       deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None,protectedPorts=sorted(protected))
         self.save(pending)  # Durable pre-image BEFORE first host mutation.
         try:
             self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,before=before)
@@ -878,7 +878,9 @@ class SafeApply:
     def public_pending(pending):
         if not pending:
             return {'pending':False}
-        return {key:pending[key] for key in ('changeId','actor','deadlineUtc','before','after')} | {'pending':True}
+        result={key:pending[key] for key in ('changeId','actor','deadlineUtc','before','after')} | {'pending':True}
+        if 'protectedPorts' in pending:result['protectedPorts']=pending['protectedPorts']
+        return result
 
     def confirm(self, actor, change_id):
         pending = self.pending()
