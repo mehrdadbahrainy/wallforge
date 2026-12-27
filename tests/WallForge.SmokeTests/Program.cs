@@ -22,6 +22,48 @@ if (args.Contains("--platform-coverage"))
     Verify(await new SafeApplyClient().RequestAsync(new {op="status"},CancellationToken.None) is IStatusCodeHttpResult {StatusCode:503},"unsupported operating system rejects Safe Apply");
     return;
 }
+Verify(new DeploymentMode(true,true).LabReadOnly && !new DeploymentMode(true,true).Native, "explicit Docker lab mode");
+Verify(!new DeploymentMode(true,false).LabReadOnly && !new DeploymentMode(true,false).Native, "Docker without explicit opt-in restricted");
+Verify(!new DeploymentMode(false,true).LabReadOnly && !new DeploymentMode(false,true).Native, "lab flag on native restricted instead of enabling mutation");
+Verify(new DeploymentMode(false,false).Native, "native deployment unchanged");
+Verify(DeploymentMode.Detect("1").Name is "docker-lab" or "restricted", "opt-in never selects native mode");
+var labUnits = LabServiceInspector.ParseUnits("nginx.service enabled enabled\nssh.service disabled enabled\nmalformed\n", "nginx.service loaded active running description\ntransient.service loaded inactive dead description\nmalformed\n");
+Verify(labUnits.Length==3 && labUnits.Any(x=>x.Unit=="nginx.service" && x.Active=="active" && x.Boot=="enabled") && labUnits.Any(x=>x.Unit=="ssh.service" && x.Active=="unknown") && labUnits.Any(x=>x.Unit=="transient.service" && x.Boot=="unknown") && labUnits.All(x=>x.Actions.Length==0), "real unit file/runtime merge, no fabricated state or actions");
+Verify(LabServiceInspector.ParseUnits("", "").Length==0, "valid empty inventory distinct from unavailable");
+try { _=LabServiceInspector.ParseUnits(string.Join('\n',Enumerable.Range(0,1501).Select(i=>$"fixture{i}.service enabled")), ""); throw new Exception("Expected bounded unit failure"); }
+catch(IOException){ Verify(true,"unit count bounded"); }
+var installedPackage=LabServiceInspector.ParsePackage("ufw","ufw.service",(0,"ii \t1.2\n"),(0,"Candidate: 1.3\n"));
+Verify(installedPackage.Installed=="1.2" && installedPackage.Candidate=="1.3" && installedPackage.Job.Length==0,"actual installed/candidate package metadata");
+Verify(LabServiceInspector.ParsePackage("nginx","nginx.service",(1,""),(0,"")).Installed=="(none)","missing package correctly identified");
+Verify(LabServiceInspector.ParsePackage("nginx","nginx.service",(0,"rc \t1.0"),(1,"")).Installed.StartsWith("not installed",StringComparison.Ordinal),"removed package is not shown as installed");
+Verify(LabServiceInspector.ParsePackage("nginx","nginx.service",(2,""),(1,"")).Candidate.StartsWith("unknown",StringComparison.Ordinal),"unknown APT metadata not fabricated");
+Verify(LabServiceInspector.ParsePackage("nginx","nginx.service",(0,"malformed"),(0,"")).Installed=="unknown","malformed dpkg metadata not fabricated");
+Verify(await LabServiceInspector.ReadBoundedAsync(new StringReader("test"),CancellationToken.None)=="test","bounded output reader");
+try{_=await LabServiceInspector.ReadBoundedAsync(new StringReader(new string('x',256*1024+1)),CancellationToken.None);throw new Exception("Expected bounded output failure");}catch(IOException){Verify(true,"oversized output rejected");}
+if (OperatingSystem.IsLinux())
+{
+    var cmd=await LabServiceInspector.RunFixedAsync("/usr/bin/printf",["test"],CancellationToken.None);
+    Verify(cmd.ExitCode==0 && cmd.Output=="test","unprivileged process reader");
+    using var cts=new CancellationTokenSource(100);
+    try{_=await LabServiceInspector.RunFixedAsync("/usr/bin/sleep",["10"],cts.Token);throw new Exception("Expected cancellation");}catch(OperationCanceledException){Verify(true,"inspection process terminated on deadline");}
+}
+var labRead = new LabServiceInspector((path, argv, ct)=>Task.FromResult(path.EndsWith("systemctl",StringComparison.Ordinal) ?
+    (0,argv[0]=="list-unit-files"?"nginx.service enabled":"nginx.service loaded active running") :
+    path.EndsWith("dpkg-query",StringComparison.Ordinal)?(0,"ii \t1.2"):(0,"Candidate: 1.3")));
+var labResult=await labRead.ReadAsync(CancellationToken.None);
+Verify(labResult is IStatusCodeHttpResult {StatusCode:200},"read-only inventory result");
+Verify(labResult is IValueHttpResult, "lab result carries actual data");
+var badLab=new LabServiceInspector((_,_,_)=>Task.FromResult((1,"")));
+Verify(await badLab.ReadAsync(CancellationToken.None) is IStatusCodeHttpResult{StatusCode:503},"missing systemd fails honestly");
+var brokenLab=new LabServiceInspector((_,_,_)=>throw new IOException("fixture"));
+Verify(await brokenLab.ReadAsync(CancellationToken.None) is IStatusCodeHttpResult{StatusCode:503},"inspection failure fails honestly");
+var blockedRead=new TaskCompletionSource<(int,string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+var busyLab=new LabServiceInspector((_,_,_)=>blockedRead.Task);
+var firstRead=busyLab.ReadAsync(CancellationToken.None);
+Verify(await busyLab.ReadAsync(CancellationToken.None) is IStatusCodeHttpResult{StatusCode:409},"concurrent inventory bounded");
+blockedRead.SetResult((1,""));await firstRead;
+var restrictedAgent=new SafeApplyClient("/nonexistent-test-socket",new DeploymentMode(true,true));
+Verify(await restrictedAgent.RequestAsync(new{op="apply"},CancellationToken.None) is IStatusCodeHttpResult{StatusCode:503},"Docker cannot contact mutation agent");
 Verify(!LinuxUserNames.IsValid("root"), "root is denied");
 Verify(!LinuxUserNames.IsValid("bad;command"), "command-like usernames rejected");
 Verify(LinuxUserNames.IsValid("admin-user"), "regular username accepted");
@@ -146,6 +188,47 @@ using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.We
     using var limited = new System.Net.Http.StringContent("{\"userName\":\"root\",\"password\":\"invalid\"}", System.Text.Encoding.UTF8, "application/json");
     Verify((await client.PostAsync("/api/auth/login", limited)).StatusCode == System.Net.HttpStatusCode.TooManyRequests, "login rate limit enforced");
 }
+// Docker admin can read only the fixed local inventory; viewer/anonymous are denied and
+// even a valid authenticated CSRF token cannot access the native agent.
+var dockerFixture=Path.Combine(Path.GetTempPath(),"wf-docker-http-"+Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(dockerFixture);
+try
+{
+    var p=Path.Combine(dockerFixture,"passwd");var g=Path.Combine(dockerFixture,"group");
+    File.WriteAllText(p,"alex:x:1001:1001::/home/alex:/bin/bash\nbob:x:1002:1002::/home/bob:/bin/bash\n");
+    File.WriteAllText(g,"wallforge-admin:x:1988:alex\nwallforge-viewer:x:1989:bob\n");
+    using var rootFactory=new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
+    using var factory=rootFactory.WithWebHostBuilder(builder=>builder.ConfigureServices(services=>{services.AddSingleton(new LocalAccountStore(p,g));services.AddSingleton(new DeploymentMode(true,true));services.AddSingleton(labRead);}));
+    using var dockerClient=factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions{BaseAddress=new Uri("https://localhost"),AllowAutoRedirect=false,HandleCookies=false});
+    var options=factory.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
+    string CookieFor(string name)
+    {
+        var ident=new System.Security.Claims.ClaimsIdentity(new[]{new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name,name)},"WallForgeCookie");
+        var props=new Microsoft.AspNetCore.Authentication.AuthenticationProperties{IssuedUtc=DateTimeOffset.UtcNow,ExpiresUtc=DateTimeOffset.UtcNow.AddMinutes(5)};
+        return "__Host-wallforge-session="+options.TicketDataFormat.Protect(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(new System.Security.Claims.ClaimsPrincipal(ident),props,"WallForgeCookie"));
+    }
+    async Task<HttpResponseMessage> DockerSend(string route,string name,HttpMethod? method=null,string? body=null,string? extraCookie=null,string? csrf=null)
+    {
+        using var request=new HttpRequestMessage(method??HttpMethod.Get,route);request.Headers.TryAddWithoutValidation("Cookie",CookieFor(name)+(extraCookie is null?"":"; "+extraCookie));
+        if(body is not null)request.Content=new StringContent(body,System.Text.Encoding.UTF8,"application/json");
+        if(csrf is not null)request.Headers.Add("X-WallForge-CSRF",csrf);
+        return await dockerClient.SendAsync(request);
+    }
+    using var anon=await dockerClient.GetAsync("/api/host/services/inventory");Verify(anon.StatusCode==System.Net.HttpStatusCode.Unauthorized,"Docker inventory anonymous denied");
+    using var viewer=await DockerSend("/api/host/services/inventory","bob");Verify(viewer.StatusCode==System.Net.HttpStatusCode.Forbidden,"Docker inventory viewer denied");
+    using var me=await DockerSend("/api/auth/me","alex");using var meJson=JsonDocument.Parse(await me.Content.ReadAsStringAsync());Verify(meJson.RootElement.GetProperty("mode").GetString()=="docker-lab","session accurately reports Docker mode");
+    using var inventory=await DockerSend("/api/host/services/inventory","alex");using var inv=JsonDocument.Parse(await inventory.Content.ReadAsStringAsync());Verify(inventory.IsSuccessStatusCode && inv.RootElement.GetProperty("readOnly").GetBoolean() && inv.RootElement.GetProperty("units")[0].GetProperty("unit").GetString()=="nginx.service" && inv.RootElement.GetProperty("units")[0].GetProperty("actions").GetArrayLength()==0,"Docker admin inventory with real-data contract, no actions");
+    foreach(var route in new[]{"/api/host/services/logs?unit=ufw.service","/api/host/firewall/changes/pending","/api/host/firewall/changes/history"})
+    {using var denied=await DockerSend(route,"alex");Verify(denied.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"Docker privileged endpoint disabled "+route);}
+    using var tokenResponse=await DockerSend("/api/auth/csrf","alex");using var tokenJson=JsonDocument.Parse(await tokenResponse.Content.ReadAsStringAsync());var token=tokenJson.RootElement.GetProperty("token").GetString()!;
+    var cookie=tokenResponse.Headers.GetValues("Set-Cookie").First(x=>x.StartsWith("__Host-wallforge-xsrf=",StringComparison.Ordinal)).Split(';')[0];
+    foreach(var (route,body) in new[]{("/api/host/services/action","{\"unit\":\"nginx.service\",\"action\":\"start\",\"acknowledged\":true}"),("/api/host/firewall/changes/preview","{}"),("/api/host/firewall/changes/apply","{\"changeId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"),("/api/host/firewall/changes/confirm","{\"changeId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"),("/api/host/firewall/changes/rollback","{\"changeId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}")})
+    {
+        using var denied=await DockerSend(route,"alex",HttpMethod.Post,body,cookie,token);
+        Verify(denied.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"Docker authenticated CSRF mutation denied "+route);
+    }
+}
+finally {Directory.Delete(dockerFixture,true);}
 var fixtureDir = Path.Combine(Path.GetTempPath(), "wf-http-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(fixtureDir);
 try

@@ -28,6 +28,8 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.AddSingleton<LocalAccountStore>();
 builder.Services.AddSingleton<PamAuthenticator>();
 builder.Services.AddSingleton<UfwInspector>();
+builder.Services.AddSingleton(DeploymentMode.Detect(builder.Configuration["WALLFORGE_DOCKER_LAB_READONLY"]));
+builder.Services.AddSingleton<LabServiceInspector>();
 builder.Services.AddSingleton<SafeApplyClient>();
 builder.Services.AddSingleton<AuditStore>();
 builder.Services.AddAntiforgery(options =>
@@ -107,7 +109,7 @@ app.MapGet("/api/auth/csrf", (HttpContext context, IAntiforgery antiforgery) =>
 
 app.MapPost("/api/auth/login", async (
     HttpContext context, LoginRequest input, IAntiforgery antiforgery,
-    PamAuthenticator pam, LocalAccountStore accounts, AuditStore audit) =>
+    PamAuthenticator pam, LocalAccountStore accounts, AuditStore audit, DeploymentMode mode) =>
 {
     if (!await CsrfGuard.ValidAsync(context, antiforgery))
         return Results.BadRequest(new { error = "Invalid request token." });
@@ -124,16 +126,16 @@ app.MapPost("/api/auth/login", async (
     await context.SignInAsync("WallForgeCookie", principal);
     audit.Record("login", input.UserName);
     context.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(new UserSession(input.UserName, role));
+    return Results.Ok(new UserSession(input.UserName, role, mode.Name));
 }).RequireRateLimiting("login");
 
 var session = app.MapGroup("/api").RequireAuthorization();
 session.AddEndpointFilter(SessionRoleFilter.InvokeAsync);
 
-session.MapGet("/auth/me", (HttpContext context) =>
+session.MapGet("/auth/me", (HttpContext context, DeploymentMode mode) =>
 {
     context.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(new UserSession(context.User.Identity!.Name!, (string)context.Items["wallforge-role"]!));
+    return Results.Ok(new UserSession(context.User.Identity!.Name!, (string)context.Items["wallforge-role"]!, mode.Name));
 });
 
 session.MapPost("/auth/logout", async (HttpContext context, IAntiforgery antiforgery, AuditStore audit) =>
@@ -171,5 +173,5 @@ app.MapFallbackToFile("index.html");
 app.Run();
 
 public sealed record LoginRequest(string UserName, string Password);
-public sealed record UserSession(string UserName, string Role);
+public sealed record UserSession(string UserName, string Role, string Mode);
 public partial class Program { }

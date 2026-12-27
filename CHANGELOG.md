@@ -1,9 +1,10 @@
 # Changelog
 
-## [Unreleased — UI fixes]
+## [Unreleased — UI and Docker lab fixes]
 
 ### Fixed
 - Keep the desktop header and side navigation stationary while the main pane scrolls; retain keyboard and mobile access, and sticky headings in wide local account/group tables. Browser regression covers both roles. ([#12](https://github.com/mehrdadbahrainy/wallforge/issues/12))
+- Show real local service/package inventory in the isolated Docker lab, distinguish unavailable, empty and filtered states, and clearly identify the read-only mode. Host service/package mutations, journals and Safe Apply remain unavailable in labs; native installer and mutation safeguards are unchanged. ([#10](https://github.com/mehrdadbahrainy/wallforge/issues/10))
 
 
 ## [0.3.0] — Ubuntu service administration
