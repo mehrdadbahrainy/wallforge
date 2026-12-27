@@ -58,7 +58,7 @@ All task-associated Add/Edit/Delete/Enable/Disable/Discard, install/update, life
 
 ### Interaction contract and page map (normative)
 
-This is the single UI/UX interaction-governance document alongside the visual tokens above. The Persian counterpart is the [WallForge visual identity/UI guide](https://docs.google.com/document/d/11dzmrono08KJSgxl0HgVYtrxL5qCujo5i9y74fNuqFw/edit). Decisions are versioned with source, not a second inconsistent system. 0.3.4 owner-approved shell/table/journal/session/Overview are delivered local only; all action-dialog work below is **0.3.5 planned/in progress**, not a released capability. Evidence and limits: [0.3.4](LOCAL_CANDIDATE_0.3.4.md), [0.3.5](LOCAL_CANDIDATE_0.3.5.md), [#63](https://github.com/mehrdadbahrainy/wallforge/issues/63).
+This is the single UI/UX interaction-governance document alongside the visual tokens above. The Persian counterpart is the [WallForge visual identity/UI guide](https://docs.google.com/document/d/11dzmrono08KJSgxl0HgVYtrxL5qCujo5i9y74fNuqFw/edit). Decisions are versioned with source, not a second inconsistent system. 0.3.4 owner-approved shell/table/journal/session/Overview are delivered local only; all action-dialog work below is **0.3.5 locally verified in actual Windows/native**, not a released capability. Evidence and limits: [0.3.4](LOCAL_CANDIDATE_0.3.4.md), [0.3.5](LOCAL_CANDIDATE_0.3.5.md), [#63](https://github.com/mehrdadbahrainy/wallforge/issues/63).
 
 | Screen | Inline, read-only/contextual | Immediate modal / action workflow | Persistence / boundaries |
 |---|---|---|---|

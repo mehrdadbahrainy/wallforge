@@ -1,6 +1,6 @@
 # Per-rule lifecycle — experimental local 0.3.5 candidate (#48)
 
-UFW has no individual rule enable/disable flag. This draft uses the existing actor-bound Safe Apply transaction and never substitutes the global firewall switch. It is not shipped in public v0.3.0 or the owner-accepted local 0.3.4. Separate backend draft #57 passed actual native 22/24 (two hosted cgroup startup prerequisites red); integrated local 0.3.5 exact qualification remains required.
+UFW has no individual rule enable/disable flag. This draft uses the existing actor-bound Safe Apply transaction and never substitutes the global firewall switch. It is not shipped in public v0.3.0 or the owner-accepted local 0.3.4. Separate backend draft #57 passed actual native 22/24 (two hosted cgroup startup prerequisites red); integrated local 0.3.5 actual Windows/native qualification passed on corrected artifact (see final evidence).
 
 ## API and ordering
 
@@ -24,4 +24,4 @@ Before downgrade to any older binary that does not understand disabled desired s
 
 ## Acceptance
 
-Unit tests cover multiple disabled IPv4/IPv6 rules with preserved ordering, active CRUD while disabled, protected/overlapping/stale rule refusal, external drift, explicit rollback, timeout and reboot state preimage, state-write failures and untrusted state paths. Native disposable Ubuntu must prove actual IPv4/IPv6 ingress, exact two-part rollback and boot recovery; isolated writable Docker must prove live kernel rules and separate state. Exact backend #57 820309621a75282dddfbd0dcea14bb8b5be0a46b passed actual native logical ordering, dual rollback, timer with API and agent stopped, reboot disabled-state retention/no auto insertion and discard metadata; integrated exact candidate and actual disposable Windows acceptance remain separate. No active sample or public release changes.
+Unit tests cover multiple disabled IPv4/IPv6 rules with preserved ordering, active CRUD while disabled, protected/overlapping/stale rule refusal, external drift, explicit rollback, timeout and reboot state preimage, state-write failures and untrusted state paths. Native disposable Ubuntu must prove actual IPv4/IPv6 ingress, exact two-part rollback and boot recovery; isolated writable Docker must prove live kernel rules and separate state. Exact backend #57 820309621a75282dddfbd0dcea14bb8b5be0a46b passed actual native logical ordering, dual rollback, timer with API and agent stopped, reboot disabled-state retention/no auto insertion and discard metadata; integrated corrected exact native and fresh actual isolated Windows acceptance passed separately. No active sample or public release changes.
