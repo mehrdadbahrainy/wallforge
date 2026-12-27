@@ -1,0 +1,178 @@
+name: Native allocation and controlled retention diagnostic (no product changes)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-allocation-retention.yml'
+      - 'tests/retention-diagnostics/**'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bd338cd7b8fa7bb4f73a5353f2374e786792f307
+      - uses: actions/checkout@v4
+        with:
+          path: diagnostic-source
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build candidate once
+        run: |
+          set -euo pipefail
+          test "$(python3 ops/check-version.py)" = "0.3.1"
+          dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -o preview/api
+          (cd frontend && npm ci --no-audit --no-fund && npm run build)
+          mkdir -p preview/api/wwwroot
+          cp -a frontend/dist/wallforge/browser/. preview/api/wwwroot/
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc libpam0g-dev
+          gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          cp ops/pam.d/wallforge preview/pam-wallforge
+          cp ops/sudoers.d/wallforge preview/sudoers-wallforge
+          cp ops/local-preview/install.sh preview/install.sh
+          cp ops/ubuntu/install.sh preview/install-ubuntu.sh
+          cp ops/docker-writable/install.sh preview/install-docker-writable.sh
+          cp ops/docker-writable/launch.py preview/launch-docker-writable.py
+          cp tests/e2e/docker-writable-acceptance.py tests/e2e/safe-apply-native.py preview/
+          bash -n preview/install-docker-writable.sh
+          cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
+          cp ops/agent/wallforge-agent.py ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
+          cp VERSION preview/VERSION.txt
+          bash -n preview/install-ubuntu.sh
+          bash -n preview/install.sh
+          test -x preview/api/WallForge.Api
+          test -f preview/api/wwwroot/index.html
+          test "$(git rev-parse HEAD)" = "bd338cd7b8fa7bb4f73a5353f2374e786792f307"
+          printf '%s\n' "bd338cd7b8fa7bb4f73a5353f2374e786792f307" > preview/SOURCE_COMMIT.txt
+          tar -czf wallforge-v0.3.1-linux-x64.tar.gz -C preview .
+          sha256sum wallforge-v0.3.1-linux-x64.tar.gz > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-retention-exact-source
+          path: |
+            wallforge-v0.3.1-linux-x64.tar.gz
+            SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Build pinned trace and controlled heap diagnostic tools
+        run: |
+          set -euo pipefail
+          dotnet tool install --tool-path wf-retention-tools dotnet-trace --version 10.0.750501
+          dotnet tool install --tool-path wf-retention-tools dotnet-gcdump --version 10.0.750501
+          wf-retention-tools/dotnet-trace --version
+          wf-retention-tools/dotnet-gcdump --version
+          dotnet publish diagnostic-source/tests/retention-diagnostics/TraceSummary/TraceSummary.csproj -c Release --no-self-contained -o wf-retention-analyzer -warnaserror
+          tar -czf wf-retention-analyzer.tar.gz -C wf-retention-analyzer .
+          tar -czf wf-retention-tools.tar.gz -C wf-retention-tools .
+          runtime_root="$(dirname "$(readlink -f "$(command -v dotnet)")")"
+          runtime_version="$(dotnet --list-runtimes | awk '$1=="Microsoft.NETCore.App" && $2 ~ /^10\./ {print $2}' | sort -V | tail -1)"
+          test -n "$runtime_version"
+          tar -czf wf-retention-runtime.tar.gz -C "$runtime_root" dotnet host "shared/Microsoft.NETCore.App/$runtime_version"
+          sha256sum wf-retention-analyzer.tar.gz wf-retention-tools.tar.gz wf-retention-runtime.tar.gz > RETENTION-TOOLS-SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-retention-tools
+          path: |
+            wf-retention-analyzer.tar.gz
+            wf-retention-tools.tar.gz
+            wf-retention-runtime.tar.gz
+            RETENTION-TOOLS-SHA256SUMS.txt
+          if-no-files-found: error
+  profile:
+    name: ${{ matrix.arm }} native isolated diagnostic
+    runs-on: ubuntu-24.04
+    needs: package
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [baseline, retention, allocation]
+    env:
+      WF_ARM: ${{ matrix.arm }}
+      WF_SOURCE_SHA: bd338cd7b8fa7bb4f73a5353f2374e786792f307
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bd338cd7b8fa7bb4f73a5353f2374e786792f307
+      - uses: actions/checkout@v4
+        with:
+          path: diagnostic-source
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-retention-exact-source
+          path: bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-retention-tools
+          path: tools-bundle
+      - name: Profile exact source in isolated native VM
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          (cd tools-bundle && sha256sum -c RETENTION-TOOLS-SHA256SUMS.txt)
+          sudo snap install multipass
+          sudo snap start multipass.multipassd
+          ready=0
+          for i in $(seq 1 60); do
+            if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list; then ready=1; break; fi
+            sleep 5
+          done
+          test "$ready" = 1
+          sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
+          m() { sudo multipass exec wf-native -- "$@"; }
+          m cloud-init status --wait
+          sudo multipass transfer bundle/wallforge-v0.3.1-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.1-linux-x64.tar.gz
+          sudo multipass transfer bundle/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
+          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir wf-bundle && tar -xzf wallforge-v0.3.1-linux-x64.tar.gz -C wf-bundle'
+          test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$WF_SOURCE_SHA"
+          m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          m sudo apt-get install -y --no-install-recommends nginx python3 util-linux
+          m sudo systemctl start nginx.service
+          m sudo systemctl stop nginx.service
+          m sudo systemctl start nginx.service
+          m sudo systemctl restart nginx.service
+          m sudo systemctl stop nginx.service
+          # Native default server GC remains unchanged; copy tools only into this disposable VM.
+          m sudo mkdir -p /opt/wf-retention-tools /opt/wf-retention-runtime /opt/wf-retention-analyzer
+          for kind in tools runtime analyzer; do
+            sudo multipass transfer "tools-bundle/wf-retention-$kind.tar.gz" "wf-native:/tmp/wf-retention-$kind.tar.gz"
+            m sudo tar -xzf "/tmp/wf-retention-$kind.tar.gz" -C "/opt/wf-retention-$kind"
+          done
+          m env DOTNET_ROOT=/opt/wf-retention-runtime /opt/wf-retention-tools/dotnet-trace --version
+          m env DOTNET_ROOT=/opt/wf-retention-runtime /opt/wf-retention-tools/dotnet-gcdump --version
+          sudo multipass transfer diagnostic-source/tests/retention-diagnostics/native-retention-profile.py wf-native:/var/tmp/native-retention-profile.py
+          sudo multipass transfer diagnostic-source/tests/retention-diagnostics/workload.py wf-native:/var/tmp/workload.py
+          sudo multipass transfer tests/e2e/safe-apply-native.py wf-native:/var/tmp/safe-apply-native.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/native-retention-profile.py --source "$WF_SOURCE_SHA" --arm "$WF_ARM"
+      - name: Preserve only aggregate evidence from completed and failed runs
+        if: always()
+        run: |
+          mkdir -p evidence
+          cp bundle/SHA256SUMS.txt evidence/ 2>/dev/null || true
+          if sudo multipass list | grep -q '^wf-native '; then
+            # Raw traces and heap dumps are never placed here or transferred.
+            if sudo multipass exec wf-native -- sudo test -d /var/tmp/wf17-evidence; then
+              sudo multipass exec wf-native -- sudo tar -czf - -C /var/tmp/wf17-evidence . > profile-evidence.tar.gz
+              tar -tzf profile-evidence.tar.gz | grep -Eq '\.(jsonl|json|txt)$'
+              if tar -tzf profile-evidence.tar.gz | grep -Ev '^\./$|^\./[A-Za-z0-9._-]+\.(jsonl|json|txt)$'; then exit 1; fi
+              tar -xzf profile-evidence.tar.gz -C evidence
+            fi
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-retention-${{ matrix.arm }}-aggregate-only
+          path: evidence/
+          if-no-files-found: warn
+      - name: Destroy only disposable VM
+        if: always()
+        run: |
+          if sudo multipass list | grep -q '^wf-native '; then
+            sudo multipass delete --purge wf-native
+          fi
