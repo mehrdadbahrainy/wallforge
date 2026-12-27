@@ -14,4 +14,4 @@ The owner subsequently requested transparent SVG and a redesigned header. The su
 Removed opaque CSS logo backing and the slogan beneath the header logo. The header now separates brand, Host console context, read-only mode and user actions; mobile hides secondary context while preserving username, role and sign-out. No authentication or backend behavior changed.
 vector-assets.sha256.json records derivative hashes. tests/branding/verify-assets.py checks original bytes, source/build SVG hashes, path-only structure and logo wiring.
 
-The earlier RC1 tarball remains immutable and contains the previous PNG-based header. It does not include this subsequent design update; a new package is required before publishing these changes. Stable release gates are unchanged.
+The earlier RC1 tarball remains immutable and contains the previous PNG-based header. It does not include this subsequent design update; a new package was required at that point. v0.1.0 is now published; the source includes the vector derivatives and branding verification. Both historical and stable release assets remain unchanged.

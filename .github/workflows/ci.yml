@@ -188,24 +188,6 @@ jobs:
           docker restart wf-ci
           docker exec -d wf-ci bash /opt/wallforge/start.sh
           docker exec wf-ci python3 /tests/local-container.py
-  publish-preview:
-    name: Publish v0.1.0-rc.2 preview
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [artifact-validation]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: wallforge-local-preview-linux-x64
-      - name: Verify checksum and publish candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_COMMIT: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          sha256sum -c SHA256SUMS.txt
-          if gh release view v0.1.0-rc.2 >/dev/null 2>&1; then exit 0; fi
-          gh release create v0.1.0-rc.2 wallforge-local-preview-linux-x64.tar.gz SHA256SUMS.txt --target "$RELEASE_COMMIT" --prerelease --title "WallForge v0.1.0-rc.2" --notes "Experimental read-only Linux x64 Docker preview. Automated CI and package validation passed. Independent security review, real VM reboot/systemd, external IPv6 and measured full coverage remain unverified. Not for production."
+  # Historical RC2 publication is retired; CI remains read-only and still validates
+  # the disposable preview artifact. Stable publication requires a dedicated
+  # version-specific, explicitly authorized workflow, never a main push.

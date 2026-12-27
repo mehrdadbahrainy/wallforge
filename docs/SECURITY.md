@@ -1,6 +1,6 @@
 # WallForge — v0.1 security model
 
-**Scope:** a single local Ubuntu host, read-only operations only. The service is experimental and not security audited. Untrusted or public network exposure is forbidden for this phase.
+**Scope:** a single local Ubuntu host, read-only operations only. The v0.1.0 read-only release is published, but the service is not independently security audited. Untrusted or public network exposure is forbidden for this phase.
 
 ## Trust boundaries
 
@@ -33,7 +33,9 @@
 - In-memory audit UI resets on restart. Systemd/journald retention must be configured separately.
 - Secrets, TLS certificates, sudoers file and service identity must be provisioned safely by the host administrator.
 
-## Security acceptance checklist before v0.1 release
+## Security acceptance checklist (historical pre-release baseline)
+
+For actual completed tests see [CI status](CI_STATUS_v0.1.0.md). Native Ubuntu install/reboot and isolated network tests passed; the independently reviewed and deployment-specific gates remain open. Checkboxes below are preserved from the pre-release planning baseline.
 
 - [ ] Linux PAM login/expiry/lockout tested on supported Ubuntu releases
 - [ ] Non-member, viewer, admin, root, system account matrix verified
@@ -52,6 +54,6 @@ Vulnerability reports: please open a private security advisory rather than a pub
 
 The exact UFW sudo rule now includes root-owned GNU timeout (TERM at6s, KILL after1s), so a hung privileged reader is bounded even after client cancellation or API exit. Upgrade the root-owned sudoers file together with the API; the previous direct-UFW rule must be removed. No wildcard or extra timeout command is allowed. The PAM verifier still has an independent10-second alarm and bounded protocol; no change to the PAM trust boundary was made.
 
-The service disables core dumps, uses umask0077, explicitly routes stdout/stderr to journal, and protects kernel configuration/modules/logs/control groups. NoNewPrivileges remains false because the two exact sudo operations require elevation. These unit settings require real-VM runtime acceptance; static verification alone does not establish PAM/UFW compatibility under systemd.
+The service disables core dumps, uses umask0077, explicitly routes stdout/stderr to journal, and protects kernel configuration/modules/logs/control groups. NoNewPrivileges remains false because the two exact sudo operations require elevation. These unit settings received native Ubuntu 24.04 VM acceptance as described in CI status; that does not establish universal PAM/UFW compatibility.
 
 The UI audit queue is intentionally memory-only. Journal persistence is a host policy: ensure persistent storage/retention and inspect records after restart and reboot on a disposable VM. Application log output alone does not prove journal durability. No host journald configuration is changed by the application.
