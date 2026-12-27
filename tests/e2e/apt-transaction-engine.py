@@ -71,7 +71,7 @@ class Repo:
     def initial(self):
         self.make('wf-fixture-app','1.0',depends='wf-fixture-dep (= 1.0)')
         self.make('wf-fixture-dep','1.0')
-        for n in ('wf-fixture-all','wf-fixture-held','wallforge-fixture-protected','wf-fixture-stale'):
+        for n in ('wf-fixture-all','wf-fixture-held','wallforge-fixture-protected','wf-fixture-stale','wf-fixture-lock'):
             self.make(n,'1.0')
         self.publish()
         run('apt-get','install','-y','--no-remove','--no-install-recommends','wf-fixture-held=1.0','wallforge-fixture-protected=1.0')
@@ -80,7 +80,7 @@ class Repo:
     def updates(self):
         self.make('wf-fixture-app','2.0',depends='wf-fixture-dep (= 2.0)')
         self.make('wf-fixture-dep','2.0')
-        for n in ('wf-fixture-all','wf-fixture-held','wallforge-fixture-protected','wf-fixture-stale'):
+        for n in ('wf-fixture-all','wf-fixture-held','wallforge-fixture-protected','wf-fixture-stale','wf-fixture-lock'):
             self.make(n,'2.0')
         self.make('wf-fixture-conflict','1.0',conflicts='wf-fixture-app')
         self.make('wf-fixture-fail','1.0',postinst='exit 42')
@@ -90,7 +90,7 @@ class Repo:
     def cleanup(self):
         # Only known test fixture identities inside the disposable lab.
         names=['wf-fixture-app','wf-fixture-dep','wf-fixture-all','wf-fixture-held','wallforge-fixture-protected',
-               'wf-fixture-stale','wf-fixture-conflict','wf-fixture-fail','wf-fixture-interrupt']
+               'wf-fixture-stale','wf-fixture-lock','wf-fixture-conflict','wf-fixture-fail','wf-fixture-interrupt']
         run('apt-mark','unhold','wf-fixture-held',check=False)
         for name in names:
             if run('dpkg-query','-W',name,check=False).returncode==0:

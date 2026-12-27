@@ -542,6 +542,7 @@ def run_package_job(agent,job_id):
                              operation=job['request']['operation'],count=len(job['changes']),started=start)
                 clear_package_active(agent,job_id)
         if handle is not None:handle.close()
+    return bool(job and job['state']=='succeeded')
 
 
 class SafeApply:
@@ -1069,8 +1070,7 @@ def main():
     else:
         agent=SafeApply(Backend())
     if options.package_job is not None:
-        run_package_job(agent,options.package_job)
-        return
+        raise SystemExit(0 if run_package_job(agent,options.package_job) else 1)
     with agent.lock():
         if options.restore_before_ufw:
             pending=agent.pending()

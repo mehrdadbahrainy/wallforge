@@ -232,6 +232,64 @@ jobs:
           name: writable-docker-evidence
           path: writable-docker-evidence.txt
 
+  native-package-transactions:
+    runs-on: ubuntu-24.04
+    needs: package
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wallforge-candidate-unpublished
+          path: bundle
+      - name: Actual reviewed package worker on separate disposable native Ubuntu
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          sudo snap install multipass
+          sudo snap start multipass.multipassd
+          for i in $(seq 1 60); do
+            if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list >/dev/null; then break; fi
+            sleep 5
+          done
+          sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
+          m() { sudo multipass exec wf-native -- "$@"; }
+          collect() {
+            rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              m sudo journalctl -u wallforge-agent -u 'wallforge-package@*' --no-pager -n 150 || true
+              m sudo dpkg --audit || true
+              m sudo ls -la /var/lib/wallforge-agent/package-jobs || true
+            fi
+            return "$rc"
+          }
+          trap collect EXIT
+          m cloud-init status --wait
+          candidate=$(basename "$(find bundle -maxdepth 1 -name 'wallforge-v*-linux-x64.tar.gz' -print -quit)")
+          test -n "$candidate"
+          sudo multipass transfer "bundle/$candidate" wf-native:/tmp/wf-candidate.tar.gz
+          sha=$(cut -d' ' -f1 bundle/SHA256SUMS.txt)
+          m bash -ec "echo '$sha  /tmp/wf-candidate.tar.gz' | sha256sum -c; mkdir -p /tmp/wf-bundle; tar -xzf /tmp/wf-candidate.tar.gz -C /tmp/wf-bundle"
+          test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          # Only disposable CI VM: preserve its Multipass SSH recovery path for pending-change test.
+          m sudo ufw allow 22/tcp
+          m sudo ufw --force enable
+          sudo multipass transfer tests/e2e/safe-apply-native.py wf-native:/var/tmp/safe-apply-native.py
+          sudo multipass transfer tests/e2e/package-transactions-native.py wf-native:/var/tmp/package-transactions-native.py
+          sudo multipass transfer tests/e2e/apt-transaction-engine.py wf-native:/var/tmp/apt-transaction-engine.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/package-transactions-native.py | tee package-transaction-native-standalone.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-package-transactions-evidence
+          path: package-transaction-native-standalone.txt
+      - name: Cleanup isolated native package VM
+        if: always()
+        run: sudo multipass delete --purge wf-native || true
+
   native-ubuntu:
     runs-on: ubuntu-24.04
     needs: package

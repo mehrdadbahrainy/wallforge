@@ -341,6 +341,7 @@ def apply_verified(job):
     apt,apt_pkg=apt_setup()
     require(job.get('fingerprint') and job.get('expiresEpoch',0)>time.time(),'Package plan expired; preview again.')
     with apt_pkg.FileLock('/var/lib/apt/lists/lock'), apt_pkg.SystemLock():
+        require(job['expiresEpoch']>time.time(),'Package plan expired while waiting for APT locks; preview again.')
         before=config_fingerprint()
         clean_dpkg()
         cache=apt.Cache(memonly=True);held=held_names()
@@ -348,6 +349,7 @@ def apply_verified(job):
         require(p['canConfirm'] and fp==job['fingerprint'] and p['changes']==job['changes'],
                 'Package candidate, dependency graph or metadata changed; preview again.')
         require(before==config_fingerprint(),'Local package metadata changed during revalidation; preview again.')
+        require(job['expiresEpoch']>time.time(),'Package plan expired during revalidation; preview again.')
         require(cache.broken_count==0 and not any(x.marked_delete or x.marked_downgrade or x.marked_reinstall for x in cache.get_changes()),
                 'APT plan drifted; no removal, downgrade or reinstall allowed.')
         # Commit precisely the already marked cache, not a second CLI resolver invocation.

@@ -85,6 +85,15 @@ class PlannerTests(unittest.TestCase):
         with mock.patch.object(a.subprocess,'run',return_value=result):
             row=a.verify_versions([{'name':'fixture-held','candidateVersion':'2'}])[0]
         self.assertEqual(row['observedVersion'],'1');self.assertEqual(row['verification'],'unverified')
+    def test_expiry_rechecked_after_actual_lock_acquisition(self):
+        class Lock:
+            def __enter__(self):return self
+            def __exit__(self,*args):return False
+        fake_pkg=SimpleNamespace(FileLock=lambda _:Lock(),SystemLock=lambda:Lock())
+        with mock.patch.object(a,'apt_setup',return_value=(None,fake_pkg)),mock.patch.object(a.time,'time',side_effect=[1,121]),mock.patch.object(a,'config_fingerprint') as digest:
+            with self.assertRaisesRegex(a.PlanRejected,'expired while waiting'):
+                a.apply_verified({'fingerprint':'digest','expiresEpoch':120})
+            digest.assert_not_called()
     def test_graph_changes_invalidate_plan(self):
         p=Package('fixture-app','1')
         _,first=a.resolve(Cache(p),AptPkg,req('upgrade',['fixture-app']),set(),'meta')

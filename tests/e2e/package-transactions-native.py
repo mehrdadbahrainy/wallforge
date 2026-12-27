@@ -2,6 +2,7 @@
 """Installed API/agent worker acceptance on disposable VM or host-attested isolated Docker only."""
 import importlib.util
 import fcntl
+import select
 import os
 import pathlib
 import subprocess
@@ -97,6 +98,32 @@ try:
     execute(p)
     assert fixture.installed('wf-fixture-app')=='1.0' and fixture.installed('wf-fixture-dep')=='1.0' and fixture.installed('wf-fixture-all')=='1.0'
     evidence('actual signed fixture install + dependency, actor binding, legacy package lock and firewall pending guard')
+    # A real independent APT frontend/system lock must prevent dpkg mutation while held.
+    lockplan=plan('install',['wf-fixture-lock']);assert lockplan['canConfirm']
+    locker=subprocess.Popen(['/usr/bin/python3','-c',
+        'import apt_pkg,time\napt_pkg.init()\nwith apt_pkg.SystemLock():\n print("LOCKED",flush=True)\n time.sleep(120)'],
+        stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    try:
+        assert select.select([locker.stdout],[],[],10)[0] and locker.stdout.readline().strip()=='LOCKED'
+        lockjob=confirm(lockplan)['jobId']
+        end=time.monotonic()+15
+        while time.monotonic()<end:
+            value=job_status(lockjob)
+            assert fixture.installed('wf-fixture-lock') is None, 'dpkg mutated while an external APT frontend lock was held'
+            if value['state'] in ('succeeded','failed','interrupted'):break
+            time.sleep(1)
+        assert value['state']!='succeeded',value
+    finally:
+        locker.terminate();locker.wait(timeout=10)
+    # APT may refuse immediately, or wait and then validly execute only after acquiring
+    # the actual lock and rechecking the live plan/expiry. Neither can race the lock.
+    wait_for(lambda:job_status(lockjob)['state'] in ('succeeded','failed','interrupted'),timeout=120)
+    value=job_status(lockjob)
+    if value['state']=='succeeded':
+        assert fixture.installed('wf-fixture-lock')=='1.0' and all(x['verification']=='matched' for x in value['changes'])
+        system('dpkg','--remove','wf-fixture-lock') # test fixture cleanup, not product removal
+    else:assert fixture.installed('wf-fixture-lock') is None
+    evidence('actual independent APT frontend lock prevents concurrent package mutation; revalidation required after acquisition')
     stale=plan('install',['wf-fixture-stale']);assert stale['canConfirm']
     repo.updates()
     stalejob=execute(stale,'failed')
