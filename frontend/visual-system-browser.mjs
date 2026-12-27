@@ -2,6 +2,7 @@
 // host services, or mutations. The HTTP contracts below are fixtures only.
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
+import {ruleRow,ruleSnapshot} from './firewall-fixture.mjs';
 import { createServer } from 'node:http';
 import { readFile,mkdir,writeFile } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
@@ -33,6 +34,7 @@ try {
   if(p.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
   if(p.endsWith('/me'))return reply(200,{userName:'review-admin',role,mode});
+  if(p.endsWith('/firewall/rules'))return reply(200,ruleSnapshot([ruleRow(1,{port:22,protectedRule:true}),ruleRow(2),ruleRow(3,{action:'deny',port:18080,source:'192.0.2.0/24'}),ruleRow(4,{family:6,port:22,protectedRule:true})]));
   if(p.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules,error:null});
   if(p.endsWith('/users'))return reply(200,{users,groups});
   if(p.endsWith('/audit'))return reply(role==='admin'?200:403,audit);
@@ -87,10 +89,10 @@ try {
  await contrastControl(page.getByRole('button',{name:'Sign in'}),'Primary login action');
  deny=true;await page.locator('#loginName').fill('review-admin');await page.locator('#loginPassword').fill('fixture-only-password');await page.getByRole('button',{name:'Sign in'}).click();await page.getByRole('alert').waitFor();await shot('01b-login-error');deny=false;
  await login();await shot('02-overview');await shellRightEdge();
- await nav('Firewall');await page.getByRole('heading',{name:'Firewall Safe Apply'}).waitFor();await shot('03-firewall');
- await contrastControl(page.getByLabel('Source IP/CIDR'),'Safe Apply source input',{field:true});
+ await nav('Firewall');await page.getByRole('heading',{name:'Firewall Safe Apply'}).waitFor();await page.getByRole('region',{name:/Structured firewall rule table/}).waitFor();await shot('03-firewall');
+ await page.getByRole('button',{name:'Add rule'}).click();await contrastControl(page.getByLabel('Source IP/CIDR'),'Safe Apply source input',{field:true});
  await contrastControl(page.getByLabel('First port'),'Safe Apply port',{field:true});
- await contrastControl(page.getByLabel('Operation',{exact:true}),'Safe Apply select');
+ await contrastControl(page.getByLabel('IP version',{exact:true}),'Safe Apply family select');
  await page.getByRole('button',{name:'Preview change'}).click();await page.getByRole('button',{name:'Apply with rollback'}).waitFor();assert.equal(await page.getByRole('button',{name:'Apply with rollback'}).isEnabled(),false);await page.getByRole('button',{name:'Apply with rollback'}).scrollIntoViewIfNeeded();await shot('04-firewall-preview');
  await page.getByLabel(/understand the risks/).check();await page.getByRole('button',{name:'Apply with rollback'}).click();await page.getByText(/Confirmation pending/).waitFor();assert.equal(await page.getByRole('button',{name:'Confirm change'}).isEnabled(),false);await page.getByText(/Confirmation pending/).scrollIntoViewIfNeeded();await shot('05-firewall-pending');await page.getByRole('button',{name:'Roll back now'}).click();
  await nav('Local users');await page.getByText('review-admin',{exact:true}).first().waitFor();await shot('06-users');

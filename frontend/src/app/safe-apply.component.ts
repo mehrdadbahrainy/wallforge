@@ -1,111 +1,110 @@
-import { Component, OnInit, OnDestroy, OnChanges, input, output, signal } from '@angular/core';
+import { AfterViewChecked, Component, ElementRef, OnInit, OnDestroy, OnChanges, SimpleChanges, ViewChild, computed, input, output, signal } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-
-export interface FirewallRule {
-  family: 4 | 6; action: 'allow' | 'deny' | 'reject'; protocol: 'tcp' | 'udp';
-  source: string; destination: string; portStart: number; portEnd: number;
-}
+import { FirewallRulesTableComponent } from './firewall-rules-table.component';
+import { FirewallRule, RuleSnapshot, RuleRow, RowOperation, validRuleSnapshot, rowActionAllowed, snapshotChanges } from './firewall-rules-view';
+export type { FirewallRule } from './firewall-rules-view';
+type Operation='create'|'update'|'delete'|'enable'|'disable'|'rule-enable'|'rule-disable';
 interface Preview { changeId: string; operation: string; before: string | null; after: FirewallRule | null;
   expiresIn: number; rollbackSeconds: number; protectedPorts: number[]; warning: string; }
 interface Pending { pending: boolean; changeId?: string; actor?: string; deadlineUtc?: number; before?: string[]; after?: string[]; }
 const emptyRule = (): FirewallRule => ({ family:4, action:'allow', protocol:'tcp', source:'0.0.0.0/0', destination:'0.0.0.0/0', portStart:443, portEnd:443 });
-
-@Component({selector:'wf-safe-apply',standalone:true,imports:[FormsModule],templateUrl:'./safe-apply.component.html'})
-export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges {
-  readonly rules = input.required<string[]>();
-  readonly firewallState = input('active');
-  readonly token = input.required<string>();
-  readonly actor = input.required<string>();
-  readonly changed = output<void>();
-  readonly preview = signal<Preview|null>(null);
-  readonly pending = signal<Pending|null>(null);
-  readonly busy = signal(false);
-  readonly error = signal('');
-  readonly now = signal(Date.now());
-  readonly acknowledged = signal(false);
-  readonly verified = signal(false);
-  readonly available = signal(false);
-  operation: 'create'|'update'|'delete'|'enable'|'disable' = 'create';
-  index: number|null = null;
-  rule: FirewallRule = emptyRule();
-  private timer?: ReturnType<typeof setInterval>;
-  private destroyed = false;
-  private lastRefresh = 0;
-  constructor(private readonly http:HttpClient) {}
-  ngOnChanges():void { if(this.firewallState()==='inactive') this.operation='enable'; else if(this.operation==='enable') this.operation='create'; }
-  ngOnInit(): void {
-    if(this.firewallState()==='inactive') this.operation='enable';
-    void this.refreshPending();
-    this.timer = setInterval(()=>{
-      this.now.set(Date.now());
-      if(this.pending()?.pending && this.remaining()===0 && this.now()-this.lastRefresh>5000) void this.refreshPending();
-    },1000);
-  }
-  ngOnDestroy():void { this.destroyed=true; if(this.timer) clearInterval(this.timer); }
-  remaining():number { return Math.max(0,Math.ceil((this.pending()?.deadlineUtc??0)-this.now()/1000)); }
-  invalidate():void { this.preview.set(null); this.acknowledged.set(false); }
-  changeOperation():void { this.index=null; this.invalidate(); }
-  changeFamily():void {
-    this.rule.source=this.rule.family===6?'::/0':'0.0.0.0/0';
-    this.rule.destination=this.rule.source;this.invalidate();
-  }
-  async refreshPending():Promise<void> {
-    if(this.busy()||this.destroyed)return;
-    this.lastRefresh=Date.now(); this.busy.set(true);
-    try {
-      const p=await firstValueFrom(this.http.get<Pending>('/api/host/firewall/changes/pending'));
-      if(this.destroyed)return;
-      const wasPending=this.pending()?.pending;
-      this.pending.set(p); this.available.set(true); this.error.set('');
-      if(wasPending&&!p.pending)this.changed.emit();
-    } catch(e) { if(!this.destroyed){this.available.set(false);this.showError(e);} }
-    finally {this.busy.set(false);}
-  }
-  async requestPreview():Promise<void> {
-    if(this.busy()||this.pending()?.pending||!this.available())return;
-    this.invalidate(); this.error.set('');this.busy.set(true);
-    try {
-      const result=await this.post<Preview>('preview',{operation:this.operation,index:['update','delete'].includes(this.operation)?this.index:null,rule:['create','update'].includes(this.operation)?this.rule:null});
-      if(!this.destroyed)this.preview.set(result);
-    }catch(e){this.showError(e);}finally{this.busy.set(false);}
-  }
-  async apply():Promise<void> {
-    const p=this.preview();
-    if(!p||!this.acknowledged()||this.busy())return;
-    this.verified.set(false);
-    await this.perform('apply',p.changeId);
-  }
-  async confirm():Promise<void> {
-    const p=this.pending();
-    if(p?.actor!==this.actor()||!p.changeId||!this.verified()||this.remaining()===0||this.busy())return;
-    await this.perform('confirm',p.changeId);
-  }
-  async rollback():Promise<void> {
-    const id=this.pending()?.changeId;
-    if(!id||this.busy())return;
-    await this.perform('rollback',id);
-  }
-  private async perform(operation:string,changeId:string):Promise<void> {
-    this.busy.set(true);this.error.set('');this.invalidate();
-    let failed=false;
-    try {
-      const p=await this.post<Pending>(operation,{changeId});
-      if(!this.destroyed){this.pending.set(p);this.changed.emit();}
-    }catch(e){failed=true;this.showError(e);}finally{this.busy.set(false);}
-    if(failed&&!this.destroyed){
-      // Query actual state instead of claiming the interrupted mutation did not run.
-      const warning=this.error(); await this.refreshPending();
-      if(!this.destroyed)this.error.set(warning);
+const rowOps:Operation[]=['update','delete','rule-enable','rule-disable'];
+@Component({selector:'wf-safe-apply',standalone:true,imports:[FormsModule,FirewallRulesTableComponent],templateUrl:'./safe-apply.component.html',styleUrl:'./safe-apply.component.css'})
+export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterViewChecked {
+  readonly rules = input.required<string[]>();readonly firewallState=input('active');readonly firewallAvailable=input(true);readonly firewallError=input<string|null>(null);
+  readonly token=input.required<string>();readonly actor=input.required<string>();readonly readOnly=input(false);readonly changed=output<void>();
+  readonly preview=signal<Preview|null>(null);readonly pending=signal<Pending|null>(null);readonly busy=signal(false);readonly error=signal('');readonly now=signal(Date.now());
+  readonly acknowledged=signal(false);readonly verified=signal(false);readonly available=signal(false);readonly rows=signal<RuleSnapshot|null>(null);readonly rowsLoading=signal(false);readonly rowsError=signal('');
+  readonly editorOpen=signal(false);readonly selected=signal<RuleRow|null>(null);readonly selectedSnapshot=signal<string|null>(null);readonly previewDeadline=signal(0);
+  readonly pendingChanges=computed(()=>snapshotChanges(this.pending()?.before??[],this.pending()?.after??[]));
+  readonly locked=computed(()=>this.busy()||this.rowsLoading()||(!this.readOnly()&&(!this.available()||!!this.pending()?.pending))||this.editorOpen());
+  operation:Operation='create';rule:FirewallRule=emptyRule();private timer?:ReturnType<typeof setInterval>;private destroyed=false;private lastRefresh=0;private initialized=false;
+  private focusNext:'editor'|'pending'|'table'|null=null;private actionTrigger?:HTMLElement;
+  @ViewChild('editorHeading') private editorHeading?:ElementRef<HTMLElement>;
+  @ViewChild('pendingHeading') private pendingHeading?:ElementRef<HTMLElement>;
+  @ViewChild('safeHeading') private safeHeading?:ElementRef<HTMLElement>;
+  constructor(private readonly http:HttpClient){}
+  ngOnChanges(changes:SimpleChanges):void{
+    if(this.editorOpen()&&this.firewallState()!=='active'&&this.operation!=='enable')this.closeEditor();
+    const raw=changes['rules'],status=changes['firewallState'];
+    if(this.initialized&&(status&&!status.firstChange||raw&&!raw.firstChange&&JSON.stringify(raw.currentValue)!==JSON.stringify(raw.previousValue))&&!this.pending()?.pending){
+      this.closeEditor(false);this.rows.set(null);if(!this.busy()&&!this.rowsLoading())void this.refreshRules();
     }
   }
-  private post<T>(operation:string,body:unknown):Promise<T> {
-    return firstValueFrom(this.http.post<T>('/api/host/firewall/changes/'+operation,body,
-      {headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));
+  ngOnInit():void{
+    this.initialized=true;
+    if(this.readOnly()){void this.refreshRules();return;}
+    void this.refreshPending();
+    this.timer=setInterval(()=>{this.now.set(Date.now());if(this.pending()?.pending&&this.remaining()===0&&this.now()-this.lastRefresh>5000)void this.refreshPending();},1000);
   }
-  private showError(e:unknown):void {
-    if(this.destroyed)return;
-    this.error.set(e instanceof HttpErrorResponse && typeof e.error?.error==='string' ? e.error.error : 'Safe Apply service unavailable. Unconfirmed changes roll back independently.');
+  ngOnDestroy():void{this.destroyed=true;if(this.timer)clearInterval(this.timer);}
+  ngAfterViewChecked():void{
+    if(!this.focusNext)return;let target:HTMLElement|undefined;
+    if(this.focusNext==='editor')target=this.editorHeading?.nativeElement;
+    else if(this.focusNext==='pending')target=this.pendingHeading?.nativeElement;
+    else target=this.actionTrigger?.isConnected&&!this.actionTrigger.hasAttribute('disabled')?this.actionTrigger:this.safeHeading?.nativeElement;
+    if(!target)return;this.focusNext=null;target.focus({preventScroll:true});target.scrollIntoView({block:'start',behavior:'instant'});
   }
+  remaining():number{return Math.max(0,Math.ceil((this.pending()?.deadlineUtc??0)-this.now()/1000));}
+  previewRemaining():number{return Math.max(0,Math.ceil((this.previewDeadline()-this.now())/1000));}
+  invalidate():void{this.preview.set(null);this.previewDeadline.set(0);this.acknowledged.set(false);}
+  changeFamily():void{this.rule.source=this.rule.family===6?'::/0':'0.0.0.0/0';this.rule.destination=this.rule.source;this.invalidate();}
+  canEdit():boolean{return !this.readOnly()&&this.firewallAvailable()&&this.available()&&!this.busy()&&!this.pending()?.pending&&!this.rowsLoading();}
+  openAdd(event?:Event):void{if(!this.canEdit()||this.firewallState()!=='active'||!this.rows()||this.rowsError())return;this.openEditor('create',event?.currentTarget instanceof HTMLElement?event.currentTarget:undefined);}
+  openGlobal(event:Event):void{if(!this.canEdit()||!['active','inactive'].includes(this.firewallState()))return;this.openEditor(this.firewallState()==='active'?'disable':'enable',event.currentTarget instanceof HTMLElement?event.currentTarget:undefined);}
+  openRow(event:{row:RuleRow;operation:RowOperation;trigger:HTMLElement}):void{
+    const data=this.rows(),r=event.row;if(!this.canEdit()||!data||this.rowsError()||this.firewallState()!=='active'||!data.rules.includes(r)||!rowActionAllowed(r,event.operation,data.toggleSupported))return;
+    this.openEditor(event.operation,event.trigger);this.selected.set(r);this.selectedSnapshot.set(data.snapshot);this.rule={...r.rule!};
+  }
+  private openEditor(operation:Operation,trigger?:HTMLElement):void{this.operation=operation;this.rule=emptyRule();this.selected.set(null);this.selectedSnapshot.set(null);this.invalidate();this.error.set('');this.editorOpen.set(true);this.actionTrigger=trigger;this.focusNext='editor';}
+  closeEditor(restore=true):void{this.editorOpen.set(false);this.selected.set(null);this.selectedSnapshot.set(null);this.invalidate();if(restore)this.focusNext='table';}
+  operationLabel(operation=this.operation):string{return ({create:'Add rule',update:'Edit rule',delete:'Delete rule',enable:'Enable UFW',disable:'Disable UFW','rule-enable':'Enable rule','rule-disable':'Disable rule'})[operation]??operation;}
+  async refreshRules():Promise<void>{
+    if(this.rowsLoading()||this.busy()||this.destroyed||this.pending()?.pending)return;
+    if(!this.firewallAvailable()){this.rows.set(null);this.rowsError.set(this.firewallError()??'UFW inspection unavailable.');return;}
+    if(this.editorOpen())this.closeEditor(false);
+    this.rowsLoading.set(true);this.rows.set(null);this.rowsError.set('');
+    try{const result=await firstValueFrom(this.http.get<unknown>('/api/host/firewall/rules'));if(this.destroyed)return;
+      if(!validRuleSnapshot(result))throw new Error('Unverified structured firewall response');this.rows.set(result);
+    }catch(e){if(!this.destroyed)this.rowsError.set(e instanceof HttpErrorResponse&&typeof e.error?.error==='string'?e.error.error:'Authoritative structured rule information is unavailable. No row changes are allowed; refresh to retry.');}
+    finally{this.rowsLoading.set(false);}
+  }
+  async refreshPending():Promise<void>{
+    if(this.readOnly()||this.busy()||this.rowsLoading()||this.destroyed)return;
+    this.lastRefresh=Date.now();this.busy.set(true);
+    try{const p=await firstValueFrom(this.http.get<Pending>('/api/host/firewall/changes/pending'));if(this.destroyed)return;
+      const previous=this.pending();this.pending.set(p);this.available.set(true);this.error.set('');
+      if(previous?.changeId!==p.changeId)this.verified.set(false);
+      if(p.pending){this.rows.set(null);this.closeEditor(false);if(!previous?.pending)this.focusNext='pending';}
+      if(previous?.pending&&!p.pending)this.changed.emit();
+    }catch(e){if(!this.destroyed){this.available.set(false);this.showError(e);}}
+    finally{this.busy.set(false);}
+    if(!this.destroyed&&!this.pending()?.pending&&!this.editorOpen())await this.refreshRules();
+  }
+  async requestPreview():Promise<void>{
+    if(!this.editorOpen()||!this.canEdit())return;
+    const row=this.selected(),isRow=rowOps.includes(this.operation),data=this.rows();
+    if(isRow&&(!row||!data||data.snapshot!==this.selectedSnapshot()||!data.rules.includes(row)||!rowActionAllowed(row,this.operation as RowOperation,data.toggleSupported)))return;
+    if(this.operation==='create'&&(!data||this.rowsError()))return;
+    this.invalidate();this.error.set('');this.busy.set(true);
+    const body={operation:this.operation,index:isRow?row!.position:null,rule:['create','update'].includes(this.operation)?this.rule:null,...(isRow?{snapshot:this.selectedSnapshot(),identity:row!.identity}:{})};
+    try{const result=await this.post<Preview>('preview',body);if(!this.destroyed){this.preview.set(result);this.previewDeadline.set(Date.now()+result.expiresIn*1000);this.now.set(Date.now());}}
+    catch(e){this.showError(e);if(isRow&&e instanceof HttpErrorResponse&&e.status===409){this.closeEditor(false);this.rows.set(null);}}
+    finally{this.busy.set(false);}
+    if(!this.destroyed&&!this.rows()&&isRow)await this.refreshRules();
+  }
+  async apply():Promise<void>{const p=this.preview();if(!p||!this.acknowledged()||!this.canEdit()||this.previewRemaining()===0)return;this.verified.set(false);await this.perform('apply',p.changeId);}
+  async confirm():Promise<void>{const p=this.pending();if(this.readOnly()||!this.available()||p?.actor!==this.actor()||!p.changeId||!this.verified()||this.remaining()===0||this.busy())return;await this.perform('confirm',p.changeId);}
+  async rollback():Promise<void>{const id=this.pending()?.changeId;if(this.readOnly()||!id||this.busy())return;await this.perform('rollback',id);}
+  private async perform(operation:string,changeId:string):Promise<void>{
+    this.busy.set(true);this.error.set('');this.closeEditor(false);let failed=false;
+    try{const p=await this.post<Pending>(operation,{changeId});if(!this.destroyed){this.pending.set(p);this.verified.set(false);this.rows.set(null);this.focusNext=p.pending?'pending':'table';this.changed.emit();}}
+    catch(e){failed=true;this.showError(e);}finally{this.busy.set(false);}
+    if(failed&&!this.destroyed){const warning=this.error();await this.refreshPending();if(!this.destroyed)this.error.set(warning);}
+    else if(!this.destroyed&&!this.pending()?.pending)await this.refreshRules();
+  }
+  private post<T>(operation:string,body:unknown):Promise<T>{return firstValueFrom(this.http.post<T>('/api/host/firewall/changes/'+operation,body,{headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));}
+  private showError(e:unknown):void{if(this.destroyed)return;this.error.set(e instanceof HttpErrorResponse&&typeof e.error?.error==='string'?e.error.error:'Safe Apply service unavailable. Unconfirmed changes roll back independently.');}
 }

@@ -63,13 +63,7 @@
           <div class="notice"><strong>{{session()?.mode==='docker-lab'?'Docker lab — read-only':session()?.mode==='restricted'?'Restricted — read-only':session()?.role==='admin'?'Firewall Safe Apply':'Read-only mode'}}</strong><p>{{session()?.mode==='docker-lab'||session()?.mode==='restricted'?'Native mutation and recovery agents are unavailable here. No host service or firewall changes are supported.':'Firewall changes require administrator approval and timed rollback. Linux users, groups, SSH keys and sudo permissions are read-only.'}}</p></div>
         }
         @if (currentView()==='firewall') {
-          <section class="panel"><h2>UFW rules <span class="chip" [attr.data-state]="firewall()?.status ?? 'unknown'">{{ firewall()?.status ?? 'unknown' }}</span></h2>
-            @if (!firewall()?.available) { <p class="alert">{{ firewall()?.error ?? 'UFW inspection unavailable.' }}</p> }
-            @else if (firewall()?.rules?.length === 0) { <p class="state-message">No numbered UFW rules found.</p> }
-            @else { <div class="rule-list">@for (rule of firewall()?.rules ?? []; track $index) { <div class="rule">{{ rule }}</div> }</div> }
-          </section>
-          @if(session()?.role==='admin' && (session()?.mode==='docker-lab'||session()?.mode==='restricted')){<p class="notice">Firewall Safe Apply is unavailable in this read-only environment.</p>}
-          @else if(session()?.role==='admin' && firewall()?.available){<wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [token]="csrf" [actor]="session()!.userName" (changed)="refresh()" />}
+          <wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [firewallAvailable]="firewall()?.available??false" [firewallError]="firewall()?.error??null" [readOnly]="session()?.role!=='admin'||session()?.mode==='docker-lab'||session()?.mode==='restricted'" [token]="csrf" [actor]="session()!.userName" (changed)="refresh()" />
         }
         @if (currentView()==='users') {
           @defer (on immediate) {<wf-local-inventory [inventory]="inventory()" />}
