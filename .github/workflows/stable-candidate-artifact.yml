@@ -99,6 +99,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - uses: actions/download-artifact@v4
         with:
           name: wallforge-candidate-unpublished
@@ -188,10 +191,10 @@ jobs:
           m sudo bash /tmp/wf-bundle/install-ubuntu.sh
           m sudo sha256sum /opt/wallforge/tls/localhost.crt | tee cert-after.txt
           diff -u cert-before.txt cert-after.txt
-          sudo multipass transfer tests/e2e/safe-apply-native.py wf-native:/tmp/safe-apply-native.py
+          sudo multipass transfer tests/e2e/safe-apply-native.py wf-native:/var/tmp/safe-apply-native.py
           m sudo systemctl is-active wallforge-agent.service wallforge-recovery.timer
           m sudo apt-get install -y --no-install-recommends curl iproute2
-          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /tmp/safe-apply-native.py apply | tee safe-apply-native-results.txt
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py apply | tee safe-apply-native-results.txt
           m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
           sudo multipass restart wf-native
           ready=0
@@ -202,8 +205,34 @@ jobs:
           test "$ready" = 1
           m sudo systemctl is-active wallforge-api
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
-          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /tmp/safe-apply-native.py post-reboot | tee -a safe-apply-native-results.txt
-          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /tmp/safe-apply-native.py performance | tee safe-apply-performance.txt
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py post-reboot | tee -a safe-apply-native-results.txt
+          # Native browser uses a private, source-restricted temporary relay in this disposable VM only.
+          guest_ip=$(sudo multipass info wf-native --format json | jq -r '.info["wf-native"].ipv4[0]')
+          host_ip=$(ip -4 route get "$guest_ip" | awk '{for(i=1;i<NF;i++) if($i=="src") print $(i+1)}')
+          python3 -c 'import ipaddress,sys; assert all(ipaddress.ip_address(x).version==4 and ipaddress.ip_address(x).is_private for x in sys.argv[1:])' "$guest_ip" "$host_ip"
+          m sudo test ! -e /var/lib/wallforge-agent/pending.json
+          m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > browser-firewall-before.txt
+          m sudo apt-get install -y --no-install-recommends socat
+          m sudo ufw allow proto tcp from "$host_ip" to "$guest_ip" port 15443
+          m sudo systemd-run --unit=wf-browser-relay --collect --uid=ubuntu /usr/bin/socat "TCP4-LISTEN:15443,bind=$guest_ip,reuseaddr,fork,range=$host_ip/32" TCP4:127.0.0.1:5443
+          m sudo cat /opt/wallforge/tls/localhost.crt > browser-guest-cert.pem
+          pin=$(openssl x509 -in browser-guest-cert.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64 -w0)
+          curl --noproxy '*' --cacert browser-guest-cert.pem --resolve "localhost:15443:$guest_ip" --retry 5 --retry-connrefused -fsS https://localhost:15443/api/health
+          browser_password=$(openssl rand -hex 24)
+          echo "::add-mask::$browser_password"
+          m sudo useradd -m -s /bin/bash -G wallforge-admin wf-browser-admin
+          printf 'wf-browser-admin:%s\n' "$browser_password" | m sudo chpasswd
+          (cd frontend && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
+          (cd frontend && WF_NATIVE_URL="https://$guest_ip:15443" WF_NATIVE_SPKI="$pin" WF_NATIVE_PASSWORD="$browser_password" node native-safe-apply-browser.mjs) | tee native-browser-results.txt
+          unset browser_password
+          m sudo test ! -e /var/lib/wallforge-agent/pending.json
+          m sudo systemctl stop wf-browser-relay
+          relay_rule=$(m sudo ufw status numbered | awk -v src="$host_ip" -v dst="$guest_ip" '$0 ~ /15443\/tcp/ && index($0,src) && index($0,dst) {line=$0; sub(/^\[ */, "",line); sub(/\].*$/, "",line); print line}')
+          [[ "$relay_rule" =~ ^[0-9]+$ ]]
+          m sudo ufw --force delete "$relay_rule"
+          m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > browser-firewall-after.txt
+          diff -u browser-firewall-before.txt browser-firewall-after.txt
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py performance | tee safe-apply-performance.txt
           sudo multipass transfer wf-native:/tmp/wf-perf-native.json wf-perf-native.json
           m sudo journalctl -u wallforge-api --no-pager -n 50 > systemd-evidence.txt
           m sudo journalctl -u wallforge-agent -u wallforge-recovery --no-pager > safe-apply-journal.txt
@@ -226,6 +255,9 @@ jobs:
             safe-apply-performance.txt
             wf-perf-native.json
             safe-apply-journal.txt
+            native-browser-results.txt
+            browser-firewall-before.txt
+            browser-firewall-after.txt
       - name: Cleanup isolated VM
         if: always()
         run: sudo multipass delete --purge wf-native || true

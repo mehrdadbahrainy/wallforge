@@ -1,0 +1,31 @@
+// Actual installed native API + production Angular GUI, via test-only private Multipass guest relay.
+import {chromium} from 'playwright';
+import assert from 'node:assert/strict';
+import {isIP} from 'node:net';
+const url=new URL(process.env.WF_NATIVE_URL??'https://invalid.invalid');
+const ip=url.hostname;
+const privateIp=isIP(ip)===4 && (/^10\./.test(ip)||/^192\.168\./.test(ip)||/^172\.(1[6-9]|2[0-9]|3[01])\./.test(ip));
+assert.ok(process.env.GITHUB_ACTIONS==='true'&&privateIp&&url.protocol==='https:'&&url.port==='15443','Disposable native GitHub Actions guest only.');
+const pin=process.env.WF_NATIVE_SPKI,password=process.env.WF_NATIVE_PASSWORD;
+assert.match(pin??'',/^[A-Za-z0-9+/]{43}=$/);assert.ok(password?.length>=24);
+// Pin only this ephemeral guest certificate (verified separately via curl CA); no blanket TLS bypass.
+const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${pin}`]});
+try {
+ const page=await browser.newPage({viewport:{width:1280,height:800}});
+ await page.goto(url.href);await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
+ await page.locator('#loginName').fill('wf-browser-admin');await page.locator('#loginPassword').fill(password);
+ await page.getByRole('button',{name:'Sign in'}).click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Firewall',exact:true}).click();await page.getByRole('heading',{name:'Firewall Safe Apply'}).waitFor();
+ await page.getByLabel('First port',{exact:true}).fill('18090');await page.getByLabel('Last port',{exact:true}).fill('18090');
+ await page.getByRole('button',{name:'Preview change'}).click();const apply=page.getByRole('button',{name:'Apply with rollback'});await apply.waitFor();assert.equal(await apply.isEnabled(),false);
+ await page.getByLabel(/understand the risks/).check();await apply.click();await page.getByText(/Confirmation pending/).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Confirm change'}).isEnabled(),false);
+ // Navigate away and back to force UI restoration from the host-side pending state.
+ await page.getByRole('button',{name:'Overview',exact:true}).click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Firewall',exact:true}).click();await page.getByText(/Confirmation pending/).waitFor();
+ await page.getByRole('button',{name:'Roll back now'}).click();await page.getByRole('button',{name:'Preview change'}).waitFor();
+ await page.locator('.rule-list').getByText(/18090\/tcp/).waitFor({state:'hidden'});
+ await page.getByRole('button',{name:'Sign out'}).click();await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
+ console.log('PASS actual installed native production browser login, preview, apply, pending recovery and explicit rollback');
+ await page.close();
+} finally {await browser.close();}

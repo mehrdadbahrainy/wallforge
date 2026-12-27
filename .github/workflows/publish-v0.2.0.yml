@@ -96,6 +96,8 @@ jobs:
           grep -q 'PASS native reboot restores durable pending snapshot' verify/safe-apply-native-results.txt
           grep -q 'PASS independent host timer restores' verify/safe-apply-native-results.txt
           grep -q 'PASS native process memory and HTTP latency guardrails' verify/safe-apply-performance.txt
+          grep -q 'PASS actual installed native production browser' verify/native-browser-results.txt
+          cmp verify/browser-firewall-before.txt verify/browser-firewall-after.txt
           cp docs/INSTALL_v0.2.0.en.md assets/INSTALL-v0.2.0.en.md
           cp docs/INSTALL_v0.2.0.fa.md assets/INSTALL-v0.2.0.fa.md
           cp /tmp/publish-gates.json assets/CI-GATES.json
