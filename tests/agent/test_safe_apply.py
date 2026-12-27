@@ -191,6 +191,68 @@ class SafeApplyTests(unittest.TestCase):
         with self.assertRaises(a.Rejected):self.preview(rule())
         with self.assertRaises(a.Rejected):self.preview(dict(rule(),protocol='udp'))
         self.assertEqual(self.backend.list[-1],r)
+    def test_typed_selector_bounds_protection_and_legacy_normalization(self):
+        def typed(src,dst,**kw):
+            return dict(rule(),portStart=None,portEnd=None,sourcePorts=src,destinationPorts=dst,**kw)
+        value=typed([[23005,23005],[23000,23002]],[[18082,18084],[18080,18080]])
+        expected=a.normalized_rule(value,{22,5443})
+        self.assertEqual(expected['sourcePorts'],[[23000,23002],[23005,23005]])
+        self.assertEqual(a.normalized_rule(typed([],[[18080,18080]]),{22}),rule())
+        self.assertEqual(a.Backend.commands('create',expected,None),[['allow','in','proto','tcp','from','0.0.0.0/0','port','23000:23002,23005','to','0.0.0.0/0','port','18080,18082:18084']])
+        for bad in (typed([],[]),typed([[23000,23000]],[]),typed([],[[22,22],[18080,18080]]),
+                    typed([],[[5430,5450],[18080,18080]]),typed([[True,1]],[[18080,18080]]),
+                    typed([[0,1]],[[18080,18080]]),typed([[65535,65536]],[[18080,18080]]),
+                    typed([[23000,23002],[23002,23004]],[[18080,18080]]),
+                    typed([[100*i+1,100*i+2] for i in range(8)],[[18080,18080]]),
+                    dict(value,protocol='any'),dict(value,protocol='gre'),dict(value,portStart=1)):
+            with self.subTest(bad=bad),self.assertRaises(a.Rejected):self.preview(bad)
+        max_units=[[100*i+1,100*i+2] for i in range(7)]+[[701,701]]
+        self.assertEqual(a.normalized_ports(max_units),max_units)
+        max_singles=[[10000+i,10000+i] for i in range(15)]
+        self.assertEqual(a.normalized_ports(max_singles),max_singles)
+        self.assertTrue(a.overlaps(expected,rule(18080)))
+        self.assertFalse(a.overlaps(expected,rule(18081)))
+        self.assertFalse(a.overlaps(expected,a.normalized_rule(typed([[23003,23004]],[[18080,18080]]),set())))
+        self.assertTrue(a.overlaps(expected,a.normalized_rule(typed([[23002,23003]],[[18080,18080]]),set())))
+        self.backend.rule_version=lambda:'0.36.2-7'
+        with self.assertRaises(a.Rejected):self.preview(value)
+    def test_typed_kernel_verification_and_reject_malformed_payload(self):
+        r=dict(rule(),portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080],[18082,18082]])
+        backend=a.Backend()
+        good='### RULES ###\n### tuple ### allow tcp 18080,18082 0.0.0.0/0 23000:23002 0.0.0.0/0 in\n-A ufw-user-input -p tcp -m multiport --dports 18080,18082 -m multiport --sports 23000:23002 -j ACCEPT\n### END RULES ###\n'
+        self.assertTrue(a.dry_run_matches(good,r))
+        self.assertFalse(a.dry_run_matches(good.replace('-m multiport --sports 23000:23002 ',''),r))
+        with mock.patch.object(a,'run_fixed',side_effect=[good,'Rules updated','']) as run:
+            backend.apply('create',r,None,[])
+            self.assertEqual(run.call_args_list[-1],mock.call('/usr/sbin/iptables',['-C','ufw-user-input','-p','tcp','-m','multiport','--dports','18080,18082','-m','multiport','--sports','23000:23002','-j','ACCEPT'],timeout=5))
+        with mock.patch.object(a,'run_fixed',side_effect=[good,'Rules updated',a.Rejected('kernel mismatch')]):
+            with self.assertRaises(a.Rejected):backend.apply('create',r,None,[])
+        mismatch=dict(r);mismatch.pop('destinationPorts')
+        with self.assertRaises(a.Rejected):self.preview(mismatch)
+        bad=dict(r,sourcePorts='23000:23002')
+        with self.assertRaises(a.Rejected):self.preview(bad)
+    def test_typed_selector_state_legacy_and_dual_rollback(self):
+        r=dict(rule(),portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080],[18082,18082]])
+        cid,_=self.apply(rule(18090));self.change('confirm',cid)
+        cid,_=self.apply(r);self.change('confirm',cid)
+        def row_op(op,target,commit=True):
+            inv=self.agent.rule_inventory();row=next(x for x in inv['rules'] if x['rule']==target)
+            p=self.agent.preview('alice',dict(operation=op,index=row['position'],rule=None,snapshot=inv['snapshot'],identity=row['identity']))
+            cid=p['changeId'];self.change('apply',cid)
+            if commit:self.change('confirm',cid)
+            return cid
+        row_op('rule-disable',rule(18090));old=self.agent.disabled_preimage()
+        row_op('rule-disable',r);both=self.agent.disabled_preimage()
+        self.assertNotEqual(old,both)
+        fresh=a.SafeApply(self.backend,pathlib.Path(self.temp.name),lambda:self.now,lambda:1000+self.now,lambda:self.boot)
+        rows=fresh.rule_inventory()['rules']
+        self.assertEqual([x['rule'] for x in rows if not x['enabled']],[rule(18090),r])
+        cid=row_op('rule-enable',r,False);self.change('rollback',cid)
+        self.assertEqual(self.agent.disabled_preimage(),both)
+        row_op('rule-discard',r)
+        rows=self.agent.rule_inventory()['rules'];self.assertEqual([x['rule'] for x in rows if not x['enabled']],[rule(18090)])
+        row_op('rule-enable',rule(18090))
+        self.assertIsNone(self.agent.disabled_preimage())
     def test_expanded_dryrun_requires_exact_generated_body_before_mutation(self):
         r=dict(rule(),protocol='any')
         good='### RULES ###\n### tuple ### allow any 18080 0.0.0.0/0 any 0.0.0.0/0 in\n-A ufw-user-input -p tcp --dport 18080 -j ACCEPT\n-A ufw-user-input -p udp --dport 18080 -j ACCEPT\n### END RULES ###\n'

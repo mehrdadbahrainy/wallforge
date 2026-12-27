@@ -12,7 +12,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component'];
+const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-port-input','firewall-rule-inventory'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -31,7 +31,9 @@ try {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
-  const {validRuleSnapshot,validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber,validCapabilities,protocolOptions,editableRule,ruleDescription}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber,protocolOptions,editableRule,ruleDescription,validPortSet,sameRule,samePortSelectors}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {validRuleSnapshot,validCapabilities}=await import(pathToFileURL(resolve(cache,'firewall-rule-inventory.mjs')).href);
+  const {parsePortSelector}=await import(pathToFileURL(resolve(cache,'firewall-port-input.mjs')).href);
   const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
   const contracts=JSON.parse(await readFile('protocol-capability-fixture.json','utf8'));
   await test('P0 capability discovery is exact, old backend remains TCP/UDP and mismatch disables expansion',()=>{
@@ -61,6 +63,37 @@ try {
     assert.equal(rowActionAllowed(broad,'delete',true),false);
     assert.equal(validRuleSnapshot({...snap,rules:[{...broad,protected:false}]}),false);
     assert.equal(validRuleSnapshot({...snap,rules:[{...portlessRow,destinationPort:'443'}]}),false);
+  });
+  const p1=JSON.parse(await readFile('port-selector-fixture.json','utf8'));
+  await test('P1 exact native numeric lists canonicalize and count UFW units, reject invalid inputs',()=>{
+    assert.deepEqual(parsePortSelector('3000, 1001:1002,2000-2001',false),{ports:[[1001,1002],[2000,2001],[3000,3000]],units:5,error:''});
+    assert.deepEqual(parsePortSelector(' ',true),{ports:[],units:0,error:''});assert.equal(parsePortSelector('',false).ports,null);
+    for(const bad of ['22,ssh','1.2','1e3','1,,2','20:10','0','65536','-1','1:4,3:5','3,3',Array.from({length:16},(_,i)=>i+100).join(','),'1:2,3:4,5:6,7:8,9:10,11:12,13:14,15:16'])assert.equal(parsePortSelector(bad,false).ports,null,bad);
+    assert.equal(parsePortSelector(Array.from({length:15},(_,i)=>i+60000).join(','),false).units,15);
+    assert.equal(validPortSet([[1,2],[3,3]]),true);assert.equal(validPortSet([[3,4],[1,2]]),false);assert.equal(validPortSet([[2,3],[3,4]]),false);
+  });
+  await test('P1 capability and authoritative row exact source/destination selectors, broad/mismatch protected',()=>{
+    assert.equal(validCapabilities(p1.qualified),true);assert.equal(validCapabilities(p1.mismatch),true);
+    assert.equal(validCapabilities({...p1.qualified,portSelectors:{...p1.qualified.portSelectors,maxUnitsPerSelector:16}}),false);
+    assert.equal(validCapabilities({...p1.qualified,portSelectors:{...p1.qualified.portSelectors,protocols:['tcp,udp']}}),false);
+    assert.equal(validCapabilities({...p1.qualified,protocols:p1.qualified.protocols.map(p=>({...p,families:p.families.map(String)}))}),false);
+    const rows=p1.authoritativeRows,r=rows[1],broad=rows[2],many=rows[3];
+    assert.equal(validRuleSnapshot({...ruleSnapshot(rows),ruleCapabilities:p1.qualified}),true);assert.ok(many.destinationPort.length>64);
+    assert.equal(editableRule(r.rule,p1.qualified),true);assert.equal(editableRule(r.rule,p1.mismatch),false);assert.equal(editableRule(r.rule,undefined),false);
+    assert.equal(editableRule(broad.rule,p1.qualified),false);assert.equal(rowActionAllowed(broad,'delete',true),false);
+    assert.equal(validRuleSnapshot({...ruleSnapshot(rows.map((x,i)=>i===1||i===3?{...x,manageable:false}:x)),ruleCapabilities:p1.mismatch}),true);
+    assert.equal(validRuleSnapshot({...ruleSnapshot(rows.map((x,i)=>i===1?{...x,sourcePort:'1'}:x)),ruleCapabilities:p1.qualified}),false);
+    assert.equal(validRuleSnapshot({...ruleSnapshot(rows.map((x,i)=>i===2?{...x,protected:false}:x)),ruleCapabilities:p1.qualified}),false);
+    for(const bad of [{...r.rule,protocol:'any'},{...r.rule,portStart:9},{...r.rule,sourcePorts:null},{...r.rule,sourcePorts:[],destinationPorts:[[4,4]]},{...r.rule,sourcePorts:[[9,8]]},{...r.rule,destinationPorts:[[10,11],[11,12]]}])assert.equal(validNormalizedRule(bad),false);
+    assert.equal(validNormalizedRule(broad.rule),true);assert.equal(validNormalizedRule(many.rule),true);
+    assert.match(ruleDescription(r.rule),/Source ports 1001:1002,3000.*Destination ports 18080,19000:19002/);
+  });
+  await test('P1 pending exact type guards compare both source and destination and reject malformed lifecycle',()=>{
+    const r=p1.authoritativeRows[1].rule,changed={...r,sourcePorts:[[1001,1001]]},bad={...r,sourcePorts:'not an array'};
+    assert.equal(sameRule(r,structuredClone(r)),true);assert.equal(samePortSelectors(r,changed),false);assert.equal(sameRule(r,bad),false);
+    const pending={operation:'rule-enable',selectedRule:r,resultRule:r,logicalPosition:2,desiredTransition:{before:'disabled',after:'active'}};
+    assert.equal(validLifecycle(pending),true);assert.equal(validLifecycle({...pending,resultRule:changed}),false);assert.equal(validLifecycle({...pending,resultRule:bad}),false);
+    assert.equal(validLifecycle({operation:'create',resultRule:p1.authoritativeRows[2].rule}),false);
   });
   await test('structured rules require unique exact server identity and valid normalized schema',()=>{
     const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), good=ruleSnapshot([r],1,false);

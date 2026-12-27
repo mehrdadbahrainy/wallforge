@@ -80,8 +80,8 @@ Our guiding rule is **security before feature count**. Each version has an expli
 - #63 owner action dialogs: coherent accessible modal for every existing Firewall and Service/package action form, preview and explicit review/confirm; persistent authoritative pending banner/job status on close/navigation. Read-only modules stay read-only; future CRUD follows the documented visual governance.
 - #46 exclusive editor affordance: clarify why other rows are disabled while Add/Edit is open; offer jump/cancel, preserve one draft and protected-rule guard. Make destructive deletion review and confirmation explicitly distinguishable from ordinary edit, retaining independent Safe Apply timer and rollback.
 
-### Local v0.3.6 UFW P0 protocols (unpublished, qualification pending)
-- #60 capability matrix / #61 P0 exact qualified UFW version: TCP/UDP explicit single/range, Any single port represents TCP+UDP, selected native portless protocol/family, exact typed server capability contract. #65 backend actual native tested qualified package version; #68 UI exact integration, mandatory live P0 native browser and actual isolated Windows. No Any range/list, broad selectors protected, no invented support. P1 explicit source/destination selector sets and subsequent P2 staged separately. Owner-approved local 0.3.5 remains unchanged.
+### Local v0.3.6 UFW P0 protocols (locally verified, unpublished)
+- #60 capability matrix / #61 P0 exact qualified UFW version: TCP/UDP explicit single/range, Any single port represents TCP+UDP, selected native portless protocol/family, exact typed server capability contract. #65 backend actual native tested qualified package version; #68 UI exact integration, mandatory live P0 native browser and actual isolated Windows. No Any range/list, broad selectors protected, no invented support. P1 explicit source/destination selector sets and subsequent P2 staged separately. Owner-approved local 0.3.5 remained unchanged during fresh actual 0.3.6 acceptance and retired only after authorized verified replacement.
 
 ### v0.4.0 — Linux account administration
 **Added**
@@ -174,3 +174,6 @@ A version is not complete merely because its UI exists.
 **قانون انتشار:** هر نسخه باید فهرست دقیق قابلیت‌های جدید، تغییرات، اصلاح خطاها، موارد امنیتی و محدودیت‌های شناخته‌شده داشته باشد. تا زمانی که تست‌ها و معیارهای پذیرش کامل نشده‌اند، آن نسخه منتشرشده محسوب نمی‌شود.
 
 - [#21](https://github.com/mehrdadbahrainy/wallforge/issues/21): capability parity across supported environments with separate Docker, VM and bare-metal evidence; fresh isolated Docker candidate, not released. [Acceptance contract](DOCKER_LAB_WRITABLE.md).
+
+### Local v0.3.7 P1 explicit numeric selectors (unpublished; combined qualification pending)
+- Pair #71 native-qualified backend and #74 Chromium-tested UI; exact source/destination single/list/range selectors for explicit TCP/UDP only (max15 units each), no source-only or Any multiport. Preserve typed Safe Apply and recovery; mandatory P0/P1 native browser, exact isolated local Windows and prior regression gates. P2 remains separate.

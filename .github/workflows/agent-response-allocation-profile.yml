@@ -22,7 +22,7 @@ jobs:
             version: 0.3.2
           - variant: pooled-response-candidate
             commit: ${{ github.event.pull_request.head.sha }}
-            version: 0.3.6
+            version: 0.3.7
     steps:
       - uses: actions/checkout@v4
         with:

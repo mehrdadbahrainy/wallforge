@@ -1,8 +1,12 @@
 # Changelog
 
-## [Unreleased — experimental local 0.3.6 P0 protocols]
+## [Development — unpublished experimental 0.3.7 P1 selectors]
 
-- Integrated version-gated explicit native protocol model #61/#65/#68: TCP/UDP single/range, Any single destination port (TCP+UDP only), selected portless protocol/family compatibility, exact preview and read-only broad/unknown rules. Reject unsafe Any range/list before compiler, preserve modal and dual state recovery. Mandatory actual native UI P0 gate and original resource/security/host acceptance. P1/P2 separate; no full UFW CLI or public/production claim. Candidate qualification pending.
+- Integrated explicit TCP/UDP numeric source and destination port interval sets (#70): source optional, destination required, max15 units each (single=1, range=2); strict canonical typed rows, modal preview and lifecycle, management protection, version discovery, no Any multiport or source-only mutation. Mandatory native P0/P1 browser qualification, previous safe recovery and signed package gates retained. Prior locally accepted 0.3.6 stays unchanged during independent qualification. No public/production claim. [Scope and gates](docs/LOCAL_CANDIDATE_0.3.7.md).
+
+## [Locally verified, unreleased — experimental local 0.3.6 P0 protocols]
+
+- Integrated version-gated explicit native protocol model #61/#65/#68: TCP/UDP single/range, Any single destination port (TCP+UDP only), selected portless protocol/family compatibility, exact preview and read-only broad/unknown rules. Reject unsafe Any range/list before compiler, preserve modal and dual state recovery. Mandatory actual native UI P0 gate and original resource/security/host acceptance. P1/P2 separate; no full UFW CLI or public/production claim. Actual isolated Windows P0 full launcher and real Chromium packet/kernel/modal/rollback and prior feature tests passed; original native actual backend passed, test-only CDP installed-browser rerun pending. No runtime redeploy solely test-only; no production/publication.
 
 ## [Locally verified, unreleased — experimental 0.3.5 rule lifecycle]
 

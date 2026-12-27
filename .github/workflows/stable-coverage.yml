@@ -189,6 +189,7 @@ jobs:
       - run: node firewall-table-browser.mjs
       - run: node firewall-toggle-browser.mjs
       - run: node firewall-protocol-browser.mjs
+      - run: node firewall-port-selectors-browser.mjs
       - run: node host-overview-browser.mjs
       - uses: actions/upload-artifact@v4
         with:
