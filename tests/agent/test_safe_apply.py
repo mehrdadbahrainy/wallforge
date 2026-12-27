@@ -350,6 +350,53 @@ class SafeApplyTests(unittest.TestCase):
         self.backend.route_reload_policy=lambda:dict(digest='c'*64,ipv6=True,configuredDefaultPolicy='drop')
         with self.assertRaises(a.Rejected):self.change('apply',p['changeId'])
         self.assertEqual(self.backend.list,[rule(22)])
+    def test_route_reload_policy_accepts_only_absent_or_exact_inactive_stock_hooks(self):
+        # Exercise the actual bounded filesystem reader without root or writes
+        # to the executing machine's policy: map fixed paths into a temp tree.
+        default='MANAGE_BUILTINS=no\nIPT_SYSCTL=/etc/ufw/sysctl.conf\nIPV6=yes\nDEFAULT_FORWARD_POLICY="DROP"\nIPT_MODULES=""\n'
+        with tempfile.TemporaryDirectory() as temp:
+            root=pathlib.Path(temp)
+            def file(path,content,mode=0o640):
+                p=root/path.lstrip('/');p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_text(content);p.chmod(mode);return p
+            file('/etc/default/ufw',default)
+            file('/etc/ufw/sysctl.conf','net/ipv4/icmp_echo_ignore_all=0\n')
+            for name in ('before.rules','before6.rules','after.rules','after6.rules'):
+                file('/usr/share/ufw/iptables/'+name,name)
+                file('/etc/ufw/'+name,name)
+            before=file('/etc/ufw/before.init','stock-before')
+            after=file('/etc/ufw/after.init','stock-after')
+            template_before=file('/usr/share/ufw/before.init','stock-before',0o644)
+            file('/usr/share/ufw/after.init','stock-after',0o644)
+            real_open,real_fstat=os.open,os.fstat
+            def temp_open(path,flags,*args,**kwargs):
+                return real_open(root/path.lstrip('/'),flags,*args,**kwargs)
+            untrusted=False
+            def temp_fstat(fd):
+                value=real_fstat(fd)
+                return SimpleNamespace(st_mode=value.st_mode,st_uid=123 if untrusted else 0,st_size=value.st_size)
+            with mock.patch.object(a.os,'open',side_effect=temp_open),mock.patch.object(a.os,'fstat',side_effect=temp_fstat):
+                observe=a.Backend().route_reload_policy
+                stock=observe();self.assertIsNotNone(stock)
+                before.unlink()
+                absent=observe();self.assertIsNotNone(absent)
+                self.assertNotEqual(stock['digest'],absent['digest'])
+                before.write_text('stock-before');before.chmod(0o640)
+                self.assertEqual(observe()['digest'],stock['digest'])
+                for mode in (0o740,0o641,0o660):
+                    before.chmod(mode);self.assertIsNone(observe())
+                before.chmod(0o640);before.write_text('custom')
+                self.assertIsNone(observe())
+                before.write_text('stock-before')
+                untrusted=True;self.assertIsNone(observe());untrusted=False
+                template_before.chmod(0o744);self.assertIsNone(observe())
+                template_before.chmod(0o644)
+                before.unlink();before.symlink_to(template_before);self.assertIsNone(observe())
+                before.unlink();before.symlink_to(root/'missing');self.assertIsNone(observe())
+                before.unlink();os.mkfifo(before,0o640);self.assertIsNone(observe())
+                before.unlink();before.write_text('stock-before');before.chmod(0o640)
+                after.write_text('custom');self.assertIsNone(observe())
+                after.write_text('stock-after');self.assertEqual(observe()['digest'],stock['digest'])
     def test_routed_recovery_refuses_changed_reload_policy_and_retains_journal(self):
         r=dict(rule(),source='198.18.0.2/32',destination='198.19.0.2/32',
                portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]],

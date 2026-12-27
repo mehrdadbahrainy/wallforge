@@ -712,18 +712,29 @@ class Backend:
         return {n:interfaces[n] for n in sorted(names)}
 
     def route_reload_policy(self):
-        def read(path):
-            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+        def read(path,inactive_hook=False):
+            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
             with os.fdopen(fd,'rb') as f:
                 info=os.fstat(f.fileno())
                 require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022 and info.st_size<=65536,
                         'Untrusted UFW reload policy.')
+                require(not inactive_hook or not info.st_mode&0o111,
+                        'Executable UFW init hook is not qualified for routed changes.')
                 raw=f.read(65537)
             require(len(raw)<=65536,'Oversized UFW reload policy.')
             return raw.decode('utf-8','strict')
         try:
-            require(not any(os.path.lexists('/etc/ufw/'+name) for name in ('before.init','after.init')),
-                    'Custom UFW init hook is not qualified for routed changes.')
+            # Ubuntu's qualified UFW 0.36.2-6 postinst installs both default
+            # hooks at mode 0640. ufw-init only runs executable hooks. Permit
+            # absent hooks or exact inactive stock copies, never custom,
+            # executable, symlinked or untrusted files. Bind presence/content.
+            hooks={}
+            for name in ('before.init','after.init'):
+                try:actual=read('/etc/ufw/'+name,inactive_hook=True)
+                except FileNotFoundError:hooks[name]=None;continue
+                require(actual==read('/usr/share/ufw/'+name,inactive_hook=True),
+                        'Custom UFW init hook is not qualified for routed changes.')
+                hooks[name]=actual
             policy=route_reload_policy(read('/etc/default/ufw'),read('/etc/ufw/sysctl.conf'))
             # A user-forward match alone cannot qualify an arbitrary earlier
             # before/after framework or NAT rule. This initial route phase
@@ -733,7 +744,7 @@ class Backend:
                 actual=read('/etc/ufw/'+name)
                 require(actual==read('/usr/share/ufw/iptables/'+name),'Custom UFW framework is not qualified for routed changes.')
                 framework[name]=actual
-            policy['digest']=hashlib.sha256(json.dumps([policy['digest'],framework],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+            policy['digest']=hashlib.sha256(json.dumps([policy['digest'],framework,hooks],sort_keys=True,separators=(',',':')).encode()).hexdigest()
             return policy
         except (OSError,Rejected,UnicodeError):return None
 

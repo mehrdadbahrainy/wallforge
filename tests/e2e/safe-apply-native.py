@@ -703,7 +703,18 @@ assert s.recv(64)==b'wf-route'
         assert [system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]==default_routes
         time.sleep(1)
         caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
-        assert caps['routeSelectors']['available'] and caps['directionSelectors']['routeAvailable']
+        # The distro postinst creates stock hooks even though neither is
+        # executable. Verify the untouched real installed policy, not a fixture
+        # that deletes or bypasses its reload safety preconditions.
+        hooks={}
+        for name in ('before.init','after.init'):
+            path=pathlib.Path('/etc/ufw')/name
+            template=pathlib.Path('/usr/share/ufw')/name
+            info=path.stat()
+            assert not path.is_symlink() and info.st_uid==0 and not info.st_mode&0o133 and path.read_bytes()==template.read_bytes()
+            hooks[name]=dict(mode=oct(info.st_mode&0o777),stock=True)
+        print(json.dumps(dict(routeDiscovery=caps['routeSelectors'],stockHooks=hooks)),flush=True)
+        assert caps['routeSelectors']['available'] and caps['directionSelectors']['routeAvailable'],caps['routeSelectors']
         assert all(x['forwarding']=='enabled' and x['available'] for x in caps['routeSelectors']['families'])
         assert caps['routeSelectors']['reloadPolicyQualified'] and caps['routeSelectors']['configuredDefaultPolicy']=='drop'
         # Root fixture temporarily changes config bytes, not live settings.
@@ -718,6 +729,25 @@ assert s.recv(64)==b'wf-route'
                 admin.preview(routed(4,'tcp'),status=409)
                 assert snapshot()==baseline and not JOURNAL.exists() and readkey(syskey(4))=='1'
             finally:path.write_bytes(original)
+        # Exact inactive stock copies are qualified; executable or modified
+        # copies block mutation. The fixture never reloads with a changed hook.
+        for name in hooks:
+            path=pathlib.Path('/etc/ufw')/name
+            original=path.read_bytes();mode=path.stat().st_mode&0o777
+            try:
+                path.chmod(mode|0o100)
+                observed=admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']
+                assert not observed['available'] and not observed['reloadPolicyQualified']
+                admin.preview(routed(4,'tcp'),status=409)
+                assert snapshot()==baseline and not JOURNAL.exists()
+                path.chmod(mode);path.write_bytes(original+b'\n# custom inactive fixture hook\n')
+                observed=admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']
+                assert not observed['available'] and not observed['reloadPolicyQualified']
+                admin.preview(routed(4,'tcp'),status=409)
+                assert snapshot()==baseline and not JOURNAL.exists()
+            finally:path.chmod(mode);path.write_bytes(original)
+            assert admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']['reloadPolicyDigest']==caps['routeSelectors']['reloadPolicyDigest']
+        evidence('untouched Ubuntu stock inactive init hooks qualified; executable/custom copies refused before mutation and exact restoration requalifies')
         # Unknown same-family user scope is opaque and blocks expanded route.
         system('ufw','allow','in','proto','tcp','from','198.18.0.2','to','0.0.0.0/0','port','18093','comment','route-unknown')
         admin.preview(routed(4,'tcp'),status=409)
