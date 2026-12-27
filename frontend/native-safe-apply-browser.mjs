@@ -12,7 +12,8 @@ assert.match(pin??'',/^[A-Za-z0-9+/]{43}=$/);assert.ok(password?.length>=24);
 const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${pin}`,'--no-proxy-server']});
 let page;
 try {
- page=await browser.newPage({viewport:{width:1280,height:800}});
+ const context=await browser.newContext({viewport:{width:1280,height:800}});
+ page=await context.newPage();
  page.on('pageerror',e=>console.error('native UI exception:',e.message));
  page.on('requestfailed',r=>console.error('native request failure:',new URL(r.url()).pathname,r.failure()?.errorText));
  page.on('response',r=>console.log('native response:',new URL(r.url()).pathname,r.status()));
@@ -44,7 +45,7 @@ try {
  const meta=await page.evaluate(async()=>{const r=await fetch('/api/auth/me');return {status:r.status,body:await r.json()};});
  assert.equal(meta.status,200);assert.equal(Date.parse(meta.body.expiresAtUtc)-Date.parse(meta.body.issuedAtUtc),20*60*1000);
  await page.locator('.account-expiry').filter({hasText:'Expires in'}).waitFor();
- const second=await page.context().newPage();await second.goto(url.href);await second.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+ const second=await context.newPage();await second.goto(url.href);await second.getByRole('heading',{name:'Overview',exact:true}).waitFor();
  await page.getByRole('button',{name:'Sign out'}).click();await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  await second.getByRole('heading',{name:'Secure sign in'}).waitFor({timeout:18000});
  await second.close();console.log('PASS actual installed fixed session metadata and cross-tab automatic sign out');
