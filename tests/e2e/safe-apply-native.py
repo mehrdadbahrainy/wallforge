@@ -55,8 +55,10 @@ class Client:
         try:
             with self.opener.open(req,timeout=55) as resp:code=resp.status;raw=resp.read()
         except urllib.error.HTTPError as ex:code=ex.code;raw=ex.read()
-        assert code==status,(path,code,status,raw[:1000])
-        return json.loads(raw) if raw else None
+        allowed=status if isinstance(status,tuple) else (status,)
+        assert code in allowed,(path,code,status,raw[:1000])
+        parsed=json.loads(raw) if raw else None
+        return (code,parsed) if isinstance(status,tuple) else parsed
     def login(self,name,role,password=None):
         if password is None:
             password=secrets.token_hex(24)
@@ -95,7 +97,7 @@ def network_setup():
     system('ufw','allow','22/tcp')  # Disposable VM's existing Multipass SSH route only.
     system('ufw','default','deny','incoming');system('ufw','default','allow','outgoing');system('ufw','--force','enable')
     processes=[subprocess.Popen(['python3','-m','http.server',str(port),'--bind',address],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-               for port,address in [(18080,'198.18.0.1'),(18081,'198.18.0.1'),(18080,'2001:db8:31::1')]]
+               for port,address in [(18080,'198.18.0.1'),(18081,'198.18.0.1'),(18080,'2001:db8:31::1'),(18081,'2001:db8:31::1')]]
     time.sleep(3)
     return processes
 
@@ -128,6 +130,14 @@ def setup_and_validate():
         admin.preview(dict(rule(),source='198.18.0.2;id'),status=409)
         admin.preview(None,'delete',1,status=409);assert snapshot()==before
         evidence('protected ports, protected rule and invalid input rejected without mutation')
+        second=Client();second.login('wf-safe-second','admin')
+        plans=[admin.preview(rule()),second.preview(rule(18081))]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futures=[pool.submit(c.change,'apply',plan['changeId'],(200,409)) for c,plan in zip([admin,second],plans)]
+            results=[future.result() for future in futures]
+        assert sorted(x[0] for x in results)==[200,409],results
+        pending=admin.pending();assert pending['pending'];[admin,second][next(i for i,x in enumerate(results) if x[0]==409)].change('rollback',pending['changeId']);assert snapshot()==before
+        evidence('concurrent administrators contend safely; exactly one pending, another admin can roll back')
         cid=begin(admin,rule());assert probe() and not probe(6)
         assert admin.pending()['changeId']==cid;admin.preview(rule(18081),status=409)
         admin.change('confirm',cid);assert not JOURNAL.exists() and probe();evidence('IPv4 create, one pending change, explicit confirmation')
@@ -139,6 +149,12 @@ def setup_and_validate():
         evidence('real IPv4 delete and confirm; original rule files restored')
         cid=begin(admin,rule(family=6));assert probe(6) and not probe();admin.change('rollback',cid);assert not probe(6) and snapshot()==before
         evidence('IPv6 create and rollback; independent IPv4 unchanged')
+        cid=begin(admin,rule(family=6));admin.change('confirm',cid)
+        idx6=next(i for i,line in enumerate(admin.rules(),1) if '18080/tcp' in line and '2001:db8:31::' in line)
+        plan=admin.preview(rule(18081,6),'update',idx6);admin.change('apply',plan['changeId']);assert probe(6,18081) and not probe(6);admin.change('confirm',plan['changeId'])
+        idx6=next(i for i,line in enumerate(admin.rules(),1) if '18081/tcp' in line and '2001:db8:31::' in line)
+        plan=admin.preview(None,'delete',idx6);admin.change('apply',plan['changeId']);assert not probe(6,18081);admin.change('confirm',plan['changeId'])
+        assert snapshot()==before;evidence('real IPv6 replace and delete confirmed')
         cid=begin(admin,rule());assert probe();system('systemctl','restart','wallforge-agent.service')
         wait_for(lambda:not JOURNAL.exists(),30);assert snapshot()==before and not probe();evidence('agent restart restores unconfirmed snapshot')
         cid=begin(admin,rule());assert probe();system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
@@ -183,9 +199,12 @@ def performance():
     c=Client();c.login('wf-perf-admin','admin')
     apid=int(system('systemctl','show','wallforge-api','-p','MainPID','--value').stdout)
     agentpid=int(system('systemctl','show','wallforge-agent','-p','MainPID','--value').stdout)
-    samples=[];latencies={};count=0
+    samples=[];latencies={};count=0;mutation_ms=[];baseline=snapshot()
     routes=['/api/health','/api/auth/me','/api/host/users','/api/audit',PREFIX+'pending','/api/host/firewall']
     for wave in range(7):
+        start=time.monotonic();cid=begin(c,rule());c.change('rollback',cid)
+        assert snapshot()==baseline and not JOURNAL.exists()
+        mutation_ms.append((time.monotonic()-start)*1000)
         for _ in range(25):
             for path in routes:
                 start=time.monotonic();c.call(path);ms=(time.monotonic()-start)*1000
@@ -194,8 +213,8 @@ def performance():
         assert int(system('systemctl','show','wallforge-api','-p','MainPID','--value').stdout)==apid
         assert int(system('systemctl','show','wallforge-agent','-p','MainPID','--value').stdout)==agentpid
         samples.append({'wave':wave,'api':memory_kib(apid),'agent':memory_kib(agentpid)})
-    report={'description':'Native Ubuntu HTTPS; first wave warmed; 6 measured waves of 150 requests; no GC forced; PSS/private dirty after idle',
-            'measuredRequests':count,'memory':samples,'p95Ms':{path:statistics.quantiles(values,n=20)[18] for path,values in latencies.items()}}
+    report={'description':'Native Ubuntu HTTPS; first wave warmed; 6 measured waves of 150 reads plus one real preview/apply/rollback per wave; no GC forced; PSS/private dirty after idle',
+            'measuredRequests':count,'mutationWorkflowMs':mutation_ms,'memory':samples,'p95Ms':{path:statistics.quantiles(values,n=20)[18] for path,values in latencies.items()}}
     print(json.dumps(report,indent=2),flush=True)
     pathlib.Path('/tmp/wf-perf-native.json').write_text(json.dumps(report,indent=2))
     for key,budget in [('api',65536),('agent',16384)]:
@@ -203,9 +222,10 @@ def performance():
         assert statistics.median(values[-3:])-statistics.median(values[:3]) <= budget,(key,values)
         assert values[-1]-min(values[:2])<=budget,(key,values)
     for path,p95 in report['p95Ms'].items():assert p95 < (2500 if path.endswith('/firewall') or path.endswith('/pending') else 750),(path,p95)
+    assert max(mutation_ms)<30000,mutation_ms
     evidence('native process memory and HTTP latency guardrails')
 
 if __name__=='__main__':
     ap=argparse.ArgumentParser();ap.add_argument('stage',choices=['apply','post-reboot','performance']);stage=ap.parse_args().stage
-    assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and os.geteuid()==0
+    assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and os.geteuid()==0 and socket.gethostname()=='wf-native' and system('systemd-detect-virt',check=False).returncode==0, 'Disposable CI Multipass guest only.'
     {'apply':setup_and_validate,'post-reboot':post_reboot,'performance':performance}[stage]()

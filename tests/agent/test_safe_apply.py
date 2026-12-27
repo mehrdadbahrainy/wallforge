@@ -22,8 +22,8 @@ class Backend:
         return [line(i,r) for i,r in enumerate(self.list,1)]
     def snapshot(self):return {'rules':copy.deepcopy(self.list)}
     def protected_ports(self):return {22,2222,5443}
-    def validate_syntax(self,op,r,index):return None
-    def apply(self,op,r,index):
+    def validate_syntax(self,op,r,index,before):return None
+    def apply(self,op,r,index,before):
         if op=='create':self.list.append(r)
         elif op=='update':self.list[index-1]=r
         else:self.list.pop(index-1)
@@ -106,12 +106,18 @@ class SafeApplyTests(unittest.TestCase):
         self.assertEqual(a.Backend.commands('create',rule(),None),[['allow','in','proto','tcp','from','0.0.0.0/0','to','0.0.0.0/0','port','18080']])
         self.assertEqual(a.Backend.commands('delete',None,2),[['--force','delete','2']])
         self.assertEqual(a.Backend.commands('update',rule(18081),2),[['--force','delete','2'],['insert','2','allow','in','proto','tcp','from','0.0.0.0/0','to','0.0.0.0/0','port','18081']])
+    def test_replace_tail_uses_family_append(self):
+        lines=['[ 1] 22/tcp   ALLOW IN   Anywhere','[ 2] 18080/tcp   ALLOW IN   Anywhere','[ 3] 22/tcp (v6)   ALLOW IN   Anywhere (v6)']
+        self.assertTrue(a.Backend.append_replacement('update',rule(18081),2,lines))
+        self.assertFalse(a.Backend.append_replacement('update',rule(18081),1,lines))
+        self.assertEqual(a.Backend.commands('update',rule(18081),2,True),[['--force','delete','2'],['allow','in','proto','tcp','from','0.0.0.0/0','to','0.0.0.0/0','port','18081']])
     def test_parser(self):
         self.assertEqual(a.parse_rule('[ 2] 192.0.2.10 8000:8002/tcp   ALLOW IN   198.51.100.0/24'),dict(rule(8000),destination='192.0.2.10/32',source='198.51.100.0/24',portEnd=8002))
         self.assertIsNone(a.parse_rule('[ 1] OpenSSH    ALLOW IN   Anywhere'))
         self.assertIsNone(a.parse_rule('[ 1] 445/tcp    ALLOW IN   Anywhere # comment'))
         self.assertEqual(a.parse_rule('[ 1] 18080/tcp (v6)   ALLOW IN   Anywhere (v6)'),rule(18080,6))
         self.assertEqual(a.parse_rule('[ 1] 2001:db8::1 18080/tcp   ALLOW IN   2001:db8::2'),dict(rule(18080,6),destination='2001:db8::1/128',source='2001:db8::2/128'))
+        self.assertEqual(a.parse_rule('[ 1] 2001:db8:aa:bb:cc:dd:ee:ff 18080/tcp ALLOW IN   2001:db8::2'),dict(rule(18080,6),destination='2001:db8:aa:bb:cc:dd:ee:ff/128',source='2001:db8::2/128'))
     def test_json_duplicate_keys(self):
         with self.assertRaises(a.Rejected):a.strict_json('{"op":"apply","op":"confirm"}')
     def test_lock_and_atomic_snapshot(self):

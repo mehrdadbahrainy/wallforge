@@ -98,7 +98,7 @@ def normalized_rule(data, protected):
 
 
 def parse_rule(line):
-    match = re.fullmatch(r'\[\s*(\d+)\]\s+(.+?)\s{2,}(ALLOW|DENY|REJECT) IN\s{2,}(.+)', line)
+    match = re.fullmatch(r'\[\s*(\d+)\]\s+(.+?)\s+(ALLOW|DENY|REJECT) IN\s{2,}(.+)', line)
     if not match:
         return None
     _, destination, action, source = match.groups()
@@ -121,6 +121,12 @@ def parse_rule(line):
                                 'destination':target or any_net,'portStart':int(start),'portEnd':int(end or start)}, set())
     except (Rejected,ValueError):
         return None
+
+
+def line_family(line):
+    parsed=parse_rule(line)
+    if parsed:return parsed['family']
+    return 6 if '(v6)' in line or re.search(r'[0-9a-fA-F]*:[0-9a-fA-F]*:',line) else 4
 
 
 def overlaps(a, b):
@@ -184,7 +190,7 @@ class Backend:
         return ports
 
     @staticmethod
-    def commands(operation,rule,index):
+    def commands(operation,rule,index,append_on_replace=False):
         commands=[]
         if operation in ('update','delete'):
             commands.append(['--force','delete',str(index)])
@@ -193,17 +199,23 @@ class Backend:
             # UFW accepts --force only for operations with an interactive prompt,
             # notably numbered deletion. Applying it to allow/insert is invalid syntax.
             cmd=[]
-            if operation=='update':cmd.extend(['insert',str(index)])
+            if operation=='update' and not append_on_replace:cmd.extend(['insert',str(index)])
             cmd.extend([rule['action'],'in','proto',rule['protocol'],'from',rule['source'],'to',rule['destination'],'port',port])
             commands.append(cmd)
         return commands
 
-    def validate_syntax(self,operation,rule,index):
-        for command in self.commands(operation,rule,index):
+    @staticmethod
+    def append_replacement(operation,rule,index,before):
+        # UFW's insert index must exist after deletion. If replacing the final
+        # rule of that family, append to that family instead (v4 remains before v6).
+        return operation=='update' and not any(line_family(line)==rule['family'] for line in before[index:])
+
+    def validate_syntax(self,operation,rule,index,before):
+        for command in self.commands(operation,rule,index,self.append_replacement(operation,rule,index,before)):
             run_fixed('/usr/sbin/ufw',['--dry-run',*command])
 
-    def apply(self, operation, rule, index):
-        for command in self.commands(operation,rule,index):
+    def apply(self, operation, rule, index,before):
+        for command in self.commands(operation,rule,index,self.append_replacement(operation,rule,index,before)):
             run_fixed('/usr/sbin/ufw',command)
 
     def restore_files(self,snapshot):
@@ -304,11 +316,12 @@ class SafeApply:
             rule = normalized_rule(input_rule, protected)
             if operation == 'update':
                 require(rule['family'] == parsed[index-1]['family'], 'Changing address family requires separate delete and create.')
+                require(rule != parsed[index-1], 'Replacement rule is unchanged.')
             for i, existing in enumerate(parsed,1):
                 if i == index or existing is None:
                     continue
                 require(not overlaps(rule,existing), 'Overlapping supported rule detected. Resolve conflict manually.')
-        self.backend.validate_syntax(operation,rule,index)
+        self.backend.validate_syntax(operation,rule,index,lines)
         require(self.backend.snapshot()==snapshot and self.backend.status()==lines,'Firewall changed during preflight. Preview again.')
         now = self.clock()
         self.plans = {k:v for k,v in self.plans.items() if v['expires'] > now}
@@ -340,7 +353,7 @@ class SafeApply:
         self.save(pending)  # Durable pre-image BEFORE first host mutation.
         audit('apply-start',actor,change_id,operation=operation,index=index,rule=rule,before=before)
         try:
-            self.backend.apply(operation, rule, index)
+            self.backend.apply(operation, rule, index,before)
             after = self.backend.status()
             expected = [parse_rule(line) for line in before]
             if operation=='delete':
@@ -349,7 +362,7 @@ class SafeApply:
                 expected[index-1]=rule
             else:
                 # IPv4 rules are displayed before IPv6 regardless of creation order.
-                insert_at = next((i for i,line in enumerate(before) if '(v6)' in line or (parse_rule(line) or {}).get('family')==6 or re.search(r'[0-9a-fA-F]*:[0-9a-fA-F]*:',line)),len(before)) if rule['family']==4 else len(before)
+                insert_at = next((i for i,line in enumerate(before) if line_family(line)==6),len(before)) if rule['family']==4 else len(before)
                 expected.insert(insert_at, rule)
             actual = [parse_rule(line) for line in after]
             require(actual==expected, 'Unexpected resulting rule order or contents; rolling back.')
