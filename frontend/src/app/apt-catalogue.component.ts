@@ -1,4 +1,4 @@
-import { Component, OnDestroy, input, signal } from '@angular/core';
+import { Component, OnDestroy, input, output, signal } from '@angular/core';
 import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
@@ -17,7 +17,7 @@ interface CataloguePage {
 <section class="panel apt-catalogue">
   <div class="section-toolbar">
     <div><h2 id="apt-package-catalogue" tabindex="-1">APT package catalogue</h2><p class="muted catalogue-description">Discover packages from this server’s existing local APT metadata. A package is not necessarily a systemd service.</p></div>
-    <div class="action-group"><span class="state-pill">Read-only catalogue</span><a href="#service-inventory-heading" class="button ghost compact jump-link">Back to service inventory</a></div>
+    <div class="action-group"><span class="state-pill">Read-only catalogue</span><a href="#package-updates" class="button ghost compact jump-link">Package updates</a><a href="#service-inventory-heading" class="button ghost compact jump-link">Back to service inventory</a></div>
   </div>
   <form class="catalogue-search" (ngSubmit)="search()">
     <div class="catalogue-filter">
@@ -27,7 +27,7 @@ interface CataloguePage {
     <button class="button primary compact" type="submit" [disabled]="loading()">{{requested()?'Search':'Browse packages'}}</button>
     <button class="button outline compact" type="button" [disabled]="loading()||!requested()" (click)="search()">Refresh local results</button>
   </form>
-  <p class="text-small muted">Listing never refreshes repositories, downloads or installs packages. Only the existing selected package operations are supported in native or attested writable lab mode.</p>
+  <p class="text-small muted">Listing never refreshes repositories, downloads or installs packages. In an authorized write mode, request a separate server-validated installation preview; no package is approved merely because it appears here.</p>
   @if(loading()){<p role="status" class="state-message">Reading local APT catalogue…</p>}
   @else if(error()){<p role="alert" class="alert">{{error()}}</p>}
   @else if(page();as result){
@@ -39,7 +39,7 @@ interface CataloguePage {
     @if(result.items.length){
       <div class="table-wrap sticky-table" tabindex="0" role="region" aria-label="APT package catalogue table">
         <table class="catalogue-table">
-          <thead><tr><th scope="col">Package / description</th><th scope="col">Installed</th><th scope="col">APT candidate</th><th scope="col">Local service evidence</th><th scope="col">WallForge installation support</th></tr></thead>
+          <thead><tr><th scope="col">Package / description</th><th scope="col">Installed</th><th scope="col">APT candidate</th><th scope="col">Local service evidence</th><th scope="col">Installation options</th></tr></thead>
           <tbody>
             @for(item of result.items;track item.name){
               <tr>
@@ -52,7 +52,10 @@ interface CataloguePage {
                   @if(item.unitsTruncated){<span class="text-small muted">More unit files not shown.</span>}
                 }@else if(item.serviceEvidence==='no-unit-in-installed-file-list'){<span class="text-small muted">No unit file listed in installed package.</span>}
                 @else {<span class="text-small muted">Unknown · no verified local service-file evidence.</span>}</td>
-                <td><span class="text-small">{{installationLabel(item)}}</span></td>
+                <td><span class="text-small">{{installationLabel(item)}}</span>
+                  @if(canPreview(item)){<div class="action-group"><button type="button" class="button outline compact" [attr.aria-label]="'Preview install '+item.name" [disabled]="transactionBlocked()" (click)="requestPreview(item)">Preview install</button></div>}
+                  @else if(writeMode()&&item.installedState==='installed'){<div><a href="#package-updates" class="text-small jump-link">Manage updates</a></div>}
+                </td>
               </tr>
             }
           </tbody>
@@ -68,6 +71,8 @@ interface CataloguePage {
 </section>`})
 export class AptCatalogueComponent implements OnDestroy {
   readonly deploymentMode=input("native");
+  readonly transactionBlocked=input(true);
+  readonly previewInstall=output<string>();
   readonly loading=signal(false);readonly error=signal('');readonly requested=signal(false);
   readonly page=signal<CataloguePage|null>(null);
   query='';
@@ -105,5 +110,14 @@ export class AptCatalogueComponent implements OnDestroy {
   }
   installedLabel(item:CatalogueItem):string{return item.installedState==='installed'?'Installed':item.installedState==='not-installed'?'Not installed':'Unknown';}
   candidateLabel(item:CatalogueItem):string{return item.candidateState==='available'?'APT candidate':item.candidateState==='none'?'No candidate':'Unknown';}
-  installationLabel(item:CatalogueItem):string{const mode=this.deploymentMode();return !['native','docker-writable-lab'].includes(mode)?'Read-only in this environment':!item.installationSupported?'Not supported by WallForge':mode==='native'?'Supported in selected native operations':'Supported in selected writable-lab operations';}
+  writeMode():boolean{return ['native','docker-writable-lab'].includes(this.deploymentMode());}
+  canPreview(item:CatalogueItem):boolean{return this.writeMode()&&item.installedState==='not-installed'&&item.candidateState==='available'&&!!item.candidateVersion;}
+  requestPreview(item:CatalogueItem):void{if(this.canPreview(item)&&!this.transactionBlocked())this.previewInstall.emit(item.name);}
+  installationLabel(item:CatalogueItem):string{
+    if(!this.writeMode())return 'Read-only in this environment';
+    if(item.installedState==='unknown')return 'Installed state unknown · cannot request install';
+    if(item.installedState==='installed')return 'Already installed';
+    if(item.candidateState!=='available'||!item.candidateVersion)return 'No verified candidate for installation';
+    return item.installationSupported?'Selected package · server preview required':'Request server preview · eligibility not established';
+  }
 }

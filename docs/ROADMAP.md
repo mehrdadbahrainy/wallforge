@@ -59,6 +59,12 @@ Our guiding rule is **security before feature count**. Each version has an expli
 - Honor existing native selected-package install allowlist and Docker read-only security unless a separately isolated lab capability is qualified. Independent audit #7, representative pre-production #11 and memory stability #17 remain open.
 - Version/packaging uses 0.3.1 local candidate; qualification separate and incomplete; no public 0.3.1 release is asserted. Preserve v0.4.0 user management and later milestone sequence. See [catalogue candidate help](APT_CATALOGUE.md).
 
+### Proposed local v0.3.2 — verified package transactions (development)
+
+- P0: installed updates/eligibility and single/selected/all-eligible previews ([#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)); catalogue installation via exact signed-source plan, explicit confirmation, revalidation, job/status/audit ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31)). No arbitrary command/source, uncontrolled upgrade, unsafe removal, or implicit rollback.
+- Broader package/service maintenance requirements and staged P0/P1/P2 acceptance are recorded in [Epic #34](https://github.com/mehrdadbahrainy/wallforge/issues/34). Do not delay the current narrowly scoped candidate by declaring the entire epic complete.
+- Separate UI/backend integration, exact local and native/writable lab validation and qualification required; accepted local 0.3.1 remains unchanged. Version bump deferred to integrated candidate. [User guide](PACKAGE_TRANSACTIONS_CANDIDATE.md).
+
 ### v0.4.0 — Linux account administration
 **Added**
 - Create/lock/unlock non-system accounts, manage supplementary groups, inspect shells/home directories and UID/GID.

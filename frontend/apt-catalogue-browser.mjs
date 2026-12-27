@@ -56,7 +56,7 @@ try {
  async function search(q){await page.getByLabel('Search package name').fill(q);await page.getByRole('button',{name:'Search',exact:true}).click();}
  await search('ufw');await table.getByText('ufw',{exact:true}).waitFor();await table.getByText('ufw.service',{exact:true}).waitFor();
  await table.getByText('Read-only in this environment',{exact:true}).waitFor();
- assert.equal(await table.getByRole('button',{name:'Install'}).count(),0);
+ assert.equal(await table.getByRole('button',{name:'Install',exact:true}).count(),0);
  await search('empty');await page.getByText('No packages match this search/page',{exact:false}).waitFor();assert.equal(await table.count(),0);
  await search('broken');await page.getByRole('alert').filter({hasText:'Local package catalogue unavailable'}).waitFor();assert.equal(await table.count(),0);
  await search('changed');await page.getByText('Local package metadata changed while paging. Start a new search.',{exact:true}).waitFor();
@@ -67,9 +67,9 @@ try {
  assert.equal(await page.getByRole('button',{name:'Services',exact:true}).count(),0);
  await page.getByRole('button',{name:'Sign out'}).click();role='admin';mode='native';await login();await page.getByRole('button',{name:'Services',exact:true}).click();
  await page.getByLabel('Search package name').fill('ufw');await page.getByRole('button',{name:'Browse packages'}).click();
- await table.getByText('Supported in selected native operations',{exact:true}).waitFor();assert.equal(await table.getByRole('button',{name:'Install'}).count(),0);
+ await table.getByText('Already installed',{exact:true}).waitFor();assert.equal(await table.getByRole('button',{name:'Install',exact:true}).count(),0);
  await page.getByRole('button',{name:'Sign out'}).click();role='admin';mode='docker-writable-lab';await login();await page.getByRole('button',{name:'Services',exact:true}).click();
- await page.getByLabel('Search package name').fill('ufw');await page.getByRole('button',{name:'Browse packages'}).click();await table.getByText('Supported in selected writable-lab operations',{exact:true}).waitFor();assert.equal(await table.getByRole('button',{name:'Install'}).count(),0);
+ await page.getByLabel('Search package name').fill('ufw');await page.getByRole('button',{name:'Browse packages'}).click();await table.getByText('Already installed',{exact:true}).waitFor();assert.equal(await table.getByRole('button',{name:'Install',exact:true}).count(),0);
  assert.equal(unexpectedMutation,false);console.log('PASS production Chromium APT catalogue: lazy browse, bounded pagination, search, installed/evidence, empty/error/cache change, mobile containment, viewer exclusion and no mutation');
  await page.close();
 }finally{await browser.close();await new Promise(r=>server.close(r));}

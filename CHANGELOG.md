@@ -1,5 +1,11 @@
 # Changelog
 
+## [Development — proposed local 0.3.2, not integrated/published]
+
+### Planned / UI candidate
+- Installed package updates with current/candidate, eligibility, blocked reasons, bounded search/page, single/selected/all-eligible preview; catalogue package installation preview ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31), [#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)).
+- Shared exact package change/dependency/origin/size plan, explicit confirmation, expiry/conflict and actor-bound server job status; no unconditional package mutation, safe-cancel or rollback guarantee. Separate backend/real installer qualification pending; no version bump or public release. See [help](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md) and [epic #34](https://github.com/mehrdadbahrainy/wallforge/issues/34).
+
 ## [Unreleased — local 0.3.1 candidate]
 
 ### Added

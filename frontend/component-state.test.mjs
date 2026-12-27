@@ -11,7 +11,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view','apt-catalogue.component'];
+const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view','apt-catalogue.component','package-transactions.component'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -69,6 +69,13 @@ try {
     assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'load',direction:'ascending'})),['beta.service','Alpha.service','gamma.service','zeta.service','missing.service','delta.service']);
     assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'boot',direction:'descending'})),['delta.service','missing.service','gamma.service','beta.service','Alpha.service','zeta.service']);
   });
+  const {validPackagePlan,validPackageJob,validUpdatePage,packageBytes}=await import(pathToFileURL(resolve(cache,'package-transactions.component.mjs')).href);
+  const request={operation:'upgrade',selection:'selected',packages:['nginx']},change={name:'nginx',action:'upgrade',installedVersion:'1',candidateVersion:'2',origin:'Ubuntu',requested:true};
+  const validPlan={operation:'upgrade',canConfirm:true,planId:'fixture',expiresAtUtc:'2026-12-27T23:59:59Z',requested:['nginx'],changes:[change],blocked:[],downloadBytes:1024,additionalDiskBytes:null,restartRisk:'Services may restart',warning:'Review'};
+  await test('package plan requires exact operation, review data, changes and expiry',()=>{assert.equal(validPackagePlan(validPlan,request),true);for(const patch of [{operation:'install'},{canConfirm:'true'},{planId:null},{expiresAtUtc:'bad'},{changes:[]},{restartRisk:''},{changes:[{...change,action:'remove'}]},{changes:Array(201).fill(change)},{requested:['other']},{blocked:[{name:'held',reason:'held'}]}])assert.equal(validPackagePlan({...validPlan,...patch},request),false);});
+  await test('blocked package preview has no confirm eligibility, unknown size stays unknown',()=>{assert.equal(validPackagePlan({...validPlan,canConfirm:false,planId:null,expiresAtUtc:null,changes:[],blocked:[{name:'nginx',reason:'Protected'}]},request),true);assert.equal(validPackagePlan({...validPlan,blocked:[{name:'held',reason:'held'}],additionalDiskBytes:-1048576},{operation:'upgrade',selection:'all',packages:[]}),true);assert.equal(validPackagePlan({...validPlan,downloadBytes:-1},request),false);assert.equal(packageBytes(null),'Unknown');assert.match(packageBytes(1024),/1024 B/);});
+  await test('package job status requires known state and actor-visible job ID',()=>{assert.equal(validPackageJob({jobId:null,state:'none',changes:[]}),true);assert.equal(validPackageJob({jobId:'id',state:'running',changes:[change]}),true);assert.equal(validPackageJob({jobId:null,state:'succeeded',changes:[]}),false);assert.equal(validPackageJob({jobId:'id',state:'invented',changes:[]}),false);});
+  await test('installed update page distinguishes valid empty metadata from malformed response',()=>{const p={items:[],total:0,nextOffset:null,readOnly:true,observedAtUtc:'2026-12-27T00:00:00Z'};assert.equal(validUpdatePage(p),true);assert.equal(validUpdatePage({...p,total:-1}),false);assert.equal(validUpdatePage({...p,readOnly:'false'}),false);assert.equal(validUpdatePage({...p,nextOffset:10001}),false);});
   function fixture(status) {
     const http = {
       get: () => of({ token: 'test-only-token' }),

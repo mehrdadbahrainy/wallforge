@@ -20,7 +20,7 @@ try{
  const data=await api.json();const ufw=data.items.find(p=>p.name==='ufw');assert.ok(ufw&&ufw.installedVersion&&ufw.candidateVersion&&ufw.installationSupported===false);
  const table=page.getByRole('region',{name:'APT package catalogue table'});const row=table.getByRole('row').filter({has:page.getByText('ufw',{exact:true})});await row.waitFor();
  await row.getByText(ufw.installedVersion,{exact:true}).first().waitFor();await row.getByText('Read-only in this environment',{exact:true}).waitFor();
- assert.equal(await table.getByRole('button',{name:'Install'}).count(),0);
+ assert.equal(await table.getByRole('button',{name:'Install',exact:true}).count(),0);
  await page.getByRole('button',{name:'Sign out'}).click();await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  console.log('PASS actual installed ordinary Docker Chromium: catalogue independently available without systemd, authentic local installed/candidate data, no mutation');
 }finally{await page?.close();await browser.close();}

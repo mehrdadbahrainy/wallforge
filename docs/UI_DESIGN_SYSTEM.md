@@ -54,3 +54,7 @@ Candidate local build initial 267.86 kB raw /70.59 kB estimated wire compared to
 See [installed-service inventory guide](SERVICE_INVENTORY_FILTERS.md) for user-visible filter and sorting semantics. Runtime active/inactive/failed/transitioning/unknown are distinct; absent or other values never become inactive. APT package discovery is separate from systemd inventory.
 
 Integrated Services and APT Catalogue panels have native in-page jump links with visible keyboard focus and focusable heading targets. Keep the two views' state independent; at desktop only the main viewport scrolls, mobile uses natural document scrolling.
+
+## Next proposed local 0.3.2 — package transaction composition
+
+In-page Installed package updates, APT catalogue and service inventory navigation preserve existing systemd filters and fixed desktop shell. Reuse shared panel, notice, alert, button/ghost/outline/primary, label/input/checkbox, state-pill and table classes. Package plan facts use four desktop/two mobile cards; exact dependency/versions/origin table scrolls horizontally only on narrow screens. Server availability/blocked/expired/error states, explicit consent, queued/running/failed/interrupted/succeeded text and explicit no guaranteed rollback; known blocked entries never silently become eligible. Status is read again on navigation, no percentage invented, no cancel affordance. Separate UI fixture evidence is not real APT execution. [Feature help](PACKAGE_TRANSACTIONS_CANDIDATE.md).

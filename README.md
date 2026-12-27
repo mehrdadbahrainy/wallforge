@@ -46,6 +46,10 @@ Existing selected installation allowlist and default Docker read-only boundary r
 
 Development candidate only: [#25 selected package metadata race handling](docs/API.md#selected-package-metadata-failure--development-candidate-25-not-shipped) preserves actual service/job status while APT metadata is unavailable, with bounded retry and honest unknown states. No new install permission or public release.
 
+### Next development candidate: verified package transactions (not yet integrated)
+
+The proposed local 0.3.2 scope adds installed-package update discovery with single/selected/all-eligible preview ([#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)) and safe installation preview from the local APT catalogue ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31)), explicit consent, revalidation and server job status. This isolated UI branch relies on separate backend qualification and does not change the accepted local 0.3.1 package or claim a release. See [candidate package transactions help](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md) and [the staged package/service roadmap #34](https://github.com/mehrdadbahrainy/wallforge/issues/34). No arbitrary package commands or unconditional bulk upgrades.
+
 ## Security priorities
 
 1. WallForge web/API services must run unprivileged and should be accessible only on trusted HTTPS networks.

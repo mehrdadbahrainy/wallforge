@@ -25,6 +25,7 @@ try{
   if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:pending?after:before,error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});
   if(path.endsWith('/audit'))return reply(role==='admin'?200:403,[]);
+  if(path.endsWith('/packages/job'))return reply(role==='admin'&&mode!=='docker-lab'?200:403,{jobId:null,state:'none',changes:[],startedAtUtc:null,finishedAtUtc:null,error:null});
   if(path.endsWith('/services/inventory')&&mode==='docker-lab'){
    if(labInventory==='unavailable')return reply(503,{error:'Docker lab service inventory unavailable.'});
    return reply(200,{readOnly:true,mode:'docker-lab',units:labInventory==='empty'?[]:[{unit:'docker-fixture.service',load:'loaded',active:'active',sub:'running',boot:'enabled',actions:[]},...Array.from({length:80},(_,i)=>({unit:'lab-fixture-'+i+'.service',load:'loaded',active:'active',sub:'running',boot:'enabled',actions:[]}))],catalog:labInventory==='empty'?[]:[{package:'nginx',unit:'nginx.service',installed:'(none)',candidate:'unknown (local APT cache)',job:[]}]});

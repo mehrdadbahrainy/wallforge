@@ -3,19 +3,21 @@ import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import { AptCatalogueComponent } from './apt-catalogue.component';
+import { PackageTransactionsComponent } from './package-transactions.component';
 
 import { ServiceUnit, UnitSortKey, UnitSort, defaultUnitSort, stateOptions, unitView, displayState, runtimeGroup } from './service-unit-view';
 interface ServicePackage {package:string;unit:string;installed:string;candidate:string;job:string[];metadataState?:'ready'|'retryable'|'unavailable';}
 interface ServiceLog {timestamp:string;message:string;}
-@Component({selector:'wf-service-management',standalone:true,imports:[FormsModule,AptCatalogueComponent],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
+@Component({selector:'wf-service-management',standalone:true,imports:[FormsModule,AptCatalogueComponent,PackageTransactionsComponent],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
 <section class="panel">
   <div class="section-toolbar">
     <h2 id="service-inventory-heading" tabindex="-1">Ubuntu services</h2>
-    <div class="action-group"><a href="#apt-package-catalogue" class="button ghost compact jump-link">APT package catalogue</a>
+    <div class="action-group"><a href="#package-updates" class="button ghost compact jump-link">Package updates</a><a href="#apt-package-catalogue" class="button ghost compact jump-link">APT package catalogue</a>
     <button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh services</button></div>
   </div>
   @if(readOnly()){<p class="notice">Read-only environment. Inventory describes the local container only; service changes, package installation and journal access are unavailable.</p>}
   @else {<p class="muted">Inventory distinguishes current runtime state and boot policy. Only selected non-critical lifecycle operations are allowed. SSH stop/restart/disable and WallForge/system services are protected. UFW enable or disable is in Firewall Safe Apply.</p>}
+  @if(transactions.isRunning()){<p class="notice warning" role="status">Package operation running. Service changes are temporarily unavailable; inventory and logs remain readable.</p>}
   @if(error()){<p role="alert" class="alert">{{error()}}</p>}
   @if(message()){<p role="status" class="state-message success">{{message()}}</p>}
   @if(loading()){<p role="status" class="state-message">Reading service inventory…</p>}
@@ -32,7 +34,7 @@ interface ServiceLog {timestamp:string;message:string;}
           @if(p.metadataState==='retryable'){<p class="muted text-small" role="status">Package metadata is temporarily unavailable. Refresh after the package operation.</p>}
           @else if(p.metadataState==='unavailable'){<p class="muted text-small" role="status">Package metadata unavailable. Inspect local APT.</p>}</td>
         @if(!readOnly()){<td>{{p.job.join(' / ')}}</td><td><div class="action-group">
-          @if(canInstall(p)){<button type="button" class="button outline compact" [disabled]="busy()" (click)="choose(p.package,'install')">Install</button>}
+          @if(canInstall(p)){<button type="button" class="button outline compact" [disabled]="busy()||transactions.transactionBlocked()" (click)="transactions.previewInstall(p.package)">Preview install</button>}
           <button type="button" class="button outline compact" [disabled]="busy()" (click)="loadLogs(p.unit)">Logs</button>
         </div></td>}</tr>
       } @empty {<tr><td class="empty-state" [attr.colspan]="readOnly()?3:5">No selected package records reported.</td></tr>}
@@ -45,7 +47,7 @@ interface ServiceLog {timestamp:string;message:string;}
       <div class="unit-filter-heading">
         <h3>Installed service units</h3>
         <span class="filter-summary" role="status">{{filteredUnits().length}} of {{units().length}} units</span>
-        <div class="unit-filter-actions"><a href="#apt-package-catalogue" class="button ghost compact jump-link">Go to catalogue</a><button type="button" class="button ghost compact" (click)="resetFilters()" [disabled]="!modifiedFilters()">Reset filters &amp; sort</button></div>
+        <div class="unit-filter-actions"><a href="#package-updates" class="button ghost compact jump-link">Package updates</a><a href="#apt-package-catalogue" class="button ghost compact jump-link">Go to catalogue</a><button type="button" class="button ghost compact" (click)="resetFilters()" [disabled]="!modifiedFilters()">Reset filters &amp; sort</button></div>
       </div>
       <div class="unit-filter-fields">
         <div class="filter-field">
@@ -77,7 +79,7 @@ interface ServiceLog {timestamp:string;message:string;}
       @for(u of filteredUnits();track u.unit){
         <tr><td class="mono">{{u.unit}}</td><td>{{displayState(u.load)}}</td><td><span class="state-pill" [attr.data-state]="runtimeGroup(u.active)">{{displayState(u.active)}} / {{displayState(u.sub)}}</span></td><td>{{displayState(u.boot)}}</td>
         @if(!readOnly()){<td><div class="action-group">
-          @for(a of u.actions;track a){<button type="button" class="button outline compact" [attr.data-action]="a" [disabled]="busy()" (click)="choose(u.unit,a)">{{a}}</button>}
+          @for(a of u.actions;track a){<button type="button" class="button outline compact" [attr.data-action]="a" [disabled]="busy()||transactions.isRunning()" (click)="choose(u.unit,a)">{{a}}</button>}
           @empty {<span class="muted text-small">No allowed actions</span>}
         </div></td>}</tr>
       } @empty {<tr><td class="empty-state" [attr.colspan]="readOnly()?4:5">{{units().length===0?'No service units reported by the local manager.':'No services match the filter.'}}</td></tr>}
@@ -90,7 +92,7 @@ interface ServiceLog {timestamp:string;message:string;}
       <h3>Confirm {{s.action}}: {{s.unit}}</h3>
       <p>Changes may affect network exposure or running applications. Installation is asynchronous; use Refresh services to verify completion. They are audited but are not generally reversible.</p>
       <label class="checkline"><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)"> I understand and approve this operation.</label>
-      <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()">Apply service operation</button><button type="button" class="button outline" (click)="selection.set(null)">Cancel</button></div>
+      <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()||transactions.isRunning()">Apply service operation</button><button type="button" class="button outline" (click)="selection.set(null)">Cancel</button></div>
     </div>
   }
   @if(logUnit()){
@@ -99,7 +101,8 @@ interface ServiceLog {timestamp:string;message:string;}
     <div class="journal">@for(l of logs();track $index){<article class="journal-entry"><time>{{l.timestamp}}</time><pre>{{l.message}}</pre></article>} @empty {<p class="state-message">No journal entries reported for this unit.</p>}</div>
   }
 </section>
-<wf-apt-catalogue [deploymentMode]="deploymentMode()" />`})
+<wf-package-transactions #transactions [token]="token()" [deploymentMode]="deploymentMode()" [writeAllowed]="!readOnly()" (operationFinished)="refresh()" />
+<wf-apt-catalogue [deploymentMode]="deploymentMode()" [transactionBlocked]="transactions.transactionBlocked()" (previewInstall)="transactions.previewInstall($event)" />`})
 export class ServiceManagementComponent implements OnInit,OnDestroy {
   readonly token=input.required<string>();readonly deploymentMode=input("native");readonly loaded=signal(false);readonly loading=signal(false);readonly responseReadOnly=signal(false);readonly units=signal<ServiceUnit[]>([]);readonly packages=signal<ServicePackage[]>([]);readonly logs=signal<ServiceLog[]>([]);readonly logUnit=signal('');readonly filter=signal('');readonly error=signal('');readonly message=signal('');readonly busy=signal(false);readonly acknowledged=signal(false);readonly selection=signal<{unit:string;action:string}|null>(null);
   private destroyed=false;
@@ -127,7 +130,7 @@ export class ServiceManagementComponent implements OnInit,OnDestroy {
     }catch(e){this.showError(e);}finally{this.busy.set(false);this.loading.set(false);}
   }
   canInstall(p:ServicePackage):boolean{return (p.metadataState===undefined||p.metadataState==='ready')&&p.installed==='(none)'&&p.candidate!=='(none)'&&p.candidate!=='unknown'&&p.candidate!==''&&!this.packages().some(x=>x.job.some(state=>['active','activating','deactivating','reloading'].includes(state)));}
-  choose(unit:string,action:string):void{if(this.readOnly()||!this.loaded()||(action==='install'&&!this.packages().some(p=>p.package===unit&&this.canInstall(p))))return;this.selection.set({unit,action});this.acknowledged.set(false);}
+  choose(unit:string,action:string):void{if(this.readOnly()||!this.loaded()||action==='install')return;this.selection.set({unit,action});this.acknowledged.set(false);}
   async apply():Promise<void>{const s=this.selection();if(!s||!this.acknowledged()||this.busy()||this.readOnly()||!this.loaded())return;this.busy.set(true);this.error.set('');this.message.set('');try{await firstValueFrom(this.http.post('/api/host/services/action',{...s,acknowledged:true},{headers:{'X-WallForge-CSRF':this.token()},withCredentials:true}));if(!this.destroyed){this.selection.set(null);this.message.set('Operation accepted. Verify resulting service or package state.');}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
   async loadLogs(unit:string):Promise<void>{if(this.busy()||this.destroyed||this.readOnly()||!this.loaded())return;this.busy.set(true);this.error.set('');this.logs.set([]);this.logUnit.set('');try{const result=await firstValueFrom(this.http.get<{entries:ServiceLog[]}>('/api/host/services/logs',{params:{unit}}));if(!this.destroyed){this.logs.set(result.entries);this.logUnit.set(unit);}}catch(e){this.showError(e);}finally{this.busy.set(false);}}
 }
