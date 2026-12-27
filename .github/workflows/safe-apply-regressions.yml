@@ -14,6 +14,21 @@ jobs:
       - run: python3 -m unittest discover -s tests/agent -v
       - run: python3 -m py_compile ops/agent/wallforge-agent.py tests/e2e/safe-apply-native.py
       - run: bash -n ops/ubuntu/install.sh
+  api-managed-heap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet run -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -- --managed-heap
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api-managed-heap-report
+          path: managed-heap-report.json
+          if-no-files-found: warn
   production-browser-memory:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

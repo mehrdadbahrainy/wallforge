@@ -47,7 +47,7 @@ jobs:
           # Check HTTP status of the release lookup (only a confirmed 404 may proceed).
           grep -qi 'release not found\|HTTP 404' existing-error.txt
           cat > /tmp/required-jobs.json <<'JSON'
-          {"wallforge-ci":["api","angular","linux-integration","Build disposable Docker preview bundle (Linux x64)","artifact-validation"],"Stable readiness coverage":["api-coverage","api-platform-coverage","frontend-coverage","frontend-browser","combined-api-coverage"],"Stable readiness":["network","audit"],"Ubuntu reboot and UFW persistence":["ubuntu-reboot"],"Stable candidate artifact validation (no publication)":["package","validate","native-ubuntu"],"Safe Apply regressions":["agent-unit","production-browser-memory"]}
+          {"wallforge-ci":["api","angular","linux-integration","Build disposable Docker preview bundle (Linux x64)","artifact-validation"],"Stable readiness coverage":["api-coverage","api-platform-coverage","frontend-coverage","frontend-browser","combined-api-coverage"],"Stable readiness":["network","audit"],"Ubuntu reboot and UFW persistence":["ubuntu-reboot"],"Stable candidate artifact validation (no publication)":["package","validate","native-ubuntu"],"Safe Apply regressions":["agent-unit","api-managed-heap","production-browser-memory"]}
           JSON
           eligible=0
           for i in $(seq 1 60); do

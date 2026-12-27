@@ -117,6 +117,17 @@ jobs:
           test "$ready" = 1
           sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
           m() { sudo multipass exec wf-native -- "$@"; }
+          collect_failure() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              m sudo journalctl -u wallforge-agent -u wallforge-recovery -u wallforge-boot-recovery --no-pager -n 120 | tee safe-apply-journal.txt || true
+              m sudo systemctl status wallforge-agent wallforge-recovery.timer wallforge-api --no-pager || true
+              m sudo ufw status numbered || true
+              m sudo ls -la /var/lib/wallforge-agent || true
+            fi
+            return "$rc"
+          }
+          trap collect_failure EXIT
           m cloud-init status --wait
           sudo multipass transfer bundle/wallforge-v0.2.0-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.2.0-linux-x64.tar.gz
           sudo multipass transfer bundle/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt

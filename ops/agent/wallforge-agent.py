@@ -102,7 +102,7 @@ def parse_rule(line):
     if not match:
         return None
     _, destination, action, source = match.groups()
-    family = 6 if '(v6)' in destination or '(v6)' in source else 4
+    marked_v6 = '(v6)' in destination or '(v6)' in source
     destination = destination.replace(' (v6)', '')
     source = source.replace(' (v6)', '')
     if ' #' in source or ' #' in destination:
@@ -111,12 +111,15 @@ def parse_rule(line):
     if not port:
         return None
     target, start, end, protocol = port.groups()
-    any_net = '::/0' if family == 6 else '0.0.0.0/0'
     try:
+        families={ipaddress.ip_network(x,strict=False).version for x in (target,source) if x and x!='Anywhere'}
+        if len(families)>1 or (marked_v6 and 4 in families):return None
+        family=6 if marked_v6 or 6 in families else 4
+        any_net='::/0' if family==6 else '0.0.0.0/0'
         return normalized_rule({'family':family,'action':action.lower(),'protocol':protocol,
                                 'source':any_net if source == 'Anywhere' else source,
                                 'destination':target or any_net,'portStart':int(start),'portEnd':int(end or start)}, set())
-    except Rejected:
+    except (Rejected,ValueError):
         return None
 
 
@@ -132,7 +135,11 @@ def run_fixed(binary, args, timeout=12):
     proc = subprocess.run(['/usr/bin/timeout','--signal=TERM','--kill-after=2s',f'{timeout}s',binary,*args],
                           env={'PATH':'/usr/sbin:/usr/bin','LC_ALL':'C'}, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    require(proc.returncode == 0, 'Host firewall command failed; inspect local system journal.')
+    if proc.returncode != 0:
+        # Diagnostic stays in the root-managed journal; never return host stderr to the remote API.
+        print(json.dumps({'event':'host-command-failed','binary':binary,'args':args,'exit':proc.returncode,
+                          'stderr':proc.stderr[:2048].decode('utf-8',errors='replace')},sort_keys=True),flush=True)
+        raise Rejected('Host firewall command failed; inspect local system journal.')
     require(len(proc.stdout) <= 262144, 'Host output exceeds safe limit.')
     return proc.stdout.decode('utf-8', errors='strict')
 
@@ -328,7 +335,7 @@ class SafeApply:
                 expected[index-1]=rule
             else:
                 # IPv4 rules are displayed before IPv6 regardless of creation order.
-                insert_at = next((i for i,line in enumerate(before) if '(v6)' in line),len(before)) if rule['family']==4 else len(before)
+                insert_at = next((i for i,line in enumerate(before) if '(v6)' in line or (parse_rule(line) or {}).get('family')==6 or re.search(r'[0-9a-fA-F]*:[0-9a-fA-F]*:',line)),len(before)) if rule['family']==4 else len(before)
                 expected.insert(insert_at, rule)
             actual = [parse_rule(line) for line in after]
             require(actual==expected, 'Unexpected resulting rule order or contents; rolling back.')

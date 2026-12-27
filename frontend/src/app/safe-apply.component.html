@@ -17,9 +17,9 @@
   } @else if(available()) {
     <form (ngSubmit)="requestPreview()">
       <div class="safe-apply-fields">
-        <label>Operation<select name="operation" [(ngModel)]="operation" (ngModelChange)="changeOperation()"><option value="create">Create rule</option><option value="update">Replace rule</option><option value="delete">Delete rule</option></select></label>
+        <label>Operation<select aria-label="Operation" name="operation" [(ngModel)]="operation" (ngModelChange)="changeOperation()"><option value="create">Create rule</option><option value="update">Replace rule</option><option value="delete">Delete rule</option></select></label>
         @if(operation!=='create'){
-          <label>Existing numbered rule<select name="index" [(ngModel)]="index" (ngModelChange)="invalidate()" required><option [ngValue]="null">Select rule</option>@for(line of rules();track $index){<option [ngValue]="$index+1">{{line}}</option>}</select></label>
+          <label>Existing numbered rule<select aria-label="Existing numbered rule" name="index" [(ngModel)]="index" (ngModelChange)="invalidate()" required><option [ngValue]="null">Select rule</option>@for(line of rules();track $index){<option [ngValue]="$index+1">{{line}}</option>}</select></label>
         }
         @if(operation!=='delete'){
           <label>IP version<select name="family" [(ngModel)]="rule.family" (ngModelChange)="changeFamily()"><option [ngValue]="4">IPv4</option><option [ngValue]="6">IPv6</option></select></label>

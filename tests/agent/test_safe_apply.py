@@ -106,6 +106,7 @@ class SafeApplyTests(unittest.TestCase):
         self.assertIsNone(a.parse_rule('[ 1] OpenSSH    ALLOW IN   Anywhere'))
         self.assertIsNone(a.parse_rule('[ 1] 445/tcp    ALLOW IN   Anywhere # comment'))
         self.assertEqual(a.parse_rule('[ 1] 18080/tcp (v6)   ALLOW IN   Anywhere (v6)'),rule(18080,6))
+        self.assertEqual(a.parse_rule('[ 1] 2001:db8::1 18080/tcp   ALLOW IN   2001:db8::2'),dict(rule(18080,6),destination='2001:db8::1/128',source='2001:db8::2/128'))
     def test_json_duplicate_keys(self):
         with self.assertRaises(a.Rejected):a.strict_json('{"op":"apply","op":"confirm"}')
     def test_lock_and_atomic_snapshot(self):

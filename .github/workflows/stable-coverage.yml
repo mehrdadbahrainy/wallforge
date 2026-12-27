@@ -237,6 +237,7 @@ jobs:
                   entry = f'UNCOVERED {name}:{line}'
                   print(entry)
                   f.write(entry + chr(10))
+          assert not missing, 'Production API source line coverage must remain 100%'
           PY
       - uses: actions/upload-artifact@v4
         with:
