@@ -18,7 +18,7 @@ public sealed class HostOverviewInspector
     private readonly Func<string, string?> read;
     private readonly Func<HostDisk?> disk;
     private readonly Func<double?> containerUptime;
-    public HostOverviewInspector() : this(ReadFixed, ReadDisk, ReadContainerUptime) { }
+    public HostOverviewInspector() : this(ReadFixed, () => ReadDisk(), () => ReadContainerUptime()) { }
     internal HostOverviewInspector(Func<string, string?> read, Func<HostDisk?> disk, Func<double?> containerUptime)
     { this.read = read; this.disk = disk; this.containerUptime = containerUptime; }
 
@@ -175,16 +175,16 @@ public sealed class HostOverviewInspector
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
-    private static HostDisk? ReadDisk()
+    internal static HostDisk? ReadDisk(string root = "/")
     {
-        try { var drive = new DriveInfo("/"); return new(drive.TotalSize, drive.AvailableFreeSpace); }
+        try { var drive = new DriveInfo(root); return new(drive.TotalSize, drive.AvailableFreeSpace); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
-    private static double? ReadContainerUptime()
+    internal static double? ReadContainerUptime(int pidNumber = 1)
     {
         try
         {
-            using var pid = Process.GetProcessById(1);
+            using var pid = Process.GetProcessById(pidNumber);
             return Math.Max(0, (DateTime.UtcNow - pid.StartTime.ToUniversalTime()).TotalSeconds);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception) { return null; }

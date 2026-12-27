@@ -336,6 +336,14 @@ try
     using var overviewAdmin = await Send("/api/host/overview", "alex");
     using var overviewViewer = await Send("/api/host/overview", "bob");
     Verify(overviewAdmin.IsSuccessStatusCode && overviewViewer.IsSuccessStatusCode, "host overview authenticated admin and viewer");
+    if (OperatingSystem.IsLinux())
+    {
+        var sampler = host.Services.GetRequiredService<HostOverviewInspector>();
+        var occupying = sampler.SampleAsync(new DeploymentMode(false,false), CancellationToken.None);
+        using var busyOverview = await Send("/api/host/overview", "alex");
+        Verify((await occupying) is not null && busyOverview.StatusCode == System.Net.HttpStatusCode.TooManyRequests,
+            "overview concurrency bound visible through authenticated route");
+    }
     using var viewerHistory = await Send("/api/host/firewall/changes/history", "bob");
     Verify(viewerHistory.StatusCode == System.Net.HttpStatusCode.Forbidden, "viewer cannot read persistent firewall audit");
     using var viewerPending = await Send("/api/host/firewall/changes/pending", "bob");

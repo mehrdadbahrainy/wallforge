@@ -58,6 +58,14 @@ internal static class HostOverviewTests
             HostOverviewInspector.CountCpuSet("a") is null && HostOverviewInspector.CountCpuSet("1-2-3") is null &&
             HostOverviewInspector.CountCpuSet("65536") is null, "bounded cpuset parser");
         verify(HostOverviewInspector.OsValue("PRETTY_NAME="+new string('x',200),"PRETTY_NAME")?.Length == 160, "bounded identities");
+        values["/proc/1/cgroup"] = "0::/\n";
+        verify((await inspector.CollectAsync("container", default)).Cgroup == "v2", "private cgroup root PID 1 recognized");
+        var decreasing = new HostOverviewInspector(path=>path == "/proc/stat" ? "cpu 0 0 0 0" : null,()=>null,()=>null);
+        verify((await decreasing.CollectAsync("native", default)).Cpu?.UsedCores is null, "no CPU denominator does not fabricate usage");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        try { await inspector.CollectAsync("native",cts.Token); throw new Exception("Expected sample cancellation"); }
+        catch(OperationCanceledException) { verify(true, "sample cancellation honored"); }
         var running = inspector.SampleAsync(new DeploymentMode(false,false),default);
         if (OperatingSystem.IsLinux())
             verify(await inspector.SampleAsync(new DeploymentMode(false,false),default) is null, "concurrent samples bounded");
@@ -68,6 +76,14 @@ internal static class HostOverviewTests
             File.WriteAllText(fixture,new string('x',17000));
             verify(HostOverviewInspector.ReadFixed(fixture) is null, "oversized fixed-path read rejected");
         } finally { File.Delete(fixture); }
+        verify(HostOverviewInspector.ReadContainerUptime(int.MaxValue) is null, "vanished container PID yields unavailable");
+        if (OperatingSystem.IsLinux())
+        {
+            verify(HostOverviewInspector.ReadContainerUptime() is >= 0, "real container PID lifetime read");
+            verify(HostOverviewInspector.ReadDisk() is {TotalBytes:>0}, "real fixed root filesystem read");
+            verify(HostOverviewInspector.ReadDisk("/nonexistent-wf-overview-"+Guid.NewGuid().ToString("N")) is null, "unavailable root filesystem read");
+            verify(HostOverviewInspector.ReadFixed("/proc/stat")?.StartsWith("cpu ", StringComparison.Ordinal) == true, "bounded real aggregate CPU row");
+        }
         var actual = await new HostOverviewInspector().SampleAsync(DeploymentMode.Detect(File.Exists("/.dockerenv") ? "1" : null),default);
         verify(actual is not null && actual.ObservedAtUtc <= DateTimeOffset.UtcNow, "real fixed-path collector response");
     }
