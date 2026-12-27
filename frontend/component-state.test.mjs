@@ -31,7 +31,7 @@ try {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
-  const {validRuleSnapshot,validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {validRuleSnapshot,validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
   const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
   await test('structured rules require unique exact server identity and valid normalized schema',()=>{
     const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), good=ruleSnapshot([r],1,false);
@@ -44,6 +44,15 @@ try {
     assert.equal(rowActionAllowed(r,'update',false),true);assert.equal(rowActionAllowed(p,'delete',true),false);
     assert.equal(rowActionAllowed(r,'rule-disable',false),false);assert.equal(rowActionAllowed({...r,enabled:false},'rule-enable',true),true);
     assert.deepEqual(filterRules([r,p],'2001:db8','ipv6','',''),[r]);assert.deepEqual(filterRules([r,p],'','','','protected'),[p]);
+  });
+  await test('saved disabled rule identity and logical order are distinct from active kernel numbering',()=>{
+    const a={...ruleRow(1),logicalPosition:1},b={...ruleRow(2),logicalPosition:2,position:null,enabled:false},c={...ruleRow(3),logicalPosition:3,position:2};
+    const snap=ruleSnapshot([a,b,c],1,true);assert.equal(validRuleSnapshot(snap),true);assert.equal(ruleNumber(b),2);assert.equal(rowActionAllowed(b,'rule-discard',true),true);
+    assert.equal(rowActionAllowed(b,'update',true),false);assert.equal(rowActionAllowed(b,'delete',true),false);assert.equal(rowActionAllowed(b,'rule-discard',false),false);
+    assert.equal(validRuleSnapshot({...snap,toggleSupported:false}),false);assert.equal(validRuleSnapshot({...snap,rules:[a,{...b,position:2},c]}),false);assert.equal(validRuleSnapshot({...snap,rules:[a,{...b,logicalPosition:1},c]}),false);
+    assert.equal(validLifecycle({operation:'rule-discard',selectedRule:b.rule,resultRule:null,logicalPosition:2,desiredTransition:{before:'disabled',after:'absent'}}),true);
+    assert.equal(validLifecycle({operation:'rule-discard',selectedRule:b.rule,resultRule:b.rule,logicalPosition:2,desiredTransition:{before:'disabled',after:'absent'}}),false);
+    assert.equal(validLifecycle({operation:'rule-enable',selectedRule:b.rule,resultRule:{...b.rule,portStart:9},logicalPosition:2,desiredTransition:{before:'disabled',after:'active'}}),false);
   });
   await test('raw textual delta ignores sequence renumbering but preserves multiplicity',()=>{
     assert.deepEqual(snapshotChanges(['[ 1] a','[ 2] b','[ 3] b'],['[ 1] b']),{removed:['[ 1] a','[ 3] b'],added:[]});

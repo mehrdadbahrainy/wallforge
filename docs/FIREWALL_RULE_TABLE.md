@@ -8,3 +8,9 @@ Owner feedback on the installed 0.3.3 lab: a fifty-rule workflow showed a length
 - The raw output is a read-only optional diagnostic. Viewer and restricted lab cannot change rules, and may see only raw diagnostics if the authoritative route is unavailable.
 - Individual rule enable/disable remains unavailable until #48's transactional recovery/order guarantees are qualified. Global UFW control is distinct. No simulated toggle.
 - Desktop sticky shell, bounded page size, keyboard action focus, and table-only mobile horizontal scrolling. Tests use actual Chromium synthetic contract plus separate integrated installed-host qualification. This document does not claim release or production readiness.
+
+## Candidate lifecycle extension (#48)
+
+When the verified host advertises toggle support, the table shows **desired order** separately from the active UFW number. Disabled rows are saved in the host's transactional desired state, not enforced in UFW. Enable restores at the host-validated position; Discard removes only the saved disabled rule. Edit and Delete require an enabled rule. Protected/unmanaged rows remain unavailable, and global UFW state changes are disabled while saved disabled rows exist. Drift requires local-console review; no automatic reinsert or reconciliation.
+
+Every lifecycle operation uses the exact server snapshot/identity and active index (or null for a disabled row), action-specific preview, explicit acknowledgement, apply, external reachability verification, and confirm or independent rollback. The preview and pending view show target, logical order and desired state transition (including after reload); discard shows unchanged active UFW snapshots yet a distinct saved-state removal. Malformed lifecycle metadata cannot be confirmed. This is a separate unpublished candidate; scope requires exact integrated native and local Docker acceptance before handoff.

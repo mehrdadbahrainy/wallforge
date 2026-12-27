@@ -185,6 +185,7 @@ jobs:
       - run: node package-transactions-browser.mjs
       - run: node service-journal-browser.mjs
       - run: node firewall-table-browser.mjs
+      - run: node firewall-toggle-browser.mjs
       - run: node host-overview-browser.mjs
       - uses: actions/upload-artifact@v4
         with:
