@@ -178,15 +178,23 @@ jobs:
       - run: npm install --no-save --package-lock=false playwright@1.58.2
       - run: npx playwright install --with-deps chromium
       - run: node browser-readiness.mjs
+      - run: node session-lifecycle-browser.mjs
       - run: node visual-system-browser.mjs
       - run: node apt-catalogue-browser.mjs
       - run: node selected-package-metadata-browser.mjs
       - run: node package-transactions-browser.mjs
       - run: node service-journal-browser.mjs
+      - run: node firewall-table-browser.mjs
+      - run: node host-overview-browser.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: journal-ux-evidence
           path: frontend/journal-ux-evidence/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: structured-firewall-evidence
+          path: frontend/firewall-table-evidence/
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:

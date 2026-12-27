@@ -1,16 +1,20 @@
 # Changelog
 
+## [Unreleased — experimental local 0.3.4 integrated usability]
+
+- Integrated user-requested structured firewall rule UX and typed backend, selected-service journal modal, session lifecycle and scoped host Overview (see individual issue evidence). Version metadata synchronized to 0.3.4. Individual rule durable toggle remains separate unless qualified; preserve exact Safe Apply and protected operations. Actual candidate qualification pending. No public release or existing instance replacement.
+
 ## [Development — selected journal UX, unpublished]
 
 ### Fixed
 - [#45](https://github.com/mehrdadbahrainy/wallforge/issues/45): selected Logs opens an immediately visible accessible native modal with correct service title, bounded 50 entries, human-readable local time and timezone, local text filter, explicit loading/empty/error/retry, wrap, keyboard focus/Escape/close and cancelled stale reads. Existing role/mode and selected-unit authorization remain unchanged; current local 0.3.3 artifact not modified.
 
-## [Unreleased — experimental local 0.3.3 stabilization]
+## [Locally accepted, unreleased — experimental 0.3.3 stabilization]
 
 ### Fixed
-- [#41](https://github.com/mehrdadbahrainy/wallforge/issues/41) scoped UI development: serialize service inventory/journal and package job/update GETs in Services, at most two deferred retries only for exact broker-busy 409, cancel queued/in-flight reads and timers on navigation, preserve selection on retry; do not replay POST preview/confirmation/service mutations. Actual installed acceptance remains pending.
+- [#41](https://github.com/mehrdadbahrainy/wallforge/issues/41) scoped UI development: serialize service inventory/journal and package job/update GETs in Services, at most two deferred retries only for exact broker-busy 409, cancel queued/in-flight reads and timers on navigation, preserve selection on retry; do not replay POST preview/confirmation/service mutations. Exact actual fresh installed Windows five genuine 409/409/200 automatic GET recovery scenarios passed, no manual Refresh or mutation replay. Prior 0.3.2 remains unchanged.
 
-- Candidate-only response allocation reduction in the fixed agent broker, based on native sampled allocation profiling (#17): bounded cleared pooled buffer, independently owned JSON response, unchanged request/response/time/concurrency/authorization/recovery limits. Exact qualification pending; no GC policy change. [Evidence and tests](docs/AGENT_RESPONSE_ALLOCATION.md).
+- Candidate-only response allocation reduction in the fixed agent broker, based on native sampled allocation profiling (#17): bounded cleared pooled buffer, independently owned JSON response, unchanged request/response/time/concurrency/authorization/recovery limits. Exact current candidate full native and 3/3 strict independent 30-pair +180 soak pass; prior baseline diagnostic 0/3 strict red, two hosted cgroup prerequisites remain red. #17 remains open; no GC policy change. [Evidence and tests](docs/AGENT_RESPONSE_ALLOCATION.md).
 
 ## [Historical accepted local 0.3.2 candidate — unpublished]
 

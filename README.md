@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: unpublished local v0.3.3 experimental stabilization candidate; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
+> Current source: unpublished local v0.3.4 integrated usability candidate; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -42,16 +42,22 @@ The owner accepted the previous unpublished local 0.3.1 lab. Those service-disco
 - **Installed systemd services:** combined name/runtime/load/boot filtering, reversible accessible column sorting, counts and reset. See [installed service filters and sorting](docs/SERVICE_INVENTORY_FILTERS.md) and [Issue #20](https://github.com/mehrdadbahrainy/wallforge/issues/20).
 - **Local APT package catalogue:** bounded, admin-only search/page of names, descriptions, installed and candidate versions and verified installed package file evidence; never updates repositories or installs packages. See [catalogue help, prerequisites and limitations](docs/APT_CATALOGUE.md) and [Issue #19](https://github.com/mehrdadbahrainy/wallforge/issues/19).
 
-Existing selected service lifecycle allowlist and default Docker read-only boundary remain unchanged; [#21 opt-in isolated writable lab](docs/DOCKER_LAB_WRITABLE.md) is a separate host-attested experimental mode, with no arbitrary commands or unreviewed installation permissions. See [local candidate version/installation/test checklist](docs/LOCAL_CANDIDATE_0.3.1.md). Previous local 0.3.1 and corrected 0.3.2 were accepted in isolated Windows labs; this new 0.3.3 requires independent exact acceptance. Latest public release is 0.3.0.
+Existing selected service lifecycle allowlist and default Docker read-only boundary remain unchanged; [#21 opt-in isolated writable lab](docs/DOCKER_LAB_WRITABLE.md) is a separate host-attested experimental mode, with no arbitrary commands or unreviewed installation permissions. See [local candidate version/installation/test checklist](docs/LOCAL_CANDIDATE_0.3.1.md). Previous local 0.3.1 and corrected 0.3.2 were accepted in isolated Windows labs; 0.3.3 was independently accepted locally; current 0.3.4 requires distinct exact acceptance. Latest public release is 0.3.0.
+
+Development candidate only: [System information / host Overview (#52)](docs/HOST_OVERVIEW.md) adds an authenticated, read-only scoped CPU, memory, OS, uptime and root filesystem summary. Native and container resource semantics are distinguished; exact installed verification remains pending.
 
 Development candidate only: [#25 selected package metadata race handling](docs/API.md#selected-package-metadata-failure--development-candidate-25-not-shipped) preserves actual service/job status while APT metadata is unavailable, with bounded retry and honest unknown states. No new install permission or public release.
 
 ### Accepted local 0.3.2 baseline: verified package transactions (unpublished)
 
 The accepted local 0.3.2 baseline adds installed-package update discovery with single/selected/all-eligible preview ([#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)) and safe installation preview from the local APT catalogue ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31)), explicit consent, revalidation and server job status. The integrated API, root-owned worker and UI require their own exact artifact and real disposable acceptance; they do not change the accepted 0.3.1 lab or claim a release. See [candidate package transactions help](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md) and [the staged package/service roadmap #34](https://github.com/mehrdadbahrainy/wallforge/issues/34). No arbitrary package commands or unconditional bulk upgrades. Development follow-up [#41](https://github.com/mehrdadbahrainy/wallforge/issues/41) addresses transient read-only service/job/update contention observed during actual local 0.3.2 acceptance; known-busy GET retries only, no mutation replay. It is not part of the accepted local artifact until a new candidate qualifies. [#40](https://github.com/mehrdadbahrainy/wallforge/issues/40) covers the candidate SSH socket-only runtime and firewall-protection regression found during actual Windows acceptance; the corrected exact artifact passed real stop/restart validation and local handoff. Fixed named initial installation for absent UFW/OpenSSH remains separately guarded with explicit consent and signed new-only dependency checks; protected upgrades remain blocked. See [integration/install checklist](docs/LOCAL_CANDIDATE_0.3.2.md) and [APT safety contract](docs/APT_TRANSACTIONS.md).
-### Experimental local 0.3.3 stabilization (not installed or released)
+### Accepted local 0.3.3 stabilization (unpublished)
 
-[Candidate-only agent response allocation-path improvement](docs/AGENT_RESPONSE_ALLOCATION.md) for [#17](https://github.com/mehrdadbahrainy/wallforge/issues/17): bounded cleared buffers and owned JSON results based on measured native allocation stacks. The measured #37/#39 candidate showed lower memory with comparable latency in bounded same-VM trials; this new exact integration of #41 and #37 needs independent resource/installed acceptance. See [0.3.3 qualification](docs/LOCAL_CANDIDATE_0.3.3.md). No GC policy, permissions, installed sample or public release changes. Next development [#45 service journal UX](docs/SERVICE_JOURNAL_UI.md) responds to owner-observed below-fold Logs action; selected allowlist unchanged, readable timezone and visible accessible dialog. Current accepted local artifact is unchanged until independently qualified.
+[Candidate-only agent response allocation-path improvement](docs/AGENT_RESPONSE_ALLOCATION.md) for [#17](https://github.com/mehrdadbahrainy/wallforge/issues/17): bounded cleared buffers and owned JSON results based on measured native allocation stacks. The measured #37/#39 candidate showed lower memory with comparable latency in bounded same-VM trials; Exact #43 current candidate passed real installed/native/comparative qualification locally; prior baseline diagnostic correctly red. See [0.3.3 qualification](docs/LOCAL_CANDIDATE_0.3.3.md). No GC policy, permissions, installed sample or public release changes. Current 0.3.4 development [#45 service journal UX](docs/SERVICE_JOURNAL_UI.md) responds to owner-observed below-fold Logs action; selected allowlist unchanged, readable timezone and visible accessible dialog. Current accepted local artifact is unchanged until independently qualified.
+
+### Local 0.3.4 integrated usability (unpublished, qualification pending)
+
+Owner-requested improvements: authoritative [structured firewall rule inventory](docs/FIREWALL_RULE_INVENTORY.md) with direct row actions and compact Safe Apply review, [visible selected service journal](docs/SERVICE_JOURNAL_UI.md) with readable local timestamps and bounded entries, [explicit session lifecycle](https://github.com/mehrdadbahrainy/wallforge/issues/50) and [host Overview resource/OS display](docs/HOST_OVERVIEW.md). Preserve existing roles, source authorization, signed package/SSH and timed independent firewall recovery. Rule enable/disable remains a separate guarded feature if durable backend #48 not qualified; no fake toggle. [Installation/qualification](docs/LOCAL_CANDIDATE_0.3.4.md). Existing local 0.3.3 remains unchanged until separately coordinated and exact fresh candidate verified.
 
 ## Security priorities
 
@@ -103,3 +109,7 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 ### Candidate: writable isolated Docker lab (not yet released)
 
 See [the capability and security contract](docs/DOCKER_LAB_WRITABLE.md). The published read-only preview and native installer are unchanged.
+
+### 0.3.4 candidate firewall inventory development
+
+See [structured firewall rule inventory](docs/FIREWALL_RULE_INVENTORY.md) for candidate-only typed UFW rows and drift-safe inline actions. Individual rule disable/re-enable remains planned separately; the public v0.3.0 release is unchanged.

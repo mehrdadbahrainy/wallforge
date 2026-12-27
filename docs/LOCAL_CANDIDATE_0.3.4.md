@@ -1,0 +1,13 @@
+# Experimental local 0.3.4 integrated usability — unpublished, qualification pending
+
+Baseline: exact locally verified [#43 0.3.3](LOCAL_CANDIDATE_0.3.3.md), currently active and untouched until an authorized fresh verified replacement. Public stable remains [0.3.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.0). No main merge, public release, operational Platrix deployment or independent security qualification.
+
+## Scope
+- User-requested [structured authoritative firewall rule UX #46](https://github.com/mehrdadbahrainy/wallforge/issues/46) / typed backend #47: server-normalized explicit IPv4/IPv6 family, action/protocol/CIDR/ports, protected/unmanaged state, exact snapshot and row identity, direct Add/Edit/Delete preview, stale revalidation, sticky/filter/paging and compact review/pending countdown/verify/confirm/rollback. Exact complete snapshots remain accessible; no unsafe client parsing or shortcuts. Individual enable/disable durable backend #48 separate and capability-gated; never fake a toggle or untracked deletion.
+- [Selected-service journal #45](SERVICE_JOURNAL_UI.md): immediately visible bounded panel, title/timezone/filter/loading/empty/error/retry, focus/cancellation, selected units and no new permissions/external leakage.
+- [#50 Session identity/expiry](https://github.com/mehrdadbahrainy/wallforge/issues/50) and [#52 host Overview](HOST_OVERVIEW.md) authenticated scoped OS/CPU/memory/storage display. Preserve owner-approved dark design, fixed shell, role/mode, package/SSH and independent host recovery.
+
+## Evidence and qualification
+Prior exact 0.3.3 local actual 150/150 UI firewall CRUD (50 each create/replace/delete; 25v4/25v6) verified exact kernel/UFW bytes baseline restored; extra timeout rolled back independently92.474s. Owner rejects raw text list; pending form had 103 raw lines and Confirm about6021px below viewport. Those are prior functional results and UX discovery, not evidence new candidate passed.
+
+Require exact artifact ZIP/archive checksums, embedded VERSION=0.3.4/source, all original CI/resource/role/signed package/SSH/rollback/native criteria and new structured 50-row fixtures, protected/renumbered snapshot rejection, actual metadata scope, session expiry/recovery, journal access/focus/mobile; actual fresh Windows validation only after coordination. Independent hosted Linux cgroup prereq failures, #7/#11/#17 remain open. No claims of universal rollback or production readiness. After separately verified replacement and owner direction, remove only previous WallForge local lab resources and never unrelated containers/images/networks; preserve current lab while testing.

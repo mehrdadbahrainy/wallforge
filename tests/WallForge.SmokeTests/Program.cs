@@ -14,6 +14,18 @@ void Verify(bool condition, string message)
     count++;
 }
 
+var metadataNow = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+Microsoft.AspNetCore.Authentication.AuthenticationProperties Ticket(DateTimeOffset? issued, DateTimeOffset? expires) =>
+    new() { IssuedUtc = issued, ExpiresUtc = expires };
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", null, metadataNow) is null, "session metadata rejects missing ticket");
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(null, metadataNow.AddMinutes(1)), metadataNow) is null, "session metadata requires issue time");
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow, null), metadataNow) is null, "session metadata requires expiry");
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow.AddSeconds(1), metadataNow.AddMinutes(1)), metadataNow) is null, "session metadata rejects future issue");
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow.AddMinutes(-20), metadataNow), metadataNow) is null, "session expiry exact boundary");
+Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow, metadataNow.AddMinutes(21)), metadataNow) is null, "session lifetime cannot exceed fixed policy");
+var metadata = SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow, metadataNow.AddMinutes(20)), metadataNow);
+Verify(metadata is not null && metadata.ExpiresAtUtc - metadata.IssuedAtUtc == TimeSpan.FromMinutes(20), "session metadata preserves fixed policy");
+
 if (args.Contains("--platform-coverage"))
 {
     Verify(!DeploymentMode.HasLabAttestation("unused-fixture"), "Windows never accepts a Linux Docker attestation");
@@ -22,10 +34,12 @@ if (args.Contains("--platform-coverage"))
     Verify(!await new PamAuthenticator().AuthenticateAsync("alex", "test-only", CancellationToken.None), "unsupported operating system rejects PAM");
     Verify(await new SafeApplyClient().RequestAsync(new {op="status"},CancellationToken.None) is IStatusCodeHttpResult {StatusCode:503},"unsupported operating system rejects Safe Apply");
     await AptCatalogueTests.UnsupportedAsync(Verify);
+    await HostOverviewTests.RunAsync(Verify);
     return;
 }
+if(args.Contains("--host-overview-only")){await HostOverviewTests.RunAsync(Verify);return;}
 if(args.Contains("--agent-response-only")){await AgentResponseTests.RunAsync(Verify);await AgentResponseTests.MeasureAllocationAsync(Verify);return;}
-if(!args.Contains("--managed-heap")){await AptCatalogueTests.RunAsync(Verify);await AgentResponseTests.RunAsync(Verify);}
+if(!args.Contains("--managed-heap")){await AptCatalogueTests.RunAsync(Verify);await AgentResponseTests.RunAsync(Verify);await HostOverviewTests.RunAsync(Verify);}
 if(args.Contains("--apt-catalogue-only"))return;
 Verify(new DeploymentMode(true,true).LabReadOnly && !new DeploymentMode(true,true).Native, "explicit Docker lab mode");
 Verify(!new DeploymentMode(true,false).LabReadOnly && !new DeploymentMode(true,false).Native, "Docker without explicit opt-in restricted");
@@ -188,7 +202,7 @@ using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.We
     var health = await client.GetAsync("/api/health");
     Verify(health.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS health endpoint");
     Verify(health.Headers.CacheControl?.NoStore == true, "API health no-store");
-    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history", "/api/host/services/inventory", "/api/host/services/logs?unit=ufw.service" })
+    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/overview", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history", "/api/host/services/inventory", "/api/host/services/logs?unit=ufw.service" })
     {
         var response = await client.GetAsync(route);
         Verify(response.StatusCode == System.Net.HttpStatusCode.Unauthorized, "anonymous rejected: " + route);
@@ -253,6 +267,12 @@ try
     using var inventory=await DockerSend("/api/host/services/inventory","alex");using var inv=JsonDocument.Parse(await inventory.Content.ReadAsStringAsync());Verify(inventory.IsSuccessStatusCode && inv.RootElement.GetProperty("readOnly").GetBoolean() && inv.RootElement.GetProperty("units")[0].GetProperty("unit").GetString()=="nginx.service" && inv.RootElement.GetProperty("units")[0].GetProperty("actions").GetArrayLength()==0,"Docker admin inventory with real-data contract, no actions");
     foreach(var route in new[]{"/api/host/services/logs?unit=ufw.service","/api/host/firewall/changes/pending","/api/host/firewall/changes/history"})
     {using var denied=await DockerSend(route,"alex");Verify(denied.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"Docker privileged endpoint disabled "+route);}
+    using(var anonymousRules=await dockerClient.GetAsync("/api/host/firewall/rules"))
+        Verify(anonymousRules.StatusCode==System.Net.HttpStatusCode.Unauthorized,"structured firewall rules require session");
+    using(var viewerRules=await DockerSend("/api/host/firewall/rules","bob"))
+        Verify(viewerRules.StatusCode==System.Net.HttpStatusCode.Forbidden,"structured privileged firewall inventory viewer denied");
+    using(var restrictedRules=await DockerSend("/api/host/firewall/rules","alex"))
+        Verify(restrictedRules.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"read-only Docker structured firewall inventory unavailable");
     foreach(var route in new[]{"/api/host/packages/upgradable","/api/host/packages/job","/api/host/packages/job?jobId="+new string('a',48),"/api/host/packages/upgradable?q=nginx&limit=1&offset=0"})
     {
         using var anonymousPackage=await dockerClient.GetAsync(route);Verify(anonymousPackage.StatusCode==System.Net.HttpStatusCode.Unauthorized,"package endpoint anonymous denied");
@@ -305,11 +325,11 @@ try
         BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = false
     });
     var options = host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
-    string Cookie(string name)
+    string Cookie(string name, int minutes = 5)
     {
         var identity = new System.Security.Claims.ClaimsIdentity(
             new[] { new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, name) }, "WallForgeCookie");
-        var props = new Microsoft.AspNetCore.Authentication.AuthenticationProperties { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(5) };
+        var props = new Microsoft.AspNetCore.Authentication.AuthenticationProperties { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(minutes) };
         return "__Host-wallforge-session=" + options.TicketDataFormat.Protect(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(new System.Security.Claims.ClaimsPrincipal(identity), props, "WallForgeCookie"));
     }
     async Task<HttpResponseMessage> Send(string path, string name, HttpMethod? method = null)
@@ -317,6 +337,12 @@ try
         using var req = new HttpRequestMessage(method ?? HttpMethod.Get, path);
         req.Headers.TryAddWithoutValidation("Cookie", Cookie(name));
         return await client.SendAsync(req);
+    }
+    using (var malformed = new HttpRequestMessage(HttpMethod.Get, "/api/auth/me"))
+    {
+        malformed.Headers.TryAddWithoutValidation("Cookie", Cookie("alex", 21));
+        using var rejected = await client.SendAsync(malformed);
+        Verify(rejected.StatusCode == System.Net.HttpStatusCode.Unauthorized, "me rejects overlong authenticated ticket");
     }
     foreach (var name in new[] { "alex", "bob" })
     {
@@ -330,6 +356,17 @@ try
         Verify(audit.StatusCode == (name == "alex" ? System.Net.HttpStatusCode.OK : System.Net.HttpStatusCode.Forbidden), "audit role boundary: " + name);
         using var logout = await Send("/api/auth/logout", name, HttpMethod.Post);
         Verify(logout.StatusCode == System.Net.HttpStatusCode.BadRequest, "authenticated logout requires CSRF: " + name);
+    }
+    using var overviewAdmin = await Send("/api/host/overview", "alex");
+    using var overviewViewer = await Send("/api/host/overview", "bob");
+    Verify(overviewAdmin.IsSuccessStatusCode && overviewViewer.IsSuccessStatusCode, "host overview authenticated admin and viewer");
+    if (OperatingSystem.IsLinux())
+    {
+        var sampler = host.Services.GetRequiredService<HostOverviewInspector>();
+        var occupying = sampler.SampleAsync(new DeploymentMode(false,false), CancellationToken.None);
+        using var busyOverview = await Send("/api/host/overview", "alex");
+        Verify((await occupying) is not null && busyOverview.StatusCode == System.Net.HttpStatusCode.TooManyRequests,
+            "overview concurrency bound visible through authenticated route");
     }
     using var viewerHistory = await Send("/api/host/firewall/changes/history", "bob");
     Verify(viewerHistory.StatusCode == System.Net.HttpStatusCode.Forbidden, "viewer cannot read persistent firewall audit");
@@ -510,10 +547,19 @@ if (Environment.GetEnvironmentVariable("WF_REAL_PAM_TEST") == "1")
     using var loginResponse = await realClient.PostAsync("/api/auth/login", loginBody);
     Verify(loginResponse.StatusCode == System.Net.HttpStatusCode.OK, "real PAM HTTP login succeeds");
     Verify(loginResponse.Headers.GetValues("Set-Cookie").Any(x => x.StartsWith("__Host-wallforge-session=", StringComparison.Ordinal) && x.Contains("secure", StringComparison.OrdinalIgnoreCase) && x.Contains("httponly", StringComparison.OrdinalIgnoreCase)), "real login issues secure session");
+    using var loginJson = JsonDocument.Parse(await loginResponse.Content.ReadAsStringAsync());
     using var me = await realClient.GetAsync("/api/auth/me");
     Verify(me.IsSuccessStatusCode, "real login session accepted");
     using var meJson = System.Text.Json.JsonDocument.Parse(await me.Content.ReadAsStringAsync());
     Verify(meJson.RootElement.GetProperty("role").GetString() == "admin", "real account role is admin");
+    var loginExpiry = loginJson.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset();
+    Verify(loginExpiry - loginJson.RootElement.GetProperty("issuedAtUtc").GetDateTimeOffset() == TimeSpan.FromMinutes(20), "real login advertises fixed maximum lifetime");
+    Verify(meJson.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset() == loginExpiry &&
+        meJson.RootElement.GetProperty("issuedAtUtc").GetDateTimeOffset() == loginJson.RootElement.GetProperty("issuedAtUtc").GetDateTimeOffset(), "real me retains ticket timestamps");
+    Verify(!me.Headers.Contains("Set-Cookie") && me.Headers.CacheControl?.NoStore == true, "me neither renews nor caches session");
+    using var laterMe = await realClient.GetAsync("/api/auth/me");
+    using var laterJson = JsonDocument.Parse(await laterMe.Content.ReadAsStringAsync());
+    Verify(laterJson.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset() == loginExpiry && !laterMe.Headers.Contains("Set-Cookie"), "repeated me does not slide expiry");
     var snapshot = await new UfwInspector().GetStatusAsync(CancellationToken.None);
     Verify(snapshot.Available, "real UFW status read succeeds");
     Verify(snapshot.Status == "active" || snapshot.Status == "inactive", "real UFW status recognized");

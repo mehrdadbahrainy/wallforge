@@ -1,6 +1,6 @@
-# WallForge UI design system — experimental local v0.3.3 candidate
+# WallForge UI design system — integrated local v0.3.4 candidate
 
-This guide describes source in the experimental local v0.3.3 candidate (owner-approved visual baseline from local 0.3.1), not the published v0.3.0 package. No release or production qualification is implied. [Brand artwork](BRANDING.md) remains approved and byte-preserved. The design is a compact, calm, dark host administration console, with orange reserved for intentional focus and primary actions. Avoid decorative chrome and repeated status prose; do not remove an operational warning, acknowledgment or role boundary merely to save space.
+This guide describes source in the experimental local v0.3.4 candidate (owner-approved visual baseline from local 0.3.1), not the published v0.3.0 package. No release or production qualification is implied. [Brand artwork](BRANDING.md) remains approved and byte-preserved. The design is a compact, calm, dark host administration console, with orange reserved for intentional focus and primary actions. Avoid decorative chrome and repeated status prose; do not remove an operational warning, acknowledgment or role boundary merely to save space.
 
 ## Reusable framework
 
@@ -61,7 +61,7 @@ Integrated Services and APT Catalogue panels have native in-page jump links with
 
 ## Local 0.3.2 candidate — package transaction composition
 
-Experimental local 0.3.3 stabilization #41: serialize view-scoped read-only service/job/list requests, distinguish loading, unavailable and last observed state, keep selected names through bounded retry/exhaustion and explicit Refresh. For the one known broker-contention 409 only, two backoff retries (300/700ms); no mutation or stale confirmation replay. Disable operation controls while dependent reads are queued/active; cancel on navigation. No change to layout or accepted 0.3.2 artifact until a new candidate is separately validated.
+Experimental local 0.3.3 stabilization #41: serialize view-scoped read-only service/job/list requests, distinguish loading, unavailable and last observed state, keep selected names through bounded retry/exhaustion and explicit Refresh. For the one known broker-contention 409 only, two backoff retries (300/700ms); no mutation or stale confirmation replay. Disable operation controls while dependent reads are queued/active; cancel on navigation. Exact 0.3.3 actual installed Chrome passed five genuine automatic recovery trials with no manual refresh or mutation replay; optional local only.
 
 In-page Installed package updates, APT catalogue and service inventory navigation preserve existing systemd filters and fixed desktop shell. Reuse shared panel, notice, alert, button/ghost/outline/primary, label/input/checkbox, state-pill and table classes. Package plan facts use four desktop/two mobile cards; exact dependency/versions/origin table scrolls horizontally only on narrow screens. Server availability/blocked/expired/error states, explicit consent, queued/running/failed/interrupted/succeeded text and explicit no guaranteed rollback; known blocked entries never silently become eligible. Status is read again on navigation, no percentage invented, no cancel affordance. Separate UI fixture evidence is not real APT execution. [Feature help](PACKAGE_TRANSACTIONS_CANDIDATE.md).
 

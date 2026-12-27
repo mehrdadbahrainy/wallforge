@@ -1,14 +1,15 @@
-import { AfterViewChecked, Component, ElementRef, OnInit, ViewChild, signal } from '@angular/core';
+import { AfterViewChecked, Component, ElementRef, OnInit, OnDestroy, ViewChild, signal } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, timeout, Subscription } from 'rxjs';
+import { SessionLifecycle, Session } from './session-lifecycle';
 import { SafeApplyComponent } from './safe-apply.component';
 import { SafeApplyHistoryComponent } from './safe-apply-history.component';
 import { ServiceManagementComponent } from './service-management.component';
 import { LocalInventoryComponent } from './local-inventory.component';
+import { HostOverviewComponent } from './host-overview.component';
 import { RecentActivityComponent } from './recent-activity.component';
 
-interface Session { userName: string; role: 'admin' | 'viewer'; mode?: 'native' | 'docker-lab' | 'docker-writable-lab' | 'restricted'; }
 interface Firewall { available: boolean; status: string; rules: string[]; error: string | null; }
 interface SystemUser { userName: string; uid: number; gid: number; home: string; shell: string; systemAccount: boolean; }
 interface SystemGroup { name: string; gid: number; members: string[]; }
@@ -19,11 +20,11 @@ type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services';
 @Component({
   selector: 'wf-root',
   standalone: true,
-  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent],
+  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostOverviewComponent],
   templateUrl: './app.component.html'
 })
-export class AppComponent implements OnInit, AfterViewChecked {
-  readonly session = signal<Session | null>(null);
+export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
+  get session() { return this.lifecycle.session; }
   readonly currentView = signal<View>('overview');
   readonly firewall = signal<Firewall | null>(null);
   readonly inventory = signal<UserSnapshot | null>(null);
@@ -37,28 +38,46 @@ export class AppComponent implements OnInit, AfterViewChecked {
   @ViewChild('mainContent') private mainContent?: ElementRef<HTMLElement>;
   private resetMainScroll = false;
 
-  constructor(private readonly http: HttpClient) {}
+  private readonly subscription: Subscription;
+  constructor(private readonly http: HttpClient, protected readonly lifecycle: SessionLifecycle) {
+    this.subscription = lifecycle.changes.subscribe(event => {
+      if (event === 'restored') { void this.refresh(); return; }
+      this.clearHostState();
+      if (event === 'ended') {
+        this.csrf = '';
+        this.loginPassword.set('');
+        this.error.set(lifecycle.message());
+      }
+    });
+  }
+  ngOnDestroy(): void { this.subscription.unsubscribe(); this.lifecycle.stop(); }
+  private readSession(): Promise<Session> {
+    return firstValueFrom(this.http.get<Session>('/api/auth/me', { withCredentials: true }).pipe(timeout({first:5000})));
+  }
 
   async ngOnInit(): Promise<void> {
+    this.lifecycle.start(() => this.readSession());
     await this.ensureCsrf();
     await this.checkSession();
     this.loading.set(false);
   }
   private async ensureCsrf(): Promise<void> {
+    const revision = this.lifecycle.revision;
     try {
       const token = await firstValueFrom(this.http.get<{token: string}>('/api/auth/csrf', { withCredentials: true }));
-      this.csrf = token.token;
+      if (revision === this.lifecycle.revision) this.csrf = token.token;
     } catch {
-      this.error.set('Cannot connect to WallForge API over a trusted HTTPS connection.');
+      if (revision === this.lifecycle.revision) this.error.set('Cannot connect to WallForge API over a trusted HTTPS connection.');
     }
   }
   private async checkSession(): Promise<void> {
     try {
-      const user = await firstValueFrom(this.http.get<Session>('/api/auth/me', { withCredentials: true }));
-      this.session.set(user);
+      const requestedAt = performance.now();
+      const user = await this.readSession();
+      if (!this.lifecycle.accept(user, requestedAt)) throw new Error('Invalid session metadata');
       await this.refresh();
     } catch {
-      this.session.set(null);
+      this.lifecycle.end();
     }
   }
   async login(): Promise<void> {
@@ -69,10 +88,12 @@ export class AppComponent implements OnInit, AfterViewChecked {
       // Recover after expiration/revocation or a transient startup token failure.
       if (!this.csrf) await this.ensureCsrf();
       if (!this.csrf) return;
+      const requestedAt = performance.now();
       const user = await firstValueFrom(this.http.post<Session>('/api/auth/login',
         { userName: this.loginName(), password: this.loginPassword() },
         { headers: { 'X-WallForge-CSRF': this.csrf }, withCredentials: true }));
-      this.session.set(user);
+      if (!this.lifecycle.accept(user, requestedAt)) throw new Error('Invalid session metadata');
+      this.lifecycle.announceChange();
       this.loginPassword.set('');
       // Antiforgery tokens are bound to authentication identity. Refresh after login.
       await this.ensureCsrf();
@@ -91,36 +112,43 @@ export class AppComponent implements OnInit, AfterViewChecked {
     } catch (e) {
       // A failed request can leave the server session valid. Do not claim sign-out.
       if (!(e instanceof HttpErrorResponse) || e.status !== 401) {
+        this.lifecycle.suspend();
         this.error.set('Sign out could not be confirmed. Please try again.');
         return;
       }
     }
-    this.clearSession();
+    this.lifecycle.end('');
+    this.lifecycle.announceChange();
     await this.ensureCsrf();
   }
   async refresh(): Promise<void> {
-    if (!this.session()) return;
+    if (!this.session() || !this.lifecycle.verified() || this.lifecycle.expireIfDue()) return;
+    const revision = this.lifecycle.revision;
     this.busy.set(true);
     try {
       const [firewall, inventory] = await Promise.all([
         firstValueFrom(this.http.get<Firewall>('/api/host/firewall')),
         firstValueFrom(this.http.get<UserSnapshot>('/api/host/users'))
       ]);
+      if (revision !== this.lifecycle.revision || !this.session()) return;
       this.firewall.set(firewall);
       this.inventory.set(inventory);
       if (this.session()?.role === 'admin') {
-        this.events.set(await firstValueFrom(this.http.get<Audit[]>('/api/audit')));
+        const events = await firstValueFrom(this.http.get<Audit[]>('/api/audit'));
+        if (revision !== this.lifecycle.revision) return;
+        this.events.set(events);
       } else this.events.set([]);
       this.error.set('');
     } catch (e) {
+      if (revision !== this.lifecycle.revision) return;
       if (e instanceof HttpErrorResponse && e.status === 401) {
-        this.clearSession(); this.error.set('Your session has expired or access was revoked.');
+        this.lifecycle.end();
       } else this.error.set('Some host information could not be loaded.');
-    } finally { this.busy.set(false); }
+    } finally { if (revision === this.lifecycle.revision) this.busy.set(false); }
   }
-  private clearSession(): void {
-    this.session.set(null); this.inventory.set(null); this.firewall.set(null);
-    this.events.set([]); this.currentView.set('overview'); this.csrf = '';
+  private clearHostState(): void {
+    this.inventory.set(null); this.firewall.set(null);
+    this.events.set([]); this.currentView.set('overview'); this.busy.set(false);
   }
   go(view: View): void {
     this.resetMainScroll = true;

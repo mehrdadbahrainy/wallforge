@@ -130,6 +130,8 @@ public static class SafeApplyEndpoints
                 return Task.FromResult<IResult>(Results.BadRequest(new {error="Invalid package job ID."}));
             return agent.RequestAsync(new {op="packages-job",actor=context.User.Identity!.Name!,jobId},ct,serviceRead:true);
         });
+        session.MapGet("/host/firewall/rules", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
+            Admin(context) ? agent.RequestAsync(new {op="firewall-rules",actor=context.User.Identity!.Name!},ct) : Task.FromResult<IResult>(Results.Forbid()));
         var firewall = session.MapGroup("/host/firewall/changes");
         firewall.MapGet("/pending", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
             Admin(context) ? agent.RequestAsync(new {op="status",actor=context.User.Identity!.Name!},ct) : Task.FromResult<IResult>(Results.Forbid()));

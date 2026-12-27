@@ -1,4 +1,5 @@
 import '@angular/compiler';
+import {fixtureSession,refreshFixtureClock} from './session-test-fixture.mjs';
 import ts from 'typescript';
 import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
@@ -11,7 +12,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view'];
+const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -25,10 +26,44 @@ await writeFile(output,appModule);
 let passes = 0, failures = 0;
 try {
   const { AppComponent } = await import(pathToFileURL(output).href);
+  const {SessionLifecycle,validSession}=await import(pathToFileURL(resolve(cache,'session-lifecycle.mjs')).href);
   async function test(name, fn) {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
+  const {validRuleSnapshot,validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
+  await test('structured rules require unique exact server identity and valid normalized schema',()=>{
+    const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), good=ruleSnapshot([r],1,false);
+    assert.equal(validRuleSnapshot(good),true);assert.equal(validNormalizedRule({...r.rule,portStart:0}),false);
+    assert.equal(validRuleSnapshot({...good,snapshot:'invalid'}),false);assert.equal(validRuleSnapshot({...good,rules:[r,r]}),false);
+    assert.equal(validRuleSnapshot({...good,rules:[{...r,family:'ipv4'}]}),false);assert.equal(validRuleSnapshot({...good,rules:[{...r,rule:null}]}),false);
+  });
+  await test('row authorization and filtering preserve authoritative state and family',()=>{
+    const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), p=ruleRow(2,{protectedRule:true});
+    assert.equal(rowActionAllowed(r,'update',false),true);assert.equal(rowActionAllowed(p,'delete',true),false);
+    assert.equal(rowActionAllowed(r,'rule-disable',false),false);assert.equal(rowActionAllowed({...r,enabled:false},'rule-enable',true),true);
+    assert.deepEqual(filterRules([r,p],'2001:db8','ipv6','',''),[r]);assert.deepEqual(filterRules([r,p],'','','','protected'),[p]);
+  });
+  await test('raw textual delta ignores sequence renumbering but preserves multiplicity',()=>{
+    assert.deepEqual(snapshotChanges(['[ 1] a','[ 2] b','[ 3] b'],['[ 1] b']),{removed:['[ 1] a','[ 3] b'],added:[]});
+  });
+  const { HostOverviewComponent } = await import(pathToFileURL(resolve(cache,'host-overview.component.mjs')).href);
+  await test('overview uses bounded sampling, cancels and clears on expiry',()=>{
+    let requests=0, cancelled=0, listener;
+    globalThis.document={hidden:false, addEventListener:(name,fn)=>listener=fn, removeEventListener:()=>listener=undefined};
+    const overview=new HostOverviewComponent({get:()=>new Observable(subscriber=>{requests++;return ()=>cancelled++;})});
+    overview.ngOnInit(); overview.refresh(); assert.equal(requests,1);
+    document.hidden=true; listener(); assert.equal(cancelled,1);
+    document.hidden=false; listener(); assert.equal(requests,2);
+    overview.ngOnDestroy();assert.equal(cancelled,2);assert.equal(listener,undefined);
+    assert.equal(overview.bytes(null),'Unavailable');assert.equal(overview.bytes(0),'0 B');assert.match(overview.bytes(1024),/1 KiB/);
+    assert.equal(overview.limit('unlimited',null,' cores'),'No explicit limit');
+    assert.equal(overview.duration(90060),'1d 1h 1m');
+    const expired=new HostOverviewComponent({get:()=>throwError(()=>new HttpErrorResponse({status:401}))});
+    expired.refresh();assert.match(expired.error(),/Session expired/);assert.equal(expired.snapshot(),null);
+    delete globalThis.document;
+  });
   const {unitView,runtimeGroup,stateOptions,defaultUnitSort,stateLabel,displayState}=await import(pathToFileURL(resolve(cache,'service-unit-view.mjs')).href);
   const serviceUnits=[
     {unit:'zeta.service',active:'inactive',sub:'dead',boot:'disabled',load:'loaded',actions:[]},
@@ -102,8 +137,8 @@ try {
       get: () => of({ token: 'test-only-token' }),
       post: () => status !== null ? throwError(() => new HttpErrorResponse({ status })) : of(null)
     };
-    const app = new AppComponent(http);
-    app.session.set({ userName: 'fixture', role: 'admin' });
+    const app = new AppComponent(http,new SessionLifecycle());
+    app.lifecycle.accept(fixtureSession(),performance.now());
     app.inventory.set({ users: [], groups: [] });
     app.firewall.set({ available: true, status: 'inactive', rules: [], error: null });
     app.events.set([{ when: 'test', event: 'test', actor: 'fixture' }]);
@@ -138,11 +173,11 @@ try {
     const app=fixture(null); app.session.set(null); app.csrf='';
     let posted=false;
     app.http.get=(path)=>of(path.endsWith('csrf') ? {token:'fresh-test-token'} : path.endsWith('audit') ? [] : {});
-    app.http.post=()=>{ posted=true; return of({userName:'fixture',role:'admin'}); };
+    app.http.post=()=>{ posted=true; return of(fixtureSession()); };
     await app.login(); assert.equal(posted,true); assert.equal(app.session()?.userName,'fixture');
   });
   await test('viewer refresh never requests audit and clears stale events', async () => {
-    const app=fixture(null); app.session.set({userName:'fixture',role:'viewer'});
+    const app=fixture(null); app.lifecycle.accept(fixtureSession('fixture','viewer'),performance.now());
     const calls=[]; app.http.get=(path)=>{calls.push(path); return of({});};
     await app.refresh(); assert.equal(calls.includes('/api/audit'),false);
     assert.deepEqual(app.events(),[]); assert.equal(app.busy(),false);
@@ -164,7 +199,7 @@ try {
     });
   }
   await test('startup without authenticated session completes loading', async () => {
-    const app=fixture(null); app.http.get=(path)=>path.endsWith('csrf')?of({token:'test'}):throwError(()=>new HttpErrorResponse({status:401}));
+    const app=fixture(null); app.session.set(null); app.http.get=(path)=>path.endsWith('csrf')?of({token:'test'}):throwError(()=>new HttpErrorResponse({status:401}));
     await app.ngOnInit(); assert.equal(app.session(),null); assert.equal(app.loading(),false);
   });
   await test('navigation updates selected view', async () => {
@@ -182,7 +217,7 @@ try {
     const app = fixture(null); const calls=[];
     const firewall={available:true,status:'active',rules:['443/tcp (v6)'],error:null};
     const inventory={users:[{userName:'fixture'}],groups:[]}; const events=[{when:'now',event:'login',actor:'fixture'}];
-    app.http.get=(path,opts)=>{calls.push([path,opts]);return of(({ '/api/auth/csrf':{token:'fresh'}, '/api/auth/me':{userName:'fixture',role:'admin'}, '/api/host/firewall':firewall, '/api/host/users':inventory, '/api/audit':events })[path]);};
+    app.http.get=(path,opts)=>{calls.push([path,opts]);return of(({ '/api/auth/csrf':{token:'fresh'}, '/api/auth/me':fixtureSession(), '/api/host/firewall':firewall, '/api/host/users':inventory, '/api/audit':events })[path]);};
     await app.ngOnInit(); assert.equal(app.loading(),false); assert.deepEqual(app.firewall(),firewall); assert.deepEqual(app.inventory(),inventory); assert.deepEqual(app.events(),events);
     assert.equal(calls[0][1].withCredentials,true); assert.equal(calls[1][1].withCredentials,true);
   });
@@ -197,13 +232,13 @@ try {
   });
   await test('login sends credentials and refreshes identity-bound CSRF', async () => {
     const app=fixture(null); app.session.set(null); app.loginName.set('fixture'); app.loginPassword.set('secret-test'); app.csrf='old';
-    let sent; app.http.post=(...args)=>{sent=args;return of({userName:'fixture',role:'viewer'});};
+    let sent; app.http.post=(...args)=>{sent=args;return of(fixtureSession('fixture','viewer'));};
     app.http.get=(path)=>of(path.endsWith('csrf')?{token:'new'}:{});
     await app.login(); assert.equal(sent[0],'/api/auth/login'); assert.deepEqual(sent[1],{userName:'fixture',password:'secret-test'});
     assert.equal(sent[2].headers['X-WallForge-CSRF'],'old'); assert.equal(sent[2].withCredentials,true); assert.equal(app.csrf,'new'); assert.equal(app.loginPassword(),'');
   });
   await test('non HTTP login error reports rejection', async () => {
-    const app=fixture(null); app.csrf='token'; app.http.post=()=>throwError(()=>new Error('offline'));
+    const app=fixture(null); app.session.set(null); app.csrf='token'; app.http.post=()=>throwError(()=>new Error('offline'));
     await app.login(); assert.match(app.error(),/not accepted/); assert.equal(app.busy(),false);
   });
   await test('non HTTP logout failure retains session', async () => {
@@ -225,16 +260,50 @@ try {
   });
   await test('session revoked during pending inventory refresh never requests audit', async () => {
     const app=fixture(null); const calls=[];
-    app.http.get=(path)=>{calls.push(path); if(path.endsWith('users')) app.session.set(null); return of({});};
+    app.http.get=(path)=>{calls.push(path); if(path.endsWith('users')) app.lifecycle.end(); return of({});};
     await app.refresh(); assert.equal(calls.includes('/api/audit'),false); assert.deepEqual(app.events(),[]);
   });
   await test('startup with unavailable CSRF and session endpoints reports connection failure', async () => {
-    const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
+    const app=fixture(null); app.session.set(null); app.http.get=()=>throwError(()=>new Error('offline'));
     await app.ngOnInit(); assert.equal(app.loading(),false); assert.equal(app.session(),null); assert.match(app.error(),/trusted HTTPS/);
   });
   await test('logout token refresh failure does not restore cleared session', async () => {
     const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
     await app.logout(); assert.equal(app.session(),null); assert.equal(app.inventory(),null); assert.match(app.error(),/trusted HTTPS/);
+  });
+  await test('session terminal deadline is absolute; no renewal or stale restoration',async()=>{
+    const lifecycle=new SessionLifecycle(); const user=fixtureSession('fixture','admin','native',50);
+    assert.equal(lifecycle.accept(user,performance.now()),true);
+    lifecycle.start(async()=>refreshFixtureClock(user)); await lifecycle.verify();
+    assert.equal(lifecycle.session()?.expiresAtUtc,user.expiresAtUtc);
+    await new Promise(r=>setTimeout(r,60)); assert.equal(lifecycle.expireIfDue(),true); assert.equal(lifecycle.session(),null);
+    lifecycle.stop();
+  });
+  await test('session verification locks on network failure then restores only same identity',async()=>{
+    const app=fixture(null); const session=app.session(); let response=async()=>{throw new Error('offline');};
+    app.lifecycle.start(()=>response()); await app.lifecycle.verify();
+    assert.equal(app.lifecycle.verified(),false); assert.equal(app.inventory(),null);
+    response=async()=>refreshFixtureClock(session); await app.lifecycle.verify();
+    assert.equal(app.lifecycle.verified(),true);
+    response=async()=>({...refreshFixtureClock(session),role:'viewer'}); await app.lifecycle.verify();
+    assert.equal(app.session(),null); assert.match(app.error(),/changed/); app.ngOnDestroy();
+  });
+  await test('metadata rejects malformed, expired or overlong session, login fails closed',async()=>{
+    const app=fixture(null); app.session.set(null);
+    const user=fixtureSession(); for(const invalid of [null,{}, {...user,mode:'unknown'}, {...user,expiresAtUtc:user.issuedAtUtc},{...user,expiresAtUtc:new Date(Date.now()+21*60000).toISOString()}])assert.equal(validSession(invalid),false);
+    app.http.post=()=>of({userName:'fixture',role:'admin'}); await app.login(); assert.equal(app.session(),null);
+    app.ngOnDestroy();
+  });
+  await test('startup rechecks using registered callback and never trusts invalid metadata',async()=>{
+    const app=fixture(null); app.session.set(null); const user=fixtureSession();
+    app.http.get=path=>of(path.endsWith('csrf')?{token:'fresh'}:path.endsWith('/me')?user:path.endsWith('audit')?[]:{});
+    await app.ngOnInit(); await app.lifecycle.verify(); assert.equal(app.lifecycle.verified(),true);
+    app.http.get=path=>of(path.endsWith('csrf')?{token:'fresh'}:{});
+    await app.ngOnInit(); assert.equal(app.session(),null); app.ngOnDestroy();
+  });
+  await test('late failed inventory read cannot overwrite session-ended message',async()=>{
+    const app=fixture(null);app.http.get=()=>{app.lifecycle.end();return throwError(()=>new Error('late'));};
+    await app.refresh();assert.equal(app.session(),null);assert.match(app.error(),/expired/);
   });
   console.log(`${passes} passed; ${failures} failed`);
   process.exitCode=failures?1:0;

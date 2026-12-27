@@ -1,6 +1,6 @@
 # Isolated writable Docker lab — unpublished candidate (#21)
 
-**Status:** previous integrated local 0.3.1 accepted in actual Windows Docker; corrected local 0.3.2 integrated candidate passed actual isolated Windows package transactions and #40; next experimental 0.3.3 requires fresh exact acceptance if separately authorized. No public/production qualification. No prior lab, stable release or host configuration is changed. The Docker host is trusted and always retains unrestricted control of its own containers.
+**Status:** previous integrated local 0.3.1 accepted in actual Windows Docker; corrected local 0.3.2 integrated candidate passed actual isolated Windows package transactions and #40; experimental 0.3.3 passed actual fresh exact local acceptance; next 0.3.4 requires separate exact qualification. No public/production qualification. No prior lab, stable release or host configuration is changed. The Docker host is trusted and always retains unrestricted control of its own containers.
 
 ## Purpose and capability parity
 
@@ -17,12 +17,14 @@ The same admin/viewer roles, CSRF, fixed privileged protocol, validation and rec
 
 ## Fresh disposable lab only
 
+For the next local 0.3.4 candidate, use only a separately coordinated fresh exact artifact after its runnable gates pass; do not overwrite the currently accepted 0.3.3 while it is active. After a later local replacement is verified, follow the owner-approved cleanup of only the previous WallForge lab resources, never unrelated projects.
+
 Prerequisites: local Docker Engine/Desktop with Linux x86_64 containers, bridge IPv6, private writable cgroup v2 with actual systemd PID1, default security profiles, private PID/IPC/network namespaces, no existing peers, Python 3.9+. The launcher checks the actual configuration via `docker inspect`; no remote daemon, daemon reconfiguration, host mounts/devices/socket, host networking, privileged mode, or loosened security profile. NET_ADMIN is needed for the private network namespace, SYS_ADMIN only for the private cgroup mount required by systemd. The latter is a powerful capability: only a disposable local lab on a trusted host, not a security sandbox for hostile workloads or a recommended production Docker deployment.
 
 Download the exact unpublished candidate and verify its trusted SHA-256. Extract the launcher from that verified package, then use an unused loopback port (choose a fresh unused port; existing labs remain untouched):
 
 ```text
-python launch-docker-writable.py --archive wallforge-v0.3.3-linux-x64.tar.gz --sha256 <verified-digest> --port <unused-loopback-port> --confirm-disposable
+python launch-docker-writable.py --archive wallforge-v0.3.4-linux-x64.tar.gz --sha256 <verified-digest> --port <unused-loopback-port> --confirm-disposable
 ```
 
 Choose the local administrator password. The launcher creates a unique disposable container, dedicated dual-stack network, root-owned attestation after host inspection, fresh install, and verifies TLS health from the local host. The UI is at https://127.0.0.1:<unused-loopback-port>; trust only the specific lab certificate after verifying it. The API binds to 0.0.0.0:5443 **inside** that private container; Docker publishes only host 127.0.0.1. The installer seeds the management allow rule before activation and never activates the firewall automatically. Ports 22, 5443 and 5444 are protected. Keep Docker console access as out-of-band recovery. Do not attach other network peers, change container runtime configuration or treat the attestation as proof against a malicious Docker host; the contract depends on a trusted launcher and host. If prerequisites fail, the launcher stops its new container and retains diagnostic resources, not the existing lab.

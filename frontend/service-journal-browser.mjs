@@ -1,3 +1,5 @@
+import {fixtureSession,refreshFixtureClock} from './session-test-fixture.mjs';
+let authenticationFixture;
 // Actual production Chromium over deterministic synthetic selected journal and long inventory.
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -16,10 +18,10 @@ try{
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname,method=route.request().method(),reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
   if(path.endsWith('/csrf'))return reply(200,{token:'fixture'});
-  if(path.endsWith('/login')){signed=true;return reply(200,{userName:'fixture',role,mode});}
+  if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(path.endsWith('/me'))return reply(200,{userName:'fixture',role,mode});
+  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
   if(path.endsWith('/services/inventory'))return reply(200,{readOnly:mode==='docker-lab',units,catalog});
   if(path.endsWith('/packages/job'))return reply(200,{jobId:null,state:'none',changes:[],startedAtUtc:null,finishedAtUtc:null,error:null});
   if(path.endsWith('/services/logs')){

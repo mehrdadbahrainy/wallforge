@@ -1,0 +1,10 @@
+# Structured firewall rule review (unreleased candidate)
+
+Owner feedback on the installed 0.3.3 lab: a fifty-rule workflow showed a lengthy raw list before the operation form and a pending review below 100 lines. The structured interface in issue #46 directly exposes a paginated, searchable server-authoritative list while preserving rule sequence and exact identity.
+
+- The authenticated structured endpoint in #47 is required; labels are rendered from host normalized fields, not parsed UFW strings. Unsupported/protected rows have explicit reasons; no row edit/delete without a verified current snapshot and identity.
+- Add, Edit and Delete open one preview form. Edit is prefilled from normalized rule data. Write requests still require administrator authorization, CSRF, explicit risk acknowledgement, host preview and reachability confirmation; stale conflicts require selecting again.
+- Pending confirmation, expiry, check and rollback remain available above long rule data; full exact before/after snapshots are expandable. A textual delta excludes displayed numbering only; order remains significant. Expiry is not proof of rollback; a fresh host query and audit establish the outcome.
+- The raw output is a read-only optional diagnostic. Viewer and restricted lab cannot change rules, and may see only raw diagnostics if the authoritative route is unavailable.
+- Individual rule enable/disable remains unavailable until #48's transactional recovery/order guarantees are qualified. Global UFW control is distinct. No simulated toggle.
+- Desktop sticky shell, bounded page size, keyboard action focus, and table-only mobile horizontal scrolling. Tests use actual Chromium synthetic contract plus separate integrated installed-host qualification. This document does not claim release or production readiness.

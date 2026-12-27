@@ -1,5 +1,8 @@
+import { fixtureSession, refreshFixtureClock } from './session-test-fixture.mjs';
+let authenticationFixture;
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
+import {ruleRow,ruleSnapshot} from './firewall-fixture.mjs';
 import { createServer } from 'node:http';
 import { readFile,writeFile } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
@@ -18,10 +21,11 @@ try{
   const path=new URL(route.request().url()).pathname;const body=()=>route.request().postDataJSON();
   const reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
   if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
-  if(path.endsWith('/login')){signed=true;return reply(200,{userName:'fixture',role,mode});}
+  if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(path.endsWith('/me'))return reply(200,{userName:'fixture',role,mode});
+  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
+  if(path.endsWith('/firewall/rules'))return reply(200,ruleSnapshot([ruleRow(1,{port:22,protectedRule:true}),ruleRow(2,{port:8080})]));
   if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:pending?after:before,error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});
   if(path.endsWith('/audit'))return reply(role==='admin'?200:403,[]);
@@ -49,13 +53,13 @@ try{
  await page.goto('http://127.0.0.1:'+server.address().port);
  async function login(){await page.getByRole('heading',{name:'Secure sign in'}).waitFor();await page.locator('#loginName').fill('fixture');await page.locator('#loginPassword').fill('test-only');await page.getByRole('button',{name:'Sign in'}).click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();}
  const nav=(name)=>page.getByRole('button',{name,exact:true}).click();
- async function openFirewall(){await nav('Firewall');await page.getByRole('button',{name:'Preview change'}).waitFor();}
- async function begin(){await page.getByRole('button',{name:'Preview change'}).click();const apply=page.getByRole('button',{name:'Apply with rollback'});await apply.waitFor();assert.equal(await apply.isEnabled(),false);await page.getByLabel(/understand the risks/).check();await apply.click();await page.getByText(/Confirmation pending/).waitFor();}
- async function finish(keep){if(keep){const confirm=page.getByRole('button',{name:'Confirm change'});assert.equal(await confirm.isEnabled(),false);await page.getByLabel(/verified external connectivity/).check();await confirm.click();}else await page.getByRole('button',{name:'Roll back now'}).click();await page.getByRole('button',{name:'Preview change'}).waitFor();}
+ async function openFirewall(){await nav('Firewall');await page.getByRole('button',{name:'Add rule'}).waitFor();}
+ async function begin(){await page.getByRole('button',{name:'Add rule'}).click();await page.getByRole('button',{name:'Preview change'}).click();const apply=page.getByRole('button',{name:'Apply with rollback'});await apply.waitFor();assert.equal(await apply.isEnabled(),false);await page.getByLabel(/understand the risks/).check();await apply.click();await page.getByText(/Confirmation pending/).waitFor();}
+ async function finish(keep){if(keep){const confirm=page.getByRole('button',{name:'Confirm change'});assert.equal(await confirm.isEnabled(),false);await page.getByLabel(/verified external connectivity/).check();await confirm.click();}else await page.getByRole('button',{name:'Roll back now'}).click();await page.getByRole('button',{name:'Add rule'}).waitFor();}
  await login();await openFirewall();await begin();await finish(true);await begin();await finish(false);
  interrupt=true;await begin();await page.getByText('Response interrupted',{exact:true}).waitFor();await finish(false);
  assert.equal(applied,3);assert.equal(confirmed,1);assert.equal(cancelled,2);
- await page.getByLabel('Operation',{exact:true}).selectOption('delete');await page.getByLabel('Existing numbered rule').selectOption({index:1});await page.getByRole('button',{name:'Preview change'}).click();await page.getByRole('button',{name:'Apply with rollback'}).waitFor();await page.getByLabel('Operation',{exact:true}).selectOption('create');assert.equal(await page.getByRole('button',{name:'Apply with rollback'}).count(),0);
+ await page.getByRole('button',{name:'Delete rule 2'}).click();await page.getByRole('button',{name:'Preview change'}).click();await page.getByRole('button',{name:'Apply with rollback'}).waitFor();await page.getByRole('button',{name:'Cancel editing'}).click();await page.getByRole('button',{name:'Apply with rollback'}).waitFor({state:'hidden'});assert.equal(await page.getByRole('button',{name:'Apply with rollback'}).count(),0);
  await nav('Services');await page.getByRole('row').filter({hasText:'nginx.service'}).waitFor();
  await page.getByRole('button',{name:'stop',exact:true}).click();const serviceApply=page.getByRole('button',{name:'Apply service operation'});assert.equal(await serviceApply.isEnabled(),false);await page.getByLabel('I understand and approve this operation.').check();await serviceApply.click();await page.getByText('Operation accepted. Verify resulting service or package state.').waitFor();
  await nav('Overview');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
@@ -84,7 +88,7 @@ try{
  assert.ok(last.jsEventListeners-baseline.jsEventListeners<20,'Listener retention exceeded 20');
  assert.ok(samples.every(x=>x.intervals===samples[0].intervals),'Component interval leaked on destruction');
  assert.ok(report.p95Ms<1500,'UI navigation/workflow p95 exceeded 1.5s');
- await page.getByRole('button',{name:'Sign out'}).click();role='viewer';await login();await nav('Firewall');await page.getByText(before[0],{exact:true}).waitFor();assert.equal(await page.getByRole('heading',{name:'Firewall Safe Apply'}).count(),0);assert.equal(await page.getByRole('button',{name:'Preview change'}).count(),0);assert.equal(await page.getByRole('button',{name:'Activity',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Services',exact:true}).count(),0);
+ await page.getByRole('button',{name:'Sign out'}).click();role='viewer';await login();await nav('Firewall');await page.getByText('Raw UFW diagnostic (read-only)').click();await page.getByText(before[0],{exact:true}).waitFor();assert.equal(await page.getByRole('heading',{name:'Firewall Safe Apply'}).count(),0);assert.equal(await page.getByRole('button',{name:'Preview change'}).count(),0);assert.equal(await page.getByRole('button',{name:'Activity',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Services',exact:true}).count(),0);
  await page.getByRole('button',{name:'Sign out'}).click();role='admin';mode='docker-lab';await login();
  await page.getByText('Docker lab · read-only',{exact:true}).waitFor();await nav('Services');await page.getByRole('row').filter({hasText:'docker-fixture.service'}).waitFor();
  // Combined candidate: long real-data contract fixture scrolls inside the fixed lab shell.
