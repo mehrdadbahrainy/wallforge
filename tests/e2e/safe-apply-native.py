@@ -167,31 +167,52 @@ def expanded_protocol_acceptance(admin,baseline):
         return inv,selected
     # Actual UDP echo listener in the same disposable isolated peer network.
     import subprocess
-    server="import socket,sys; f=int(sys.argv[1]); s=socket.socket(f,socket.SOCK_DGRAM); s.bind((sys.argv[2],18080)); print('ready',flush=True); exec('while True:\n d,a=s.recvfrom(1024);s.sendto(d,a)')"
-    client="import socket,sys; s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM);s.settimeout(2);s.sendto(b'wf-protocol-probe',(sys.argv[2],18080));assert s.recv(64)==b'wf-protocol-probe'"
+    import select
+    server="""import socket,sys
+s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM)
+s.bind((sys.argv[2],int(sys.argv[3])))
+print('ready',flush=True)
+while True:
+    data,address=s.recvfrom(1024)
+    s.sendto(data,address)
+"""
+    client="import socket,sys; s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM);s.settimeout(2);s.sendto(b'wf-protocol-probe',(sys.argv[2],int(sys.argv[3])));assert s.recv(64)==b'wf-protocol-probe'"
     peers=[(4,socket.AF_INET,'198.18.0.1'),(6,socket.AF_INET6,'2001:db8:31::1')]
     servers=[]
     try:
         for f,af,ip in peers:
-            proc=subprocess.Popen(['python3','-u','-c',server,str(af),ip],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-            servers.append(proc);assert proc.stdout.readline().strip()=='ready',proc.stderr.read()
-        def udp(f):
+            for port in (18080,18081):
+                proc=subprocess.Popen(['python3','-u','-c',server,str(af),ip,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                servers.append(proc)
+                ready,_,_=select.select([proc.stdout],[],[],5)
+                assert ready and proc.stdout.readline().strip()=='ready','UDP fixture failed to become ready within 5 seconds'
+        def udp(f,port=18080):
             af,ip=next((af,ip) for x,af,ip in peers if x==f)
-            return system('ip','netns','exec','wf-peer','python3','-c',client,str(af),ip,check=False).returncode==0
+            return system('ip','netns','exec','wf-peer','python3','-c',client,str(af),ip,str(port),check=False).returncode==0
         for f,af,ip in peers:
             assert not udp(f) and not probe(f)
             r=dict(rule(family=f),protocol='any')
             cid=begin(admin,r)
-            assert probe(f,18080,expected=True) and udp(f) and not probe(f,18081)
+            assert probe(f,18080,expected=True) and udp(f) and not probe(f,18081) and not udp(f,18081)
             for proto in ('tcp','udp'):kernel(r,proto,True)
             _,selected=row(r);assert selected['manageable'] and not selected['protected'] and selected['destinationPort']=='18080'
             admin.change('confirm',cid)
             for proto in ('tcp','udp'):admin.preview(dict(r,protocol=proto),status=409)
+            tail=dict(rule(18090,f),protocol='tcp');tail_cid=begin(admin,tail);admin.change('confirm',tail_cid)
+            current=r
+            for proto in ('tcp','udp','any'):
+                inv,selected=row(current);replacement=dict(r,protocol=proto)
+                plan=admin.preview(replacement,'update',selected['position']);admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
+                current=replacement
+                assert probe(f,18080)==(proto in ('tcp','any')) and udp(f)==(proto in ('udp','any'))
+                for p0 in ('tcp','udp'):kernel(r,p0,p0 in (proto,'any'))
+                inv,selected=row(current);_,tail_row=row(tail);assert selected['position']<tail_row['position']
+            _,tail_row=row(tail);p=admin.preview(None,'delete',tail_row['position']);admin.change('apply',p['changeId']);admin.change('confirm',p['changeId'])
             inv,selected=row(r);p=admin.preview(None,'delete',selected['position']);admin.change('apply',p['changeId']);admin.change('confirm',p['changeId'])
             assert not udp(f) and not probe(f)
             for proto in ('tcp','udp'):kernel(r,proto,False)
             assert snapshot()==baseline
-        evidence('actual IPv4/IPv6 single-port any matches TCP and UDP only; adjacent TCP blocked, overlap refused, exact delete')
+        evidence('actual IPv4/IPv6 any single port TCP+UDP, adjacent TCP+UDP blocked, overlap denied, non-tail any/TCP/UDP replacement and exact delete')
     finally:
         for proc in servers:proc.terminate();proc.wait(timeout=10)
     # Every portless native protocol across its supported address families.
@@ -202,9 +223,20 @@ def expanded_protocol_acceptance(admin,baseline):
             cid=begin(admin,r);kernel(r,proto,True)
             _,selected=row(r);assert selected['manageable'] and not selected['protected'] and selected['sourcePort'] is None and selected['destinationPort'] is None
             admin.change('rollback',cid);kernel(r,proto,False);assert snapshot()==baseline
-    # Lifecycle with a portless rule and explicit desired-state rollback.
+    # Portless action/protocol replacement at non-tail position, then lifecycle.
     r=dict(rule(),protocol='gre',portStart=None,portEnd=None)
     cid=begin(admin,r);admin.change('confirm',cid)
+    tail=dict(r,protocol='esp');cid=begin(admin,tail);admin.change('confirm',cid)
+    deny=dict(r,action='deny')
+    inv,selected=row(r);plan=admin.preview(deny,'update',selected['position']);admin.change('apply',plan['changeId'])
+    kernel(deny,'gre',True,'DROP');kernel(r,'gre',False)
+    admin.change('rollback',plan['changeId']);kernel(r,'gre',True)
+    repl=dict(r,protocol='ah')
+    inv,selected=row(r);plan=admin.preview(repl,'update',selected['position']);admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
+    kernel(repl,'ah',True);kernel(r,'gre',False)
+    _,selected=row(repl);_,tail_row=row(tail);assert selected['position']<tail_row['position']
+    plan=admin.preview(r,'update',selected['position']);admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
+    _,tail_row=row(tail);plan=admin.preview(None,'delete',tail_row['position']);admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
     inv,selected=row(r);payload=dict(operation='rule-disable',index=selected['position'],rule=None,snapshot=inv['snapshot'],identity=selected['identity'])
     plan=admin.call(PREFIX+'preview',payload);admin.change('apply',plan['changeId']);kernel(r,'gre',False)
     admin.change('confirm',plan['changeId']);inv,selected=row(r);assert not selected['enabled']
@@ -257,6 +289,7 @@ def setup_and_validate():
         assert ipv6['family']=='ipv6' and ipv6['rule']['source']=='2001:db8:31::2/128' and ipv6['rule']['destination']=='::/0'
         comment=next(r for r in table['rules'] if r['raw'] and 'fixture-only' in r['raw'])
         assert not comment['manageable'] and comment['protected'] and comment['rule'] is None
+        admin.preview(dict(rule(),protocol='gre',portStart=None,portEnd=None),status=409)
         admin.call(PREFIX+'preview',dict(operation='delete',index=comment['position'],rule=None,snapshot=table['snapshot'],identity=comment['identity']),status=409)
         system('ufw','allow','in','proto','udp','from','198.18.0.2','to','0.0.0.0/0','port','18094')
         admin.call(PREFIX+'preview',dict(operation='delete',index=ipv6['position'],rule=None,snapshot=table['snapshot'],identity=ipv6['identity']),status=409)
