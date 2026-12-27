@@ -47,14 +47,25 @@ def verify_bundles():
 
 
 def seed_fingerprint():
-    # Numeric/hash provenance only; never output local account/journal payload, secrets or private keys.
+    # Component hashes only. journalctl JSON key order is not a state change; canonicalize entries by key.
+    # Ordered journal entries and all their values remain in the hash; no content is emitted.
+    files={'dpkg':pathlib.Path('/var/lib/dpkg/status'),'passwd':pathlib.Path('/etc/passwd'),'group':pathlib.Path('/etc/group'),'cert':pathlib.Path('/opt/wallforge/tls/localhost.crt'),'ufw4':w.module.RULEFILES[0],'ufw6':w.module.RULEFILES[1]}
+    result={name:digest(path) for name,path in files.items()}
     entries=[]
-    for p in (pathlib.Path('/var/lib/dpkg/status'),pathlib.Path('/etc/passwd'),pathlib.Path('/etc/group'),pathlib.Path('/opt/wallforge/tls/localhost.crt'),*w.module.RULEFILES):entries.append(digest(p))
     for p in sorted(pathlib.Path('/var/lib/apt/lists').iterdir()):
         if p.is_file():entries.append([p.name,p.stat().st_size,p.stat().st_mtime_ns])
-    journal=w.module.system('journalctl','--unit','nginx.service','--lines=50','--no-pager','--output=json').stdout.encode()
-    entries.append(hashlib.sha256(journal).hexdigest())
-    return hashlib.sha256(json.dumps(entries,sort_keys=True).encode()).hexdigest()
+    result['aptIndexes']=hashlib.sha256(json.dumps(entries,separators=(',',':'),sort_keys=True).encode()).hexdigest()
+    journal=w.module.system('journalctl','--unit','nginx.service','--lines=50','--no-pager','--output=json').stdout
+    canonical=[json.loads(line) for line in journal.splitlines() if line.strip()]
+    result['nginxJournal']=hashlib.sha256(json.dumps(canonical,separators=(',',':'),sort_keys=True).encode()).hexdigest()
+    return result
+
+
+def require_seed(seed,stage):
+    actual=seed_fingerprint()
+    differences=sorted(name for name in set(seed)|set(actual) if seed.get(name)!=actual.get(name))
+    if differences:w.record(kind='seed-drift',stage=stage,changedCategories=differences,expected={k:seed.get(k) for k in differences},actual={k:actual.get(k) for k in differences})
+    assert not differences,f'seed changed at {stage}: {differences}'
 
 
 def verify_gc():
@@ -101,7 +112,7 @@ def metrics(samples,initial,after,h0,h1):
 
 
 def run(admin,trial,arm,manifests,seed,previous_pids):
-    assert seed_fingerprint()==seed,'seed changed before trial'
+    require_seed(seed,f'before-trial-{trial}')
     activate(arm,manifests[arm])
     initial=w.processes(detail=True);expected={u:p['pid'] for u,p in initial.items()}
     assert expected['wallforge-api'] not in previous_pids;previous_pids.add(expected['wallforge-api'])
@@ -119,7 +130,7 @@ def run(admin,trial,arm,manifests,seed,previous_pids):
     w.record(kind='trial-end',trial=trial,arm=arm,processes=end,**long)
     if count==180:
         time.sleep(45);w.record(kind='trial-idle45',trial=trial,arm=arm,processes=w.processes(expected,detail=True))
-    assert seed_fingerprint()==seed,'seed changed during trial'
+    require_seed(seed,f'after-trial-{trial}')
     assert manifest(INSTALL)==manifests[arm],'installed API manifest changed during trial'
     return original,long
 
