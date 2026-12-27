@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using WallForge.Api;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 64 * 1024);
 var keyDirectory = builder.Configuration["WALLFORGE_KEYS_DIR"];
 if (!string.IsNullOrWhiteSpace(keyDirectory))
 {
@@ -27,6 +28,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.AddSingleton<LocalAccountStore>();
 builder.Services.AddSingleton<PamAuthenticator>();
 builder.Services.AddSingleton<UfwInspector>();
+builder.Services.AddSingleton<SafeApplyClient>();
 builder.Services.AddSingleton<AuditStore>();
 builder.Services.AddAntiforgery(options =>
 {
@@ -93,7 +95,7 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet("/api/health", () => Results.Ok(new { status = "ok", version = "0.1.0" }));
+app.MapGet("/api/health", () => Results.Ok(new { status = "ok", version = "0.2.0" }));
 
 app.MapGet("/api/auth/csrf", (HttpContext context, IAntiforgery antiforgery) =>
 {
@@ -160,6 +162,8 @@ session.MapGet("/audit", (HttpContext context, AuditStore audit) =>
     if ((string)context.Items["wallforge-role"]! != "admin") return Results.Forbid();
     return Results.Ok(audit.Recent());
 });
+
+SafeApplyEndpoints.Register(session);
 
 // Keep unknown API routes out of the Angular SPA fallback.
 app.MapGet("/api/{**path}", () => Results.NotFound(new { error = "API endpoint not found." }));

@@ -15,6 +15,7 @@ public sealed class UfwInspector
     {
         if (!OperatingSystem.IsLinux())
             return new(false, "unsupported", [], "Linux is required.");
+        cancel.ThrowIfCancellationRequested();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         try

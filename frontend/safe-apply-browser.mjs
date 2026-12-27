@@ -1,0 +1,75 @@
+import {chromium} from 'playwright';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile,writeFile } from 'node:fs/promises';
+import { resolve, extname } from 'node:path';
+const root=resolve('dist/wallforge/browser');const types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.json':'application/json'};
+const server=createServer(async(req,res)=>{
+ try { const f=resolve(root,'.'+new URL(req.url,'http://localhost').pathname);if(f!==root&&!f.startsWith(root+'/')){res.writeHead(403);res.end();return;}
+  const file=f===root?resolve(root,'index.html'):f;const data=await readFile(file);res.writeHead(200,{'Content-Type':types[extname(file)]||'application/octet-stream'});res.end(data);
+ }catch{res.writeHead(404);res.end();}
+});
+await new Promise(r=>server.listen(0,'127.0.0.1',r));const browser=await chromium.launch({headless:true,...(process.env.WF_LOCAL_CHROMIUM?{executablePath:process.env.WF_LOCAL_CHROMIUM}: {})});
+const id='a'.repeat(48),before=['[ 1] 22/tcp ALLOW IN Anywhere'],after=[...before,'[ 2] 443/tcp ALLOW IN Anywhere'];
+try{
+ const page=await browser.newPage({viewport:{width:1280,height:800}});let signed=false,role='admin',pending=false,confirmed=0,cancelled=0,applied=0,previews=0,interrupt=false;
+ await page.addInitScript(()=>{const active=new Set(),set=window.setInterval.bind(window),clear=window.clearInterval.bind(window);window.setInterval=(...args)=>{const id=set(...args);active.add(id);return id;};window.clearInterval=id=>{active.delete(id);clear(id);};window.wfActiveIntervals=()=>active.size;});
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;const body=()=>route.request().postDataJSON();
+  const reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
+  if(path.endsWith('/login')){signed=true;return reply(200,{userName:'fixture',role});}
+  if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
+  if(!signed)return reply(401,{});
+  if(path.endsWith('/me'))return reply(200,{userName:'fixture',role});
+  if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:pending?after:before,error:null});
+  if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});
+  if(path.endsWith('/audit'))return reply(role==='admin'?200:403,[]);
+  if(path.includes('/changes/')){
+   if(role!=='admin')return reply(403,{});
+   const state=()=>pending?{pending:true,changeId:id,actor:'fixture',deadlineUtc:Date.now()/1000+90,before,after}:{pending:false};
+   if(path.endsWith('/pending'))return reply(200,state());
+   assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-token');
+   if(path.endsWith('/preview')){previews++;return reply(200,{changeId:id,operation:body().operation,before:null,after:body().rule,expiresIn:120,rollbackSeconds:90,protectedPorts:[22,5443],warning:'Verify reachability'});}
+   assert.equal(body().changeId,id);
+   if(path.endsWith('/apply')){applied++;pending=true;if(interrupt){interrupt=false;return reply(503,{error:'Response interrupted'});}return reply(200,state());}
+   if(path.endsWith('/confirm')){confirmed++;pending=false;return reply(200,state());}
+   if(path.endsWith('/rollback')){cancelled++;pending=false;return reply(200,state());}
+  } return reply(404,{});
+ });
+ await page.goto('http://127.0.0.1:'+server.address().port);
+ async function login(){await page.getByRole('heading',{name:'Secure sign in'}).waitFor();await page.locator('#loginName').fill('fixture');await page.locator('#loginPassword').fill('test-only');await page.getByRole('button',{name:'Sign in'}).click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();}
+ const nav=(name)=>page.getByRole('button',{name,exact:true}).click();
+ async function openFirewall(){await nav('Firewall');await page.getByRole('button',{name:'Preview change'}).waitFor();}
+ async function begin(){await page.getByRole('button',{name:'Preview change'}).click();const apply=page.getByRole('button',{name:'Apply with rollback'});await apply.waitFor();assert.equal(await apply.isEnabled(),false);await page.getByLabel(/understand the risks/).check();await apply.click();await page.getByText(/Confirmation pending/).waitFor();}
+ async function finish(keep){if(keep){const confirm=page.getByRole('button',{name:'Confirm change'});assert.equal(await confirm.isEnabled(),false);await page.getByLabel(/verified external connectivity/).check();await confirm.click();}else await page.getByRole('button',{name:'Roll back now'}).click();await page.getByRole('button',{name:'Preview change'}).waitFor();}
+ await login();await openFirewall();await begin();await finish(true);await begin();await finish(false);
+ interrupt=true;await begin();await page.getByText('Response interrupted',{exact:true}).waitFor();await finish(false);
+ assert.equal(applied,3);assert.equal(confirmed,1);assert.equal(cancelled,2);
+ await page.getByLabel('Operation',{exact:true}).selectOption('delete');await page.getByLabel('Existing numbered rule').selectOption({index:1});await page.getByRole('button',{name:'Preview change'}).click();await page.getByRole('button',{name:'Apply with rollback'}).waitFor();await page.getByLabel('Operation',{exact:true}).selectOption('create');assert.equal(await page.getByRole('button',{name:'Apply with rollback'}).count(),0);
+ await nav('Overview');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+ const cdp=await page.context().newCDPSession(page);await cdp.send('Performance.enable');
+ const samples=[],durations=[];async function sample(wave){await cdp.send('HeapProfiler.collectGarbage');await cdp.send('HeapProfiler.collectGarbage');const {metrics}=await cdp.send('Performance.getMetrics');const m=Object.fromEntries(metrics.map(x=>[x.name,x.value]));const d=await cdp.send('Memory.getDOMCounters');return {wave,heapBytes:m.JSHeapUsedSize,documents:d.documents,nodes:d.nodes,jsEventListeners:d.jsEventListeners,intervals:await page.evaluate(()=>window.wfActiveIntervals())};}
+ // Repeated component construction/destruction and complete preview/confirm/cancel workflows on production Angular build.
+ for(let wave=0;wave<7;wave++){
+  for(let i=0;i<30;i++){
+   const start=performance.now();await openFirewall();
+   if(i%3===0){await begin();await finish(i%2===0);}
+   await nav('Local users');await page.getByRole('heading',{name:'Local users',exact:true}).waitFor();
+   await nav('Overview');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+   if(wave>0)durations.push(performance.now()-start);
+  }
+  await page.waitForTimeout(100);samples.push(await sample(wave));
+ }
+ const sorted=durations.slice().sort((a,b)=>a-b);const report={description:'Production Angular in Chromium, authenticated API contract fixtures, two forced GC per sample, 30 lifecycle cycles/wave and 10 Safe Apply workflows/wave; warmup wave excluded',samples,measuredCycles:durations.length,previewCount:previews,applied,confirmed,cancelled,p95Ms:sorted[Math.ceil(sorted.length*.95)-1]};
+ await writeFile('safe-apply-browser-report.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));
+ const baseline=samples[1];const last=samples.at(-1);
+ assert.ok(last.heapBytes-baseline.heapBytes < 8*1024*1024,'Retained JS heap growth exceeded 8 MiB');
+ assert.ok(last.nodes-baseline.nodes < 100,'DOM node retention exceeded 100');
+ assert.ok(last.documents-baseline.documents <= 1,'Detached document retention');
+ assert.ok(last.jsEventListeners-baseline.jsEventListeners<50,'Listener retention exceeded 50');
+ assert.ok(samples.every(x=>x.intervals===samples[0].intervals),'Component interval leaked on destruction');
+ assert.ok(report.p95Ms<3500,'UI navigation/workflow p95 exceeded 3.5s');
+ await page.getByRole('button',{name:'Sign out'}).click();role='viewer';await login();await nav('Firewall');await page.getByText(before[0],{exact:true}).waitFor();assert.equal(await page.getByRole('heading',{name:'Firewall Safe Apply'}).count(),0);assert.equal(await page.getByRole('button',{name:'Preview change'}).count(),0);
+ await page.close();console.log('PASS production-browser Safe Apply behavior, role boundary, lifecycle memory and latency');
+} finally{await browser.close();await new Promise(r=>server.close(r));}

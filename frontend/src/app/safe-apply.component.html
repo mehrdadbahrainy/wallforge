@@ -1,0 +1,47 @@
+<section class="panel safe-apply">
+  <h2>Firewall Safe Apply</h2>
+  <p class="muted">Administrative changes require preview, explicit application, and confirmation after verifying reachability. Keep out-of-band access available. Unconfirmed changes automatically roll back.</p>
+  <button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()">Check pending change</button>
+  @if(error()) { <p class="alert" role="alert">{{error()}}</p> }
+  @if(pending()?.pending){
+    <div class="notice"><strong>Confirmation pending · {{remaining()}} seconds remaining</strong>
+      <p>Changeset {{pending()?.changeId}} by {{pending()?.actor}}. Verify connection before confirming.</p>
+      <h3>Before</h3>@for(line of pending()?.before??[];track $index){<div class="rule">{{line}}</div>}
+      <h3>After</h3>@for(line of pending()?.after??[];track $index){<div class="rule">{{line}}</div>}
+      @if(pending()?.actor===actor()){
+        <label><input type="checkbox" [ngModel]="verified()" (ngModelChange)="verified.set($event)"> I verified external connectivity and want to keep these rules.</label>
+        <button type="button" class="button primary" (click)="confirm()" [disabled]="busy()||!verified()||remaining()===0">Confirm change</button>
+      }
+      <button type="button" class="button outline" (click)="rollback()" [disabled]="busy()">Roll back now</button>
+    </div>
+  } @else if(available()) {
+    <form (ngSubmit)="requestPreview()">
+      <div class="safe-apply-fields">
+        <label>Operation<select name="operation" [(ngModel)]="operation" (ngModelChange)="changeOperation()"><option value="create">Create rule</option><option value="update">Replace rule</option><option value="delete">Delete rule</option></select></label>
+        @if(operation!=='create'){
+          <label>Existing numbered rule<select name="index" [(ngModel)]="index" (ngModelChange)="invalidate()" required><option [ngValue]="null">Select rule</option>@for(line of rules();track $index){<option [ngValue]="$index+1">{{line}}</option>}</select></label>
+        }
+        @if(operation!=='delete'){
+          <label>IP version<select name="family" [(ngModel)]="rule.family" (ngModelChange)="changeFamily()"><option [ngValue]="4">IPv4</option><option [ngValue]="6">IPv6</option></select></label>
+          <label>Action<select name="action" [(ngModel)]="rule.action" (ngModelChange)="invalidate()"><option value="allow">Allow</option><option value="deny">Deny</option><option value="reject">Reject</option></select></label>
+          <label>Protocol<select name="protocol" [(ngModel)]="rule.protocol" (ngModelChange)="invalidate()"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+          <label>Source IP/CIDR<input name="source" [(ngModel)]="rule.source" (ngModelChange)="invalidate()" required maxlength="64"></label>
+          <label>Destination IP/CIDR<input name="destination" [(ngModel)]="rule.destination" (ngModelChange)="invalidate()" required maxlength="64"></label>
+          <label>First port<input name="portStart" type="number" min="1" max="65535" [(ngModel)]="rule.portStart" (ngModelChange)="invalidate()" required></label>
+          <label>Last port<input name="portEnd" type="number" min="1" max="65535" [(ngModel)]="rule.portEnd" (ngModelChange)="invalidate()" required></label>
+        }
+      </div>
+      <button type="submit" class="button outline" [disabled]="busy()">Preview change</button>
+    </form>
+    @if(preview();as plan){
+      <div class="notice"><h3>Review {{plan.operation}}</h3>
+        @if(plan.before){<p>Before: {{plan.before}}</p>}
+        @if(plan.after;as r){<p>After: {{r.action}} {{r.protocol}} IPv{{r.family}} from {{r.source}} to {{r.destination}} port {{r.portStart}}-{{r.portEnd}}</p>}
+        <p>Protected ports: {{plan.protectedPorts.join(', ')}}. {{plan.warning}}</p>
+        <p>Preview expires after {{plan.expiresIn}} seconds. Rollback window: {{plan.rollbackSeconds}} seconds.</p>
+        <label><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)"> I understand the risks and have out-of-band access.</label>
+        <button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()">Apply with rollback</button>
+      </div>
+    }
+  } @else {<p>Safe Apply is not available in this environment. Native Ubuntu installation and active UFW are required.</p>}
+</section>

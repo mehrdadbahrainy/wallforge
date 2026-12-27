@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using WallForge.Api;
+using System.Net.Sockets;
+using Microsoft.AspNetCore.Http;
 var count = 0;
 void Verify(bool condition, string message)
 {
@@ -13,6 +15,7 @@ if (args.Contains("--platform-coverage"))
     var status = await new UfwInspector().GetStatusAsync(CancellationToken.None);
     Verify(!OperatingSystem.IsLinux() && !status.Available && status.Status == "unsupported", "unsupported operating system returns safe firewall result");
     Verify(!await new PamAuthenticator().AuthenticateAsync("alex", "test-only", CancellationToken.None), "unsupported operating system rejects PAM");
+    Verify(await new SafeApplyClient().RequestAsync(new {op="status"},CancellationToken.None) is IStatusCodeHttpResult {StatusCode:503},"unsupported operating system rejects Safe Apply");
     return;
 }
 Verify(!LinuxUserNames.IsValid("root"), "root is denied");
@@ -71,7 +74,7 @@ using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.We
     var health = await client.GetAsync("/api/health");
     Verify(health.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS health endpoint");
     Verify(health.Headers.CacheControl?.NoStore == true, "API health no-store");
-    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit" })
+    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending" })
     {
         var response = await client.GetAsync(route);
         Verify(response.StatusCode == System.Net.HttpStatusCode.Unauthorized, "anonymous rejected: " + route);
@@ -143,6 +146,19 @@ try
         Verify(audit.StatusCode == (name == "alex" ? System.Net.HttpStatusCode.OK : System.Net.HttpStatusCode.Forbidden), "audit role boundary: " + name);
         using var logout = await Send("/api/auth/logout", name, HttpMethod.Post);
         Verify(logout.StatusCode == System.Net.HttpStatusCode.BadRequest, "authenticated logout requires CSRF: " + name);
+    }
+    using var viewerPending = await Send("/api/host/firewall/changes/pending", "bob");
+    Verify(viewerPending.StatusCode == System.Net.HttpStatusCode.Forbidden, "viewer cannot read pending changeset");
+    foreach(var operation in new[]{"preview","apply","confirm","rollback"})
+    {
+        foreach(var name in new[]{"alex","bob"})
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post,"/api/host/firewall/changes/"+operation);
+            request.Headers.TryAddWithoutValidation("Cookie",Cookie(name));
+            request.Content = new StringContent("{\"changeId\":\"invalid\"}",System.Text.Encoding.UTF8,"application/json");
+            using var result=await client.SendAsync(request);
+            Verify(result.StatusCode==(name=="alex"?System.Net.HttpStatusCode.BadRequest:System.Net.HttpStatusCode.Forbidden), "Safe Apply role/CSRF gate: "+operation+" "+name);
+        }
     }
     using var firewall = await Send("/api/host/firewall", "alex");
     Verify(firewall.IsSuccessStatusCode, "authenticated read-only firewall endpoint");
@@ -388,6 +404,44 @@ if (OperatingSystem.IsLinux())
         return false;
     }), CancellationToken.None);
     Verify(!refused.Available && refused.Status == "unavailable", "UFW process start refusal returns unavailable");
+}
+if(OperatingSystem.IsLinux())
+{
+    var path=Path.Combine(Path.GetTempPath(),"wf-socket-"+Guid.NewGuid().ToString("N"));
+    using var listener=new Socket(AddressFamily.Unix,SocketType.Stream,ProtocolType.Unspecified);
+    listener.Bind(new UnixDomainSocketEndPoint(path));listener.Listen(4);
+    var broker=new SafeApplyClient(path);
+    try
+    {
+        async Task<IResult> Exchange(string response)
+        {
+            var request=broker.RequestAsync(new {op="status",actor="alice"},CancellationToken.None);
+            using var peer=await listener.AcceptAsync();
+            using var stream=new NetworkStream(peer,false);
+            using var reader=new StreamReader(stream);
+            var line=await reader.ReadLineAsync();
+            Verify(line=="{\"op\":\"status\",\"actor\":\"alice\"}","fixed local agent JSON protocol");
+            await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(response));
+            peer.Shutdown(SocketShutdown.Send);
+            return await request;
+        }
+        Verify(await Exchange("{\"ok\":true,\"data\":{\"pending\":false}}\n") is IValueHttpResult {Value:System.Text.Json.JsonElement state} && !state.GetProperty("pending").GetBoolean(),"agent success response parsed");
+        Verify(await Exchange("{\"ok\":false,\"error\":\"conflict\"}\n") is IStatusCodeHttpResult {StatusCode:409},"agent conflict translated safely");
+        Verify(await Exchange("invalid\n") is IStatusCodeHttpResult {StatusCode:503},"invalid agent JSON fails closed");
+        Verify(await Exchange("{}\n") is IStatusCodeHttpResult {StatusCode:503},"missing agent protocol fields fail closed");
+        Verify(await Exchange("partial") is IStatusCodeHttpResult {StatusCode:503},"truncated agent protocol fails closed");
+        var first=broker.RequestAsync(new {op="status",actor="alice"},CancellationToken.None);
+        using(var peer=await listener.AcceptAsync())
+        {
+            Verify(await broker.RequestAsync(new {op="status",actor="bob"},CancellationToken.None) is IStatusCodeHttpResult {StatusCode:409},"parallel broker requests are bounded");
+            peer.Shutdown(SocketShutdown.Both);
+        }
+        Verify(await first is IStatusCodeHttpResult {StatusCode:503},"interrupted broker request fails closed");
+        var large=broker.RequestAsync(new {large=new string('x',17000)},CancellationToken.None);
+        using(var peer=await listener.AcceptAsync()) Verify(await large is IStatusCodeHttpResult {StatusCode:400},"oversize broker payload rejected");
+    }
+    finally {listener.Dispose();File.Delete(path);}
+    Verify(await broker.RequestAsync(new {op="status"},CancellationToken.None) is IStatusCodeHttpResult {StatusCode:503},"unavailable local agent fails closed");
 }
 Console.WriteLine($"{count} WallForge smoke tests passed.");
 

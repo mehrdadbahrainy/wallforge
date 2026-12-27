@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Run only on disposable native Ubuntu VM launched by CI. Exercises actual HTTP/PAM/UFW/systemd."""
+import argparse
+import concurrent.futures
+import hashlib
+import http.cookiejar
+import json
+import os
+import pathlib
+import re
+import secrets
+import ssl
+import statistics
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+BASE='https://127.0.0.1:5443'
+CERT='/opt/wallforge/tls/localhost.crt'
+JOURNAL=pathlib.Path('/var/lib/wallforge-agent/pending.json')
+RULEFILES=[pathlib.Path('/etc/ufw/user.rules'),pathlib.Path('/etc/ufw/user6.rules')]
+PREFIX='/api/host/firewall/changes/'
+
+
+def system(*args,check=True,**kw):
+    return subprocess.run(args,check=check,capture_output=True,text=True,**kw)
+
+
+def evidence(label):print('PASS '+label,flush=True)
+
+
+def snapshot():return [hashlib.sha256(p.read_bytes()).hexdigest() for p in RULEFILES]
+
+
+def wait_for(test,timeout=125):
+    end=time.monotonic()+timeout
+    while time.monotonic()<end:
+        if test():return
+        time.sleep(1)
+    raise AssertionError('Condition not met before deadline')
+
+
+class Client:
+    def __init__(self):
+        context=ssl.create_default_context(cafile=CERT)
+        self.opener=urllib.request.build_opener(urllib.request.HTTPSHandler(context=context),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.token=None
+    def call(self,path,body=None,status=200,csrf=True):
+        headers={}
+        if body is not None:headers['Content-Type']='application/json'
+        if csrf and self.token:headers['X-WallForge-CSRF']=self.token
+        req=urllib.request.Request(BASE+path,data=json.dumps(body).encode() if body is not None else None,headers=headers)
+        try:
+            with self.opener.open(req,timeout=55) as resp:code=resp.status;raw=resp.read()
+        except urllib.error.HTTPError as ex:code=ex.code;raw=ex.read()
+        assert code==status,(path,code,status,raw[:1000])
+        return json.loads(raw) if raw else None
+    def login(self,name,role,password=None):
+        if password is None:
+            password=secrets.token_hex(24)
+            system('useradd','-m','-s','/bin/bash',name)
+            system('usermod','-aG','wallforge-'+role,name)
+            system('chpasswd',input=f'{name}:{password}\n')
+        self.token=self.call('/api/auth/csrf')['token']
+        self.call('/api/auth/login',{'userName':name,'password':password})
+        self.token=self.call('/api/auth/csrf')['token']
+        assert self.call('/api/auth/me')['role']==role
+        return password
+    def preview(self,rule=None,op='create',index=None,status=200):
+        return self.call(PREFIX+'preview',dict(operation=op,index=index,rule=rule),status)
+    def change(self,op,cid,status=200):
+        return self.call(PREFIX+op,dict(changeId=cid),status)
+    def pending(self):return self.call(PREFIX+'pending')
+    def rules(self):return self.call('/api/host/firewall')['rules']
+
+
+def rule(port=18080,family=4,action='allow'):
+    return dict(family=family,action=action,protocol='tcp',source='198.18.0.2/32' if family==4 else '2001:db8:31::2/128',
+                destination='198.18.0.1/32' if family==4 else '2001:db8:31::1/128',portStart=port,portEnd=port)
+
+
+def begin(c,r):
+    plan=c.preview(r);cid=plan['changeId'];p=c.change('apply',cid);assert p['pending'] and p['changeId']==cid;return cid
+
+
+def network_setup():
+    system('ip','netns','add','wf-peer')
+    system('ip','link','add','wf-veth','type','veth','peer','name','wf-peer-veth')
+    system('ip','link','set','wf-peer-veth','netns','wf-peer')
+    for addr in ('198.18.0.1/24','2001:db8:31::1/64'):system('ip','addr','add',addr,'dev','wf-veth')
+    for addr in ('198.18.0.2/24','2001:db8:31::2/64'):system('ip','-n','wf-peer','addr','add',addr,'dev','wf-peer-veth')
+    system('ip','link','set','wf-veth','up');system('ip','-n','wf-peer','link','set','wf-peer-veth','up');system('ip','-n','wf-peer','link','set','lo','up')
+    system('ufw','allow','22/tcp')  # Disposable VM's existing Multipass SSH route only.
+    system('ufw','default','deny','incoming');system('ufw','default','allow','outgoing');system('ufw','--force','enable')
+    processes=[subprocess.Popen(['python3','-m','http.server',str(port),'--bind',address],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+               for port,address in [(18080,'198.18.0.1'),(18081,'198.18.0.1'),(18080,'2001:db8:31::1')]]
+    time.sleep(3)
+    return processes
+
+
+def probe(family=4,port=18080):
+    host='198.18.0.1' if family==4 else '[2001:db8:31::1]'
+    return system('ip','netns','exec','wf-peer','curl','--noproxy','*','--max-time','2','-fsS',f'http://{host}:{port}/',check=False).returncode==0
+
+
+def setup_and_validate():
+    assert os.geteuid()==0 and os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1', 'Only use in isolated CI guest.'
+    processes=network_setup()
+    try:
+        before=snapshot();assert not probe() and not probe(6);evidence('real IPv4 and IPv6 ingress blocked initially')
+        admin=Client();admin.login('wf-safe-admin','admin');viewer=Client();viewer.login('wf-safe-view','viewer')
+        Client().call(PREFIX+'pending',status=401)
+        viewer.call(PREFIX+'pending',status=403)
+        viewer.preview(rule(),status=403)
+        admin.call(PREFIX+'preview',{'operation':'create','index':None,'rule':rule()},status=400,csrf=False)
+        for op in ('apply','confirm','rollback'):viewer.change(op,'a'*48,status=403)
+        evidence('anonymous/viewer/CSRF boundaries')
+        admin.preview(rule(22),status=409);admin.preview(rule(5443),status=409)
+        admin.preview(dict(rule(),source='198.18.0.2;id'),status=409)
+        admin.preview(None,'delete',1,status=409);assert snapshot()==before
+        evidence('protected ports, protected rule and invalid input rejected without mutation')
+        cid=begin(admin,rule());assert probe() and not probe(6)
+        assert admin.pending()['changeId']==cid;admin.preview(rule(18081),status=409)
+        admin.change('confirm',cid);assert not JOURNAL.exists() and probe();evidence('IPv4 create, one pending change, explicit confirmation')
+        idx=next(i for i,line in enumerate(admin.rules(),1) if '18080/tcp' in line and '(v6)' not in line)
+        plan=admin.preview(rule(18081),'update',idx);admin.change('apply',plan['changeId'])
+        assert not probe() and probe(port=18081);admin.change('rollback',plan['changeId']);assert probe() and not probe(port=18081)
+        evidence('real IPv4 update and explicit rollback')
+        plan=admin.preview(None,'delete',idx);admin.change('apply',plan['changeId']);assert not probe();admin.change('confirm',plan['changeId']);assert snapshot()==before
+        evidence('real IPv4 delete and confirm; original rule files restored')
+        cid=begin(admin,rule(family=6));assert probe(6) and not probe();admin.change('rollback',cid);assert not probe(6) and snapshot()==before
+        evidence('IPv6 create and rollback; independent IPv4 unchanged')
+        cid=begin(admin,rule());assert probe();system('systemctl','restart','wallforge-agent.service')
+        wait_for(lambda:not JOURNAL.exists(),30);assert snapshot()==before and not probe();evidence('agent restart restores unconfirmed snapshot')
+        cid=begin(admin,rule());assert probe();system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
+        assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
+        wait_for(lambda:not JOURNAL.exists(),125);assert snapshot()==before and not probe()
+        system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+        wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
+        evidence('independent host timer restores after API and agent stop/browser disconnect')
+        cid=begin(admin,rule());assert probe()
+        # Revocation must prevent privileged confirmation; still roll back through host watchdog.
+        system('gpasswd','-d','wf-safe-admin','wallforge-admin');admin.change('confirm',cid,status=401)
+        system('usermod','-aG','wallforge-admin','wf-safe-admin')
+        system('systemctl','restart','wallforge-agent.service');wait_for(lambda:not JOURNAL.exists(),30)
+        assert snapshot()==before; evidence('live group revocation denies confirmation, then restart recovers')
+        # Persist an unconfirmed change for separate CI reboot validation (new credentials; fresh session).
+        fresh=Client();fresh.login('wf-reboot-admin','admin')
+        cid=begin(fresh,rule());assert probe();pathlib.Path('/var/tmp/wf-safe-reboot-baseline.json').write_text(json.dumps(before))
+        assert JOURNAL.exists();evidence('durable pending change ready for reboot test')
+    finally:
+        for proc in processes:proc.terminate();proc.wait(timeout=10)
+        system('ip','netns','del','wf-peer',check=False)
+        system('ip','link','del','wf-veth',check=False)
+
+
+def post_reboot():
+    before=json.loads(pathlib.Path('/var/tmp/wf-safe-reboot-baseline.json').read_text())
+    wait_for(lambda:not JOURNAL.exists(),60)
+    assert snapshot()==before
+    assert '18080' not in system('ufw','status','numbered').stdout
+    evidence('native reboot restores durable pending snapshot and SSH remains reachable')
+
+
+def memory_kib(pid):
+    raw=pathlib.Path(f'/proc/{pid}/smaps_rollup').read_text()
+    def read(key):return int(re.search(r'^'+key+r':\s+(\d+) kB',raw,re.M)[1])
+    return {'pssKiB':read('Pss'),'privateDirtyKiB':read('Private_Dirty'),'rssKiB':read('Rss')}
+
+
+def performance():
+    # On a disposable native VM; authenticated read/UI API/agent status repeatedly, no firewall changes.
+    c=Client();c.login('wf-perf-admin','admin')
+    apid=int(system('systemctl','show','wallforge-api','-p','MainPID','--value').stdout)
+    agentpid=int(system('systemctl','show','wallforge-agent','-p','MainPID','--value').stdout)
+    samples=[];latencies={};count=0
+    routes=['/api/health','/api/auth/me','/api/host/users','/api/audit',PREFIX+'pending','/api/host/firewall']
+    for wave in range(7):
+        for _ in range(25):
+            for path in routes:
+                start=time.monotonic();c.call(path);ms=(time.monotonic()-start)*1000
+                if wave>0:latencies.setdefault(path,[]).append(ms);count+=1
+        time.sleep(3)
+        assert int(system('systemctl','show','wallforge-api','-p','MainPID','--value').stdout)==apid
+        assert int(system('systemctl','show','wallforge-agent','-p','MainPID','--value').stdout)==agentpid
+        samples.append({'wave':wave,'api':memory_kib(apid),'agent':memory_kib(agentpid)})
+    report={'description':'Native Ubuntu HTTPS; first wave warmed; 6 measured waves of 150 requests; no GC forced; PSS/private dirty after idle',
+            'measuredRequests':count,'memory':samples,'p95Ms':{path:statistics.quantiles(values,n=20)[18] for path,values in latencies.items()}}
+    print(json.dumps(report,indent=2),flush=True)
+    pathlib.Path('/tmp/wf-perf-native.json').write_text(json.dumps(report,indent=2))
+    for key,budget in [('api',65536),('agent',16384)]:
+        values=[x[key]['privateDirtyKiB'] for x in samples[1:]]
+        assert statistics.median(values[-3:])-statistics.median(values[:3]) <= budget,(key,values)
+        assert values[-1]-min(values[:2])<=budget,(key,values)
+    for path,p95 in report['p95Ms'].items():assert p95 < (2500 if path.endswith('/firewall') or path.endswith('/pending') else 750),(path,p95)
+    evidence('native process memory and HTTP latency guardrails')
+
+if __name__=='__main__':
+    ap=argparse.ArgumentParser();ap.add_argument('stage',choices=['apply','post-reboot','performance']);stage=ap.parse_args().stage
+    assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and os.geteuid()==0
+    {'apply':setup_and_validate,'post-reboot':post_reboot,'performance':performance}[stage]()

@@ -1,0 +1,20 @@
+[Unit]
+Description=Restore unconfirmed firewall files before UFW loads at boot
+DefaultDependencies=no
+After=local-fs.target
+Before=ufw.service network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/wallforge-agent.py --restore-before-ufw
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/etc/ufw /var/lib/wallforge-agent
+PrivateTmp=true
+
+[Install]
+WantedBy=ufw.service

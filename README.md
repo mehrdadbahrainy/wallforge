@@ -4,6 +4,9 @@
 
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall and local Linux access management**.
 
+
+> v0.2.0 development adds Safe Apply. See [v0.2.0 English guide](docs/INSTALL_v0.2.0.en.md), [راهنمای فارسی](docs/INSTALL_v0.2.0.fa.md), and [verification/security boundaries](docs/V0.2.0_VALIDATION.md). The latest **published** version remains the one listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); v0.2.0 requires the exact-main CI and native package gates.
+
 ## Latest release — v0.1.0
 
 [Download native Ubuntu installer](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.1.0) · [English guide](docs/INSTALL.en.md) · [راهنمای فارسی](docs/INSTALL.fa.md) · [Verified CI](https://github.com/mehrdadbahrainy/wallforge/actions/runs/47576547655)

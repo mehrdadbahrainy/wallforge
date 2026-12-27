@@ -10,3 +10,6 @@
 *.db
 .env
 .DS_Store
+
+**/__pycache__/
+**/.wallforge-component-tests/

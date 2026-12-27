@@ -1,6 +1,6 @@
 [Unit]
-Description=WallForge native read-only API
-After=network.target
+Description=WallForge native API
+After=network.target wallforge-agent.service
 
 [Service]
 Type=simple

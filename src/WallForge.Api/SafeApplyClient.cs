@@ -1,0 +1,83 @@
+using System.Net.Sockets;
+using System.Text.Json;
+using Microsoft.AspNetCore.Antiforgery;
+
+namespace WallForge.Api;
+
+/// <summary>Fixed local Unix socket protocol; the API cannot execute write-capable privileged commands.</summary>
+public sealed class SafeApplyClient
+{
+    private readonly string _socketPath;
+    public SafeApplyClient() : this("/run/wallforge-agent/control.sock") {}
+    internal SafeApplyClient(string socketPath) => _socketPath = socketPath;
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly SemaphoreSlim _singleRequest = new(1,1);
+
+    public async Task<IResult> RequestAsync(object payload, CancellationToken cancel)
+    {
+        if (!OperatingSystem.IsLinux()) return Results.Json(new { error = "The native Safe Apply agent is unavailable." }, statusCode: 503);
+        if (!await _singleRequest.WaitAsync(0, cancel)) return Results.Json(new { error = "Another firewall request is in progress." }, statusCode: 409);
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            timeout.CancelAfter(TimeSpan.FromSeconds(45));
+            using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            await socket.ConnectAsync(new UnixDomainSocketEndPoint(_socketPath), timeout.Token);
+            using var stream = new NetworkStream(socket, ownsSocket:false);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+            if (bytes.Length >= 16384) return Results.BadRequest(new { error = "Invalid request size." });
+            await stream.WriteAsync(bytes, timeout.Token);
+            await stream.WriteAsync("\n"u8.ToArray(), timeout.Token);
+            using var buffer = new MemoryStream();
+            byte[] chunk = new byte[4096];
+            while (true)
+            {
+                int count = await stream.ReadAsync(chunk, timeout.Token);
+                if (count==0) throw new IOException("Truncated agent response.");
+                buffer.Write(chunk,0,count);
+                if(buffer.Length>524288) throw new IOException("Oversize agent response.");
+                if(chunk[count-1]==(byte)'\n') break;
+            }
+            using var response = JsonDocument.Parse(buffer.ToArray());
+            if(response.RootElement.GetProperty("ok").GetBoolean())
+                return Results.Json(response.RootElement.GetProperty("data").Clone());
+            return Results.Conflict(new {error=response.RootElement.GetProperty("error").GetString()});
+        }
+        catch (Exception e) when (e is SocketException or IOException or JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException)
+        {
+            return Results.Json(new {error="Safe Apply agent unavailable or response interrupted. Reconnect and check pending change; unconfirmed changes roll back."},statusCode:503);
+        }
+        finally { _singleRequest.Release(); }
+    }
+}
+
+public static class SafeApplyEndpoints
+{
+    public static void Register(RouteGroupBuilder session)
+    {
+        var firewall = session.MapGroup("/host/firewall/changes");
+        firewall.MapGet("/pending", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
+            Admin(context) ? agent.RequestAsync(new {op="status",actor=context.User.Identity!.Name!},ct) : Task.FromResult<IResult>(Results.Forbid()));
+        firewall.MapPost("/preview", async (HttpContext context, IAntiforgery antiforgery, SafeApplyClient agent, JsonElement change, CancellationToken ct) =>
+        {
+            if (!Admin(context)) return Results.Forbid();
+            if (!await CsrfGuard.ValidAsync(context,antiforgery)) return Results.BadRequest(new {error="Invalid request token."});
+            return await agent.RequestAsync(new {op="preview",actor=context.User.Identity!.Name!,change},ct);
+        });
+        foreach (var operation in new[]{"apply","confirm","rollback"})
+        {
+            var op = operation;
+            firewall.MapPost("/"+op, async (HttpContext context, IAntiforgery antiforgery, SafeApplyClient agent, ChangeToken input, AuditStore audit, CancellationToken ct) =>
+            {
+                if (!Admin(context)) return Results.Forbid();
+                if (!await CsrfGuard.ValidAsync(context,antiforgery)) return Results.BadRequest(new {error="Invalid request token."});
+                if(input.ChangeId is null || input.ChangeId.Length!=48 || !input.ChangeId.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+                    return Results.BadRequest(new {error="Invalid changeset ID."});
+                audit.Record("safe-apply-"+op+"-requested",context.User.Identity!.Name!);
+                return await agent.RequestAsync(new {op,actor=context.User.Identity!.Name!,changeId=input.ChangeId},ct);
+            });
+        }
+    }
+    private static bool Admin(HttpContext context) => context.Items.TryGetValue("wallforge-role",out var role) && role is "admin";
+    public sealed record ChangeToken(string? ChangeId);
+}
