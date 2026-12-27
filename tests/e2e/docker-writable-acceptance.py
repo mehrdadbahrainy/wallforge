@@ -75,7 +75,7 @@ for family in (4,6):
     lines=admin.rules();idx=next(i for i,line in enumerate(lines,1) if '18080/tcp' in line)
     changes('update',rule(18081,family),idx);kernel_rule(18080,family,False);kernel_rule(18081,family,True)
     idx=next(i for i,line in enumerate(admin.rules(),1) if '18081/tcp' in line)
-    changes('delete',idx);kernel_rule(18081,family,False)
+    changes('delete',idx=idx);kernel_rule(18081,family,False)
     assert snapshot()==before
     evidence(f'actual IPv{family} UFW create/update/delete, live kernel rules and exact rule-file baseline')
 cid=changes('disable',confirm=False);assert status()=='Status: inactive'
