@@ -25,3 +25,7 @@ All 11 jobs above succeeded on `8bb2bcb967862976676439cd8edf02fa158d9dcd`. After
 Open limitations: independent security review, production environment qualification, proxy-specific rate limiting, durable journal policy, additional-browser/real active-firewall visual acceptance are not proven by these runs. This version does not write firewall rules or accounts, support LDAP/AD, or automatically renew certificates. See [SECURITY.md](SECURITY.md).
 
 GitHub release asset IDs at reconciliation: installer 841101026 (digest above), SHA256SUMS 841124795, Persian guide 841124785. Prior RC assets/tags preserved.
+
+## Current dependency audit regression
+
+Fresh reconciliation CI exposed newer npm advisories in the existing frontend development/build lockfile: css-what 8.0.0 (moderate, GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff) and domutils 4.0.2 (high, GHSA-42h4-gpjh-8xhf and GHSA-67qx-9g9r-35qr, plus moderate findings). Updated compatible lockfile versions with npm audit fix (no force): css-what 8.1.0, domutils 4.1.2, dom-serializer 3.2.0 and nested entities 9.0.0; frontend package version aligned to 0.1.0. Existing release archive was not rebuilt or altered. These are tooling dependencies; no claim that an exploitable runtime flaw was reproduced. Fresh CI must verify the corrected source before merge; audit gates remain unchanged.
