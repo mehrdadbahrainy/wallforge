@@ -1,0 +1,379 @@
+{
+  "qualified": {
+    "qualifiedUfwVersion": "0.36.2-6",
+    "observedUfwVersion": "0.36.2-6",
+    "expandedAvailable": true,
+    "directionSelectors": {
+      "available": true,
+      "directions": [
+        "in",
+        "out"
+      ],
+      "outboundRequiresBothPorts": true,
+      "routeAvailable": false,
+      "interfaceAvailable": true,
+      "interfaces": [
+        {
+          "name": "eth0",
+          "index": 2
+        },
+        {
+          "name": "wf-test",
+          "index": 7
+        }
+      ]
+    },
+    "portSelectors": {
+      "available": true,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "maxUnitsPerSelector": 15,
+      "rangeUnits": 2,
+      "sourceOptional": true,
+      "destinationRequired": true,
+      "numericOnly": true
+    },
+    "actions": [
+      "allow",
+      "deny",
+      "reject"
+    ],
+    "direction": "in",
+    "protocols": [
+      {
+        "protocol": "tcp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "udp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "any",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-tcp-udp",
+        "available": true
+      },
+      {
+        "protocol": "ipv6",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "esp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "ah",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "igmp",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "gre",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "vrrp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      }
+    ],
+    "broadPortlessProtected": [
+      "any",
+      "tcp",
+      "udp"
+    ],
+    "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+  },
+  "mismatch": {
+    "qualifiedUfwVersion": "0.36.2-6",
+    "observedUfwVersion": "0.36.2-7",
+    "expandedAvailable": false,
+    "directionSelectors": {
+      "available": false,
+      "directions": [
+        "in",
+        "out"
+      ],
+      "outboundRequiresBothPorts": true,
+      "routeAvailable": false,
+      "interfaceAvailable": false,
+      "interfaces": [
+        {
+          "name": "eth0",
+          "index": 2
+        }
+      ]
+    },
+    "portSelectors": {
+      "available": false,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "maxUnitsPerSelector": 15,
+      "rangeUnits": 2,
+      "sourceOptional": true,
+      "destinationRequired": true,
+      "numericOnly": true
+    },
+    "actions": [
+      "allow",
+      "deny",
+      "reject"
+    ],
+    "direction": "in",
+    "protocols": [
+      {
+        "protocol": "tcp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "udp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "any",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-tcp-udp",
+        "available": false
+      },
+      {
+        "protocol": "ipv6",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "esp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "ah",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "igmp",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "gre",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "vrrp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      }
+    ],
+    "broadPortlessProtected": [
+      "any",
+      "tcp",
+      "udp"
+    ],
+    "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+  },
+  "noInterfaces": {
+    "qualifiedUfwVersion": "0.36.2-6",
+    "observedUfwVersion": "0.36.2-6",
+    "expandedAvailable": true,
+    "directionSelectors": {
+      "available": true,
+      "directions": [
+        "in",
+        "out"
+      ],
+      "outboundRequiresBothPorts": true,
+      "routeAvailable": false,
+      "interfaceAvailable": false,
+      "interfaces": []
+    },
+    "portSelectors": {
+      "available": true,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "maxUnitsPerSelector": 15,
+      "rangeUnits": 2,
+      "sourceOptional": true,
+      "destinationRequired": true,
+      "numericOnly": true
+    },
+    "actions": [
+      "allow",
+      "deny",
+      "reject"
+    ],
+    "direction": "in",
+    "protocols": [
+      {
+        "protocol": "tcp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "udp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "any",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-tcp-udp",
+        "available": true
+      },
+      {
+        "protocol": "ipv6",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "esp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "ah",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "igmp",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "gre",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "vrrp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      }
+    ],
+    "broadPortlessProtected": [
+      "any",
+      "tcp",
+      "udp"
+    ],
+    "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+  }
+}

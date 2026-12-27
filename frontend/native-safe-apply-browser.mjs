@@ -115,6 +115,47 @@ try {
    const restored=await readRules();assert.equal(restored.snapshot,discovered.snapshot,'Exact original state restored');
    console.log('PASS actual installed native browser P1 source/destination typed list and range, exact preview and apply, exact rollback');
  }else console.log('P1 backend not present in this standalone 0.3.6-derived UI validation; P1 native browser qualification deferred');
+ // P2A actual installed gate must be explicitly required by the integrated candidate.
+ const scopes=discovered.ruleCapabilities?.directionSelectors;
+ if(process.env.WF_EXPECT_P2A==='1')assert.equal(scopes?.available,true,'Expected exact P2A host direction/interface backend');
+ if(scopes?.available===true){
+   assert.deepEqual(scopes.directions,['in','out']);assert.equal(scopes.routeAvailable,false);assert.equal(scopes.outboundRequiresBothPorts,true);
+   assert.equal(scopes.interfaceAvailable,true,'Native disposable kernel must provide interface discovery');
+   const iface=scopes.interfaces[0];assert.ok(iface&&iface.index>0&&iface.name!=='lo');
+   const dialog=page.getByRole('dialog',{name:'Add rule',exact:true});
+   const mutations=[];const track=r=>{if(r.method()==='POST'&&new URL(r.url()).pathname.includes('/changes/'))mutations.push(r.postDataJSON());};page.on('request',track);
+   // Incoming named interface, then outgoing with both explicit selectors; both are provisional and rolled back.
+   for(const direction of ['in','out']){
+     await page.getByRole('button',{name:'Add rule',exact:true}).click();
+     await dialog.getByLabel('Direction',{exact:true}).selectOption(direction);
+     await dialog.getByLabel('Network interface',{exact:true}).selectOption({label:iface.name+' (#'+iface.index+')'});
+     await dialog.getByLabel('Source IP/CIDR').fill('192.0.2.0/24');await dialog.getByLabel('Destination IP/CIDR').fill('198.51.100.0/24');
+     await dialog.getByLabel('Action',{exact:true}).selectOption('deny');
+     if(direction==='out'){
+       assert.deepEqual(await dialog.getByLabel('Protocol',{exact:true}).locator('option').evaluateAll(o=>o.map(x=>x.value)),['tcp','udp']);
+       await dialog.getByLabel('Source ports (required)',{exact:true}).fill('28120:28122');await dialog.getByLabel('Destination ports',{exact:true}).fill('18620,18622');
+     }else{
+       await dialog.getByLabel('First port',{exact:true}).fill('18619');await dialog.getByLabel('Last port',{exact:true}).fill('18619');
+     }
+     const response=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/preview')&&r.status()===200);
+     await dialog.getByRole('button',{name:'Preview change',exact:true}).click();
+     const applyP2=dialog.getByRole('button',{name:'Apply with rollback',exact:true});await applyP2.waitFor();assert.equal(await applyP2.isEnabled(),false);
+     const pr=await response;await pr.finished();const plan=await pr.json();
+     assert.equal(plan.after.direction,direction);assert.equal(plan.after.interface,iface.name);assert.deepEqual(plan.interfaceBindings,{[iface.name]:iface.index});
+     if(direction==='out'){assert.deepEqual(plan.after.sourcePorts,[[28120,28122]]);assert.deepEqual(plan.after.destinationPorts,[[18620,18620],[18622,18622]]);}
+     await dialog.getByText('Interface '+iface.name+' (#'+iface.index+')',{exact:false}).first().waitFor();
+     const applying=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200);
+     await dialog.getByLabel(/understand the risks/).check();await applyP2.click();await page.getByText(/Confirmation pending/).waitFor();
+     const ar=await applying;await ar.finished();const applied=await ar.json();
+     assert.deepEqual(applied.resultRule,plan.after);assert.deepEqual(applied.interfaceBindings,plan.interfaceBindings);assert.notDeepEqual(applied.before,applied.after);rolledBackIds.push(applied.changeId);
+     assert.equal(await page.getByRole('button',{name:'Confirm change',exact:true}).isEnabled(),false);
+     await page.getByRole('button',{name:'Roll back now',exact:true}).click();
+     await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
+     assert.equal((await readRules()).snapshot,discovered.snapshot,'Exact original state restored after P2A '+direction);
+   }
+   page.off('request',track);assert.equal(mutations.length,6,'Exactly preview/apply/rollback for each scoped rule');
+   console.log('PASS actual installed native browser P2A discovered interface, inbound/outbound exact typing, preview binding/apply and exact rollback');
+ }else console.log('P2A backend absent in standalone UI; installed-native P2A deferred');
  await page.getByRole('button',{name:'Activity',exact:true}).click();
  await page.getByRole('heading',{name:'Persistent firewall audit'}).waitFor();
  assert.equal(new Set(rolledBackIds).size,rolledBackIds.length);

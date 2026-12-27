@@ -4,7 +4,8 @@ import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import { FirewallRulesTableComponent } from './firewall-rules-table.component';
 import { FirewallRuleEditorComponent } from './firewall-rule-editor.component';
-import { FirewallRule, RuleSnapshot, RuleRow, RowOperation, rowActionAllowed, snapshotChanges, ruleNumber, isLifecycle, validLifecycle, sameRule, LifecycleReview, editableRule, ruleDescription, samePortSelectors } from './firewall-rules-view';
+import { FirewallSnapshotDetailsComponent } from './firewall-snapshot-details.component';
+import { FirewallRule, RuleSnapshot, RuleRow, RowOperation, rowActionAllowed, snapshotChanges, ruleNumber, isLifecycle, validLifecycle, sameRule, LifecycleReview, editableRule, ruleDescription, samePortSelectors, sameScope, bindingsText } from './firewall-rules-view';
 export type { FirewallRule } from './firewall-rules-view';
 type Operation='create'|'update'|'delete'|'enable'|'disable'|'rule-enable'|'rule-disable'|'rule-discard';
 interface Preview extends LifecycleReview { changeId: string; operation: string; before: string | null; after: FirewallRule | null;
@@ -12,14 +13,14 @@ interface Preview extends LifecycleReview { changeId: string; operation: string;
 interface Pending extends LifecycleReview { pending: boolean; changeId?: string; actor?: string; deadlineUtc?: number; before?: string[]; after?: string[]; protectedPorts?: number[]; }
 const emptyRule = (): FirewallRule => ({ family:4, action:'allow', protocol:'tcp', source:'0.0.0.0/0', destination:'0.0.0.0/0', portStart:443, portEnd:443 });
 const rowOps:Operation[]=['update','delete','rule-enable','rule-disable','rule-discard'];
-@Component({selector:'wf-safe-apply',standalone:true,imports:[FormsModule,FirewallRulesTableComponent,FirewallRuleEditorComponent],templateUrl:'./safe-apply.component.html',styleUrl:'./safe-apply.component.css'})
+@Component({selector:'wf-safe-apply',standalone:true,imports:[FormsModule,FirewallRulesTableComponent,FirewallRuleEditorComponent,FirewallSnapshotDetailsComponent],templateUrl:'./safe-apply.component.html',styleUrl:'./safe-apply.component.css'})
 export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterViewChecked {
   readonly rules = input.required<string[]>();readonly firewallState=input('active');readonly firewallAvailable=input(true);readonly firewallError=input<string|null>(null);
   readonly token=input.required<string>();readonly actor=input.required<string>();readonly readOnly=input(false);readonly changed=output<void>();
   readonly preview=signal<Preview|null>(null);readonly pending=signal<Pending|null>(null);readonly busy=signal(false);readonly error=signal('');readonly now=signal(Date.now());
   readonly modalVisible=signal(false);readonly resolution=signal('');readonly acknowledged=signal(false);readonly verified=signal(false);readonly available=signal(false);readonly rows=signal<RuleSnapshot|null>(null);readonly rowsLoading=signal(false);readonly rowsError=signal('');
   readonly editorOpen=signal(false);readonly selected=signal<RuleRow|null>(null);readonly selectedSnapshot=signal<string|null>(null);readonly previewDeadline=signal(0);
-  readonly ruleDescription=ruleDescription;readonly ruleNumber=ruleNumber;readonly isLifecycle=isLifecycle;readonly validLifecycle=validLifecycle;
+  readonly ruleDescription=ruleDescription;readonly ruleNumber=ruleNumber;readonly isLifecycle=isLifecycle;readonly validLifecycle=validLifecycle;readonly bindingsText=bindingsText;
   readonly globalBlocked=computed(()=>this.firewallState()==='active'&&(!this.rows()||!!this.rowsError())?'Verified rule inventory required before changing UFW.':this.rows()?.rules.some(r=>!r.enabled)?'Restore or discard disabled rules before changing firewall-wide state.':'');
   readonly pendingChanges=computed(()=>snapshotChanges(this.pending()?.before??[],this.pending()?.after??[]));
   readonly locked=computed(()=>this.busy()||this.rowsLoading()||(!this.readOnly()&&(!this.available()||!!this.pending()?.pending))||this.editorOpen());
@@ -103,17 +104,17 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     if(this.operation==='create'&&(!data||this.rowsError())||['enable','disable'].includes(this.operation)&&this.globalBlocked())return;
     this.invalidate();this.error.set('');this.busy.set(true);
     const body={operation:this.operation,index:isRow?row!.position:null,rule:['create','update'].includes(this.operation)?{...this.rule}:null,...(isRow?{snapshot:this.selectedSnapshot(),identity:row!.identity}:{})};
-    try{const result=await this.post<Preview>('preview',body);if(!this.destroyed){if(result.operation!==this.operation||body.rule&&(!editableRule(result.after,data?.ruleCapabilities)||body.rule.family!==result.after.family||body.rule.action!==result.after.action||body.rule.protocol!==result.after.protocol||!samePortSelectors(body.rule,result.after))||isLifecycle(this.operation)&&(!validLifecycle({...result,resultRule:result.after})||!sameRule(result.selectedRule,row?.rule)||result.logicalPosition!==ruleNumber(row!))){this.error.set(isLifecycle(this.operation)?'Host lifecycle preview could not be verified. No changes were applied.':'Host rule preview could not be verified. No changes were applied.');return;}this.preview.set(result);this.focusNext='preview';this.previewDeadline.set(Date.now()+result.expiresIn*1000);this.now.set(Date.now());}}
-    catch(e){this.showError(e);if(isRow&&e instanceof HttpErrorResponse&&e.status===409){this.closeEditor(false);this.rows.set(null);}}
+    try{const [result,{previewBindingsMatch}]=await Promise.all([this.post<Preview>('preview',body),import('./firewall-rule-inventory')]);if(!this.destroyed){if(!previewBindingsMatch({...result,resultRule:result.after},data?.ruleCapabilities,row?.rule)){this.error.set('Interface binding changed or could not be verified. Refresh rules before retrying.');this.closeEditor(false);this.rows.set(null);return;}if(result.operation!==this.operation||body.rule&&(!editableRule(result.after,data?.ruleCapabilities)||body.rule.family!==result.after.family||body.rule.action!==result.after.action||body.rule.protocol!==result.after.protocol||!samePortSelectors(body.rule,result.after)||!sameScope(body.rule,result.after)||!validLifecycle({...result,resultRule:result.after}))||isLifecycle(this.operation)&&(!validLifecycle({...result,resultRule:result.after})||!sameRule(result.selectedRule,row?.rule)||result.logicalPosition!==ruleNumber(row!))){this.error.set(isLifecycle(this.operation)?'Host lifecycle preview could not be verified. No changes were applied.':'Host rule preview could not be verified. No changes were applied.');return;}this.preview.set(result);this.focusNext='preview';this.previewDeadline.set(Date.now()+result.expiresIn*1000);this.now.set(Date.now());}}
+    catch(e){this.showError(e);if((isRow||this.operation==='create')&&e instanceof HttpErrorResponse&&e.status===409){this.closeEditor(false);this.rows.set(null);}}
     finally{this.busy.set(false);}
-    if(!this.destroyed&&!this.rows()&&isRow)await this.refreshRules();
+    if(!this.destroyed&&!this.rows()&&(isRow||this.operation==='create'))await this.refreshRules();
   }
   async apply():Promise<void>{const p=this.preview();if(!p||!this.acknowledged()||!this.canEdit()||this.previewRemaining()===0)return;this.verified.set(false);await this.perform('apply',p.changeId);}
   async confirm():Promise<void>{const p=this.pending();if(this.readOnly()||!this.available()||p?.actor!==this.actor()||!p.changeId||!validLifecycle(p)||!this.verified()||this.remaining()===0||this.busy())return;await this.perform('confirm',p.changeId);}
   async rollback():Promise<void>{const id=this.pending()?.changeId;if(this.readOnly()||!id||this.busy())return;await this.perform('rollback',id);}
   private async perform(operation:string,changeId:string):Promise<void>{
     this.busy.set(true);this.error.set('');let failed=false;
-    try{const p=await this.post<Pending>(operation,{changeId});if(!this.destroyed){this.pending.set(p);this.closeEditor(false);this.modalVisible.set(p.pending);this.verified.set(false);this.rows.set(null);this.focusNext=p.pending?'pending':'table';this.changed.emit();}}
+    try{const p=await this.post<Pending>(operation,{changeId});if(!this.destroyed){const plan=this.preview();if(operation==='apply'&&plan&&(plan.after?.direction||plan.selectedRule?.direction)&&(!validLifecycle(p)||bindingsText(p)!==bindingsText(plan)||(plan.after&&!sameRule(plan.after,p.resultRule)))){this.available.set(false);this.error.set('Pending scope could not be verified. Check pending change or roll back.');}if(operation!=='apply'&&!p.pending)this.available.set(true);this.pending.set(p);this.closeEditor(false);this.modalVisible.set(p.pending);this.verified.set(false);this.rows.set(null);this.focusNext=p.pending?'pending':'table';this.changed.emit();}}
     catch(e){failed=true;this.closeEditor(false);this.showError(e);}finally{this.busy.set(false);}
     if(failed&&!this.destroyed){const warning=this.error();await this.refreshPending();if(!this.destroyed)this.error.set(warning);}
     else if(!this.destroyed&&!this.pending()?.pending)await this.refreshRules();
