@@ -20,6 +20,7 @@ import urllib.request
 BASE='https://127.0.0.1:5443'
 CERT='/opt/wallforge/tls/localhost.crt'
 JOURNAL=pathlib.Path('/var/lib/wallforge-agent/pending.json')
+DISABLED=pathlib.Path('/var/lib/wallforge-agent/disabled-rules.json')
 RULEFILES=[pathlib.Path('/etc/ufw/user.rules'),pathlib.Path('/etc/ufw/user6.rules')]
 PREFIX='/api/host/firewall/changes/'
 
@@ -71,7 +72,19 @@ class Client:
         assert self.call('/api/auth/me')['role']==role
         return password
     def preview(self,rule=None,op='create',index=None,status=200):
-        return self.call(PREFIX+'preview',dict(operation=op,index=index,rule=rule),status)
+        change=dict(operation=op,index=index,rule=rule)
+        if op in ('update','delete'):
+            current=self.call('/api/host/firewall/rules')
+            change.update(snapshot=current['snapshot'],identity=next(row['identity'] for row in current['rules'] if row['position']==index))
+        return self.call(PREFIX+'preview',change,status)
+    def row_preview(self,op,port,family=4,status=200):
+        inv=self.call('/api/host/firewall/rules')
+        row=next(r for r in inv['rules'] if r['rule'] and r['rule']['portStart']==port and r['rule']['family']==family and r['enabled']==(op=='rule-disable'))
+        return self.call(PREFIX+'preview',dict(operation=op,index=row['position'],rule=None,snapshot=inv['snapshot'],identity=row['identity']),status)
+    def row_change(self,op,port,family=4,confirm=True):
+        cid=self.row_preview(op,port,family)['changeId'];assert self.change('apply',cid)['pending']
+        if confirm:self.change('confirm',cid)
+        return cid
     def change(self,op,cid,status=200):
         return self.call(PREFIX+op,dict(changeId=cid),status)
     def pending(self):return self.call(PREFIX+'pending')
@@ -125,6 +138,117 @@ def probe(family=4,port=18080,expected=None):
     return ok
 
 
+def expanded_protocol_acceptance(admin,baseline):
+    # Only disposable isolated native fixture. No framework/profile/global policy changes.
+    caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
+    assert caps['expandedAvailable'] and caps['observedUfwVersion']=='0.36.2-6'
+    assert next(x for x in caps['protocols'] if x['protocol']=='ipv6')['families']==[4]
+    for proto in ('any','tcp','udp'):
+        admin.preview(dict(rule(),protocol=proto,portStart=None,portEnd=None),status=409)
+    for r in (dict(rule(),protocol='any',portEnd=18082),dict(rule(22),protocol='any'),
+              dict(rule(),protocol='gre'),dict(rule(),protocol='icmp',portStart=None,portEnd=None),
+              dict(rule(family=6),protocol='ipv6',portStart=None,portEnd=None),
+              dict(rule(family=6),protocol='igmp',portStart=None,portEnd=None)):
+        admin.preview(r,status=409)
+    assert snapshot()==baseline and not JOURNAL.exists()
+    evidence('native protocol enum, broad portless/management selectors and unsafe any-range rejected before mutation')
+
+    def kernel(r,protocol,expected,action='ACCEPT'):
+        args=['iptables' if r['family']==4 else 'ip6tables','-C',
+              'ufw-user-input' if r['family']==4 else 'ufw6-user-input','-p',protocol,
+              '-s',r['source'],'-d',r['destination']]
+        if r['portStart'] is not None:args+=['--dport',str(r['portStart'])]
+        args+=['-j',action]
+        result=system(*args,check=False)
+        assert result.returncode==(0 if expected else 1),(args,result.returncode,result.stderr)
+    def row(r):
+        inv=admin.call('/api/host/firewall/rules')
+        selected=next(x for x in inv['rules'] if x['rule']==r)
+        return inv,selected
+    # Actual UDP echo listener in the same disposable isolated peer network.
+    import subprocess
+    import select
+    server="""import socket,sys
+s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM)
+s.bind((sys.argv[2],int(sys.argv[3])))
+print('ready',flush=True)
+while True:
+    data,address=s.recvfrom(1024)
+    s.sendto(data,address)
+"""
+    client="import socket,sys; s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM);s.settimeout(2);s.sendto(b'wf-protocol-probe',(sys.argv[2],int(sys.argv[3])));assert s.recv(64)==b'wf-protocol-probe'"
+    peers=[(4,socket.AF_INET,'198.18.0.1'),(6,socket.AF_INET6,'2001:db8:31::1')]
+    servers=[]
+    try:
+        for f,af,ip in peers:
+            for port in (18080,18081):
+                proc=subprocess.Popen(['python3','-u','-c',server,str(af),ip,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                servers.append(proc)
+                ready,_,_=select.select([proc.stdout],[],[],5)
+                assert ready and proc.stdout.readline().strip()=='ready','UDP fixture failed to become ready within 5 seconds'
+        def udp(f,port=18080):
+            af,ip=next((af,ip) for x,af,ip in peers if x==f)
+            return system('ip','netns','exec','wf-peer','python3','-c',client,str(af),ip,str(port),check=False).returncode==0
+        for f,af,ip in peers:
+            assert not udp(f) and not probe(f)
+            r=dict(rule(family=f),protocol='any')
+            cid=begin(admin,r)
+            assert probe(f,18080,expected=True) and udp(f) and not probe(f,18081) and not udp(f,18081)
+            for proto in ('tcp','udp'):kernel(r,proto,True)
+            _,selected=row(r);assert selected['manageable'] and not selected['protected'] and selected['destinationPort']=='18080'
+            admin.change('confirm',cid)
+            for proto in ('tcp','udp'):admin.preview(dict(r,protocol=proto),status=409)
+            tail=dict(rule(18090,f),protocol='tcp');tail_cid=begin(admin,tail);admin.change('confirm',tail_cid)
+            current=r
+            for proto in ('tcp','udp','any'):
+                inv,selected=row(current);replacement=dict(r,protocol=proto)
+                plan=admin.preview(replacement,'update',selected['position']);admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
+                current=replacement
+                assert probe(f,18080)==(proto in ('tcp','any')) and udp(f)==(proto in ('udp','any'))
+                for p0 in ('tcp','udp'):kernel(r,p0,proto=='any' or p0==proto)
+                inv,selected=row(current);_,tail_row=row(tail);assert selected['position']<tail_row['position']
+            _,tail_row=row(tail);p=admin.preview(None,'delete',tail_row['position']);admin.change('apply',p['changeId']);admin.change('confirm',p['changeId'])
+            inv,selected=row(r);p=admin.preview(None,'delete',selected['position']);admin.change('apply',p['changeId']);admin.change('confirm',p['changeId'])
+            assert not udp(f) and not probe(f)
+            for proto in ('tcp','udp'):kernel(r,proto,False)
+            assert snapshot()==baseline
+        evidence('actual IPv4/IPv6 any single port TCP+UDP, adjacent TCP+UDP blocked, overlap denied, non-tail any/TCP/UDP replacement and exact delete')
+    finally:
+        for proc in servers:proc.terminate();proc.wait(timeout=10)
+    # Every portless native protocol across its supported address families.
+    # Inspect actual kernel chains, not fabricated packet effects for tunnel/control protocols.
+    for proto in ('ipv6','esp','ah','igmp','gre','vrrp'):
+        for family in ((4,) if proto in ('ipv6','igmp') else (4,6)):
+            r=dict(rule(family=family),protocol=proto,portStart=None,portEnd=None)
+            cid=begin(admin,r);kernel(r,proto,True)
+            _,selected=row(r);assert selected['manageable'] and not selected['protected'] and selected['sourcePort'] is None and selected['destinationPort'] is None
+            admin.change('rollback',cid);kernel(r,proto,False);assert snapshot()==baseline
+    # Portless action/protocol replacement at non-tail position, then lifecycle.
+    r=dict(rule(),protocol='gre',portStart=None,portEnd=None)
+    cid=begin(admin,r);admin.change('confirm',cid)
+    tail=dict(r,protocol='esp');cid=begin(admin,tail);admin.change('confirm',cid)
+    deny=dict(r,action='deny')
+    inv,selected=row(r);plan=admin.preview(deny,'update',selected['position']);admin.change('apply',plan['changeId'])
+    kernel(deny,'gre',True,'DROP');kernel(r,'gre',False)
+    admin.change('rollback',plan['changeId']);kernel(r,'gre',True)
+    repl=dict(r,protocol='ah')
+    inv,selected=row(r);plan=admin.preview(repl,'update',selected['position']);admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
+    kernel(repl,'ah',True);kernel(r,'gre',False)
+    _,selected=row(repl);_,tail_row=row(tail);assert selected['position']<tail_row['position']
+    plan=admin.preview(r,'update',selected['position']);admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
+    _,tail_row=row(tail);plan=admin.preview(None,'delete',tail_row['position']);admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
+    inv,selected=row(r);payload=dict(operation='rule-disable',index=selected['position'],rule=None,snapshot=inv['snapshot'],identity=selected['identity'])
+    plan=admin.call(PREFIX+'preview',payload);admin.change('apply',plan['changeId']);kernel(r,'gre',False)
+    admin.change('confirm',plan['changeId']);inv,selected=row(r);assert not selected['enabled']
+    plan=admin.call(PREFIX+'preview',dict(operation='rule-enable',index=None,rule=None,snapshot=inv['snapshot'],identity=selected['identity']))
+    admin.change('apply',plan['changeId']);kernel(r,'gre',True);admin.change('rollback',plan['changeId'])
+    inv,selected=row(r);assert not selected['enabled'] and not selected['position']
+    plan=admin.call(PREFIX+'preview',dict(operation='rule-discard',index=None,rule=None,snapshot=inv['snapshot'],identity=selected['identity']))
+    admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
+    assert snapshot()==baseline and not DISABLED.exists()
+    evidence('actual selected native portless protocols kernel rules across allowed families; exact rollback and portless desired lifecycle')
+
+
 def setup_and_validate():
     assert os.geteuid()==0 and os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1', 'Only use in isolated CI guest.'
     processes=network_setup()
@@ -147,8 +271,33 @@ def setup_and_validate():
         evidence('root agent rechecks locked local account before write preview')
         admin.preview(rule(22),status=409);admin.preview(rule(5443),status=409)
         admin.preview(dict(rule(),source='198.18.0.2;id'),status=409)
+        Client().call('/api/host/firewall/rules',status=401)
+        viewer.call('/api/host/firewall/rules',status=403)
+        inventory=admin.call('/api/host/firewall/rules')
+        assert len(inventory['rules'])==len(admin.rules()) and inventory['rules'][0]['protected']
+        assert inventory['toggleSupported'] is True
+        admin.call(PREFIX+'preview',dict(operation='delete',index=1,rule=None),status=409)
+        admin.call(PREFIX+'preview',dict(operation='delete',index=1,rule=None,snapshot=inventory['snapshot'],identity='0'*64),status=409)
         admin.preview(None,'delete',1,status=409);assert snapshot()==before
         evidence('protected ports, protected rule and invalid input rejected without mutation')
+        # External UFW edits deliberately use fixed benign disposable test ports.
+        # This explicit-source IPv6 projection may omit (v6) beside its port.
+        system('ufw','allow','in','proto','tcp','from','2001:db8:31::2','to','::/0','port','18092')
+        system('ufw','allow','in','proto','tcp','from','198.18.0.2','to','0.0.0.0/0','port','18093','comment','fixture-only')
+        table=admin.call('/api/host/firewall/rules')
+        ipv6=next(r for r in table['rules'] if r['rule'] and r['rule']['portStart']==18092)
+        assert ipv6['family']=='ipv6' and ipv6['rule']['source']=='2001:db8:31::2/128' and ipv6['rule']['destination']=='::/0'
+        comment=next(r for r in table['rules'] if r['raw'] and 'fixture-only' in r['raw'])
+        assert not comment['manageable'] and comment['protected'] and comment['rule'] is None
+        admin.preview(dict(rule(),protocol='gre',portStart=None,portEnd=None),status=409)
+        admin.call(PREFIX+'preview',dict(operation='delete',index=comment['position'],rule=None,snapshot=table['snapshot'],identity=comment['identity']),status=409)
+        system('ufw','allow','in','proto','udp','from','198.18.0.2','to','0.0.0.0/0','port','18094')
+        admin.call(PREFIX+'preview',dict(operation='delete',index=ipv6['position'],rule=None,snapshot=table['snapshot'],identity=ipv6['identity']),status=409)
+        for port in (18094,18093,18092):
+            idx=next(i for i,line in enumerate(admin.rules(),1) if str(port) in line)
+            system('ufw','--force','delete',str(idx))
+        assert snapshot()==before
+        evidence('authoritative explicit IPv6 source, annotated rule read-only, stale row identity after external drift, exact baseline')
         second=Client();second.login('wf-safe-second','admin')
         plans=[admin.preview(rule()),second.preview(rule(18081))]
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -158,7 +307,7 @@ def setup_and_validate():
         pending=admin.pending();assert pending['pending'];[admin,second][next(i for i,x in enumerate(results) if x[0]==409)].change('rollback',pending['changeId']);assert snapshot()==before
         evidence('concurrent administrators contend safely; exactly one pending, another admin can roll back')
         cid=begin(admin,rule());assert probe(expected=True) and not probe(6)
-        assert admin.pending()['changeId']==cid;admin.preview(rule(18081),status=409)
+        pending=admin.pending();assert pending['changeId']==cid and {22,5443}<=set(pending['protectedPorts']);admin.preview(rule(18081),status=409)
         admin.change('confirm',cid);assert not JOURNAL.exists() and probe();evidence('IPv4 create, one pending change, explicit confirmation')
         idx=next(i for i,line in enumerate(admin.rules(),1) if '18080/tcp' in line and '(v6)' not in line)
         plan=admin.preview(rule(18081),'update',idx);admin.change('apply',plan['changeId'])
@@ -174,6 +323,54 @@ def setup_and_validate():
         idx6=next(i for i,line in enumerate(admin.rules(),1) if '18081/tcp' in line and '2001:db8:31::' in line)
         plan=admin.preview(None,'delete',idx6);admin.change('apply',plan['changeId']);assert not probe(6,18081);admin.change('confirm',plan['changeId'])
         assert snapshot()==before;evidence('real IPv6 replace and delete confirmed')
+        spec=__import__('importlib.util',fromlist=['spec_from_file_location']).spec_from_file_location('ufw_format',pathlib.Path(__file__).with_name('ufw-native-protocol-format.py'))
+        fmt=__import__('importlib.util',fromlist=['module_from_spec']).module_from_spec(spec);spec.loader.exec_module(fmt);fmt.validate()
+        expanded_protocol_acceptance(admin,before)
+        # Exact two-part state and actual reachability for independent IPv4/IPv6 rules.
+        for f in (4,6):
+            for port in (18080,18081):
+                cid=begin(admin,rule(port,f));admin.change('confirm',cid);assert probe(f,port,expected=True)
+        enabled_snapshot=snapshot()
+        original_order=admin.rules()
+        for f in (4,6):
+            admin.row_change('rule-disable',18080,f)
+            assert not probe(f,18080) and probe(f,18081,expected=True)
+        disabled_snapshot=snapshot();disabled_bytes=DISABLED.read_bytes()
+        assert DISABLED.stat().st_uid==0 and DISABLED.stat().st_mode&0o777==0o600
+        table=admin.call('/api/host/firewall/rules')
+        assert len([r for r in table['rules'] if not r['enabled']])==2
+        assert all(r['position'] is None for r in table['rules'] if not r['enabled'])
+        admin.preview(None,'disable',status=409)  # not the global switch
+        # A stale external edit blocks desired-state operations; never silently reinsert.
+        system('ufw','allow','in','proto','udp','from','198.18.0.2','to','0.0.0.0/0','port','18094')
+        admin.call('/api/host/firewall/rules',status=409);admin.preview(rule(18090),status=409)
+        idx=next(i for i,line in enumerate(admin.rules(),1) if '18094' in line)
+        system('ufw','--force','delete',str(idx))
+        assert snapshot()==disabled_snapshot and DISABLED.read_bytes()==disabled_bytes
+        # Explicit pending enable rollback restores both exact files and disabled state.
+        cid=admin.row_change('rule-enable',18080,4,confirm=False);assert probe(4,18080,expected=True)
+        pending=admin.pending();assert pending['operation']=='rule-enable' and pending['selectedRule']==rule(18080,4) and pending['desiredTransition']=={'before':'disabled','after':'active'} and 'disabledBefore' not in pending
+        admin.change('rollback',cid);assert snapshot()==disabled_snapshot and DISABLED.read_bytes()==disabled_bytes and not probe(4,18080)
+        cid=admin.row_change('rule-enable',18080,6,confirm=False);assert probe(6,18080,expected=True)
+        try:
+            system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
+            assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
+            wait_for(lambda:not JOURNAL.exists(),125)
+            assert snapshot()==disabled_snapshot and DISABLED.read_bytes()==disabled_bytes and not probe(6,18080)
+        finally:
+            system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+        wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
+        evidence('independent host timer restores exact UFW and disabled desired state with API/agent stopped')
+        # Re-enable inserts before remaining family rule, not at arbitrary tail.
+        for f in (6,4):
+            admin.row_change('rule-enable',18080,f);assert probe(f,18080,expected=True)
+        assert not DISABLED.exists() and snapshot()==enabled_snapshot and admin.rules()==original_order
+        for port in (18081,18080):
+            for f in (6,4):
+                row=next(r for r in admin.call('/api/host/firewall/rules')['rules'] if r['rule'] and r['rule']['portStart']==port and r['rule']['family']==f)
+                cid=admin.preview(None,'delete',row['position'])['changeId'];admin.change('apply',cid);admin.change('confirm',cid)
+        assert snapshot()==before
+        evidence('real IPv4/IPv6 individual disable, multiple desired positions, fail-closed external drift, exact dual rollback and re-enable original order')
         cid=begin(admin,rule());assert probe();system('systemctl','restart','wallforge-agent.service')
         wait_for(lambda:not JOURNAL.exists(),30);assert snapshot()==before and not probe();evidence('agent restart restores unconfirmed snapshot')
         cid=begin(admin,rule());assert probe();system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
@@ -190,8 +387,13 @@ def setup_and_validate():
         assert snapshot()==before; evidence('live group revocation denies confirmation, then restart recovers')
         # Persist an unconfirmed change for separate CI reboot validation (new credentials; fresh session).
         fresh=Client();fresh.login('wf-reboot-admin','admin')
-        cid=begin(fresh,rule());assert probe();pathlib.Path('/var/tmp/wf-safe-reboot-baseline.json').write_text(json.dumps(before))
-        assert JOURNAL.exists();evidence('durable pending change ready for reboot test')
+        cid=begin(fresh,rule());fresh.change('confirm',cid)
+        fresh.row_change('rule-disable',18080);assert not probe() and snapshot()==before
+        saved=hashlib.sha256(DISABLED.read_bytes()).hexdigest()
+        pathlib.Path('/var/tmp/wf-safe-disabled-reboot.sha256').write_text(saved)
+        fresh.row_change('rule-enable',18080,confirm=False);assert probe() and not DISABLED.exists()
+        pathlib.Path('/var/tmp/wf-safe-reboot-baseline.json').write_text(json.dumps(before))
+        assert JOURNAL.exists();evidence('durable pending re-enable with disabled state preimage ready for reboot test')
     finally:
         for proc in processes:proc.terminate();proc.wait(timeout=10)
         system('ip','netns','del','wf-peer',check=False)
@@ -210,6 +412,14 @@ def post_reboot():
     assert any(item['event']=='boot-preimage-restored' for item in records) and any(item['event']=='confirmed' for item in records)
     evidence('persistent root-owned firewall audit survived native reboot')
     evidence('native reboot restores durable pending snapshot and SSH remains reachable')
+    assert hashlib.sha256(DISABLED.read_bytes()).hexdigest()==pathlib.Path('/var/tmp/wf-safe-disabled-reboot.sha256').read_text()
+    c=Client();c.login('wf-disabled-reboot-check','admin')
+    row=next(r for r in c.call('/api/host/firewall/rules')['rules'] if r['rule'] and r['rule']['portStart']==18080)
+    assert not row['enabled'] and row['position'] is None
+    cid=c.row_change('rule-discard',18080,confirm=False)
+    pending=c.pending();assert pending['operation']=='rule-discard' and pending['selectedRule']==rule() and pending['desiredTransition']=={'before':'disabled','after':'absent'} and pending['before']==pending['after']
+    c.change('confirm',cid);assert not DISABLED.exists() and snapshot()==before
+    evidence('native reboot restores byte-exact disabled state without reinserting confirmed disabled rule; explicit discard unchanged active UFW')
 
 
 def memory_kib(pid):

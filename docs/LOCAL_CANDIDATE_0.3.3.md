@@ -1,0 +1,23 @@
+# Experimental local 0.3.3 stabilization — locally accepted, unpublished
+
+Baseline: corrected exact [#38 local 0.3.2](LOCAL_CANDIDATE_0.3.2.md), owner handoff completed. Preserve its immutable artifact and every active sample. Latest public stable remains [0.3.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.0). No main merge, tag, public release, system upgrade or production qualification.
+
+## Scope
+- [#41 contention stabilization](PACKAGE_TRANSACTIONS_CANDIDATE.md#known-local-032-issue-and-next-stabilization): a Services-scoped, bounded, cancellable queue for only existing GET reads and exact known busy response, no mutation replay or stale eligibility; preserve visual design, role/CSRF, explicit consent and package/service controls.
+- [Measured agent response allocation #17](AGENT_RESPONSE_ALLOCATION.md): exact #37 fix, pooled bounded cleared buffers and owned JSON after validation; unchanged GC, permissions, limits, authorization, independent recovery. #39 measured lower memory with comparable performance in same-VM bounded workload.
+- No new package, service or account feature; [Epic #34](https://github.com/mehrdadbahrainy/wallforge/issues/34) and v0.4.0 roadmap preserved.
+
+## Qualification
+Use the exact new unpublished CI artifact only after verifying ZIP digest, archive SHA256SUMS, embedded VERSION=0.3.3 and SOURCE_COMMIT=exact synthetic source; any new installation requires separate coordination and a fresh disposable lab/VM, never overwrite accepted 0.3.2 or operational Platrix.
+
+- Frontend actual Chromium known busy serialization, bounded exhaustion, unrelated errors, cancellation/navigation, selection/freshness, no automatic POST replay, both roles/fixed shell/mobile, existing package/authorization, resource and 180 lifecycle gates unchanged.
+- API owned-buffer framing, malformed/large/cancelled, actual Unix socket semaphore and HTTP ownership, synthetic allocation/retention.
+- Exact native independent comparison: accepted #38 exact 206caa99 (0.3.2) vs current source (0.3.3), three 5-warm/30-pair cold trials and 180-pair long soak, same strict original memory/latency thresholds, preserve all results and prior failed samples. No claim #17 closed.
+- All previous actual native signed package/SSH/firewall recovery and candidate build/version/coverage/regression gates; real installed Windows #41 acceptance separately authorized if needed. No independent audit or production claim (#7/#11/#17 and hosted cgroup remain separate).
+
+## Final exact local acceptance — 2026-12-27
+
+- Source [#43 exact 9b643c60f0c96fb3470f762aec59dbc251422454](https://github.com/mehrdadbahrainy/wallforge/pull/43#issuecomment-8128712116), run 52158430509, artifact 17995142346. ZIP digest `e917d6de66a7232462bdadd7331554c0813bd016e22e0d42ec55ab075ee4d1c3`; inner archive `04c54a5ffe3508c3d4d500c518f3360769d6bb74b14072faa9b8918b7f553577`; embedded synthetic source `1f232caafecbc07d4f4d2d3fd9d8b44ad773ed37`, version `0.3.3` and actual worker/launcher/harness bytes verified. This documentation overlay is not a new binary or artifact.
+- Exact CI 21/24 passed: two strict hosted Linux Docker cgroup prerequisites and older baseline diagnostic failed; current-candidate runnable and native/multi-run gates passed. Full native 30 pair API +14556 KiB, agent+56 KiB p95 1479.34ms; current independent 3 cold +13968/+14256/+14184 KiB, accepted baseline +16704/+16444/+16388 red (strict <16384), median −2260 KiB / −13.7%; current 180 soak passed. Different runners make causal latency claims inappropriate. Prior same-VM #39 evidence still applies. Independent local Chromium p95 1519.39ms failed strict 1500 despite stable memory; exact CI 180 +721676B/p95 618.06ms stable, failure preserved. #17 remains tracked, not proof leak-free.
+- Fresh isolated Windows actual package launcher and installed Chromium accepted: five genuine 409,409,200 automatic GET recoveries; no mock, no manual package Refresh, exactly 4 confirmation POSTs/5 previews, no replay; actual signed fixture install/selected/all, held/protected unchanged, signed official jq + two dependencies observed/dpkg exact 3/3. Actual secure SSH socket-only stop/restart, UFW recovery and old controls/viewer passed; fixture cleanup verified, prior local samples unchanged. Optional local handoff authorized only; independent owner confirmation of same 0.3.2 contention and read-only Refresh recovery is recorded in [#41](https://github.com/mehrdadbahrainy/wallforge/issues/41#issuecomment-8128723888).
+- No production recommendation or public publication; independent audit, operational qualification and #17 remain open. Links to exact evidence, [CI and local acceptance](https://github.com/mehrdadbahrainy/wallforge/pull/43#issuecomment-8128712116).

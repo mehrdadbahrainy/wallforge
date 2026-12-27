@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Bounded local UFW Safe Apply agent; only native Ubuntu installations enable it."""
+"""Bounded local UFW Safe Apply agent for native Ubuntu or host-attested isolated labs."""
 import argparse
 import base64
 import contextlib
@@ -7,6 +7,7 @@ import fcntl
 import grp
 import hashlib
 import ipaddress
+import importlib.util
 import json
 import os
 import pathlib
@@ -22,17 +23,31 @@ import time
 
 MAX_MESSAGE = 16384
 MAX_RULES = 256
+MAX_DISABLED_FILE = 256 * 1024
 MAX_FILE = 2 * 1024 * 1024
 MAX_AUDIT_BYTES = 4 * 1024 * 1024
 PREVIEW_SECONDS = 120
 ROLLBACK_SECONDS = 90
 FILES = ('user.rules', 'user6.rules')
 STATE = pathlib.Path('/var/lib/wallforge-agent')
+APT_HELPER = pathlib.Path(__file__).with_name('wallforge-apt-transactions.py')
+PACKAGE_PLAN_SECONDS = 120
+PACKAGE_PLAN_ACTORS = 16
+PACKAGE_JOB_LIMIT = 48
+PACKAGE_JOB_MAX = 512 * 1024
+PACKAGE_ID = re.compile(r'[0-9a-f]{48}\Z')
 SOCKET = pathlib.Path('/run/wallforge-agent/control.sock')
 UFW = pathlib.Path('/etc/ufw')
 
 class Rejected(Exception):
     pass
+
+
+class AptPolicyFailed(Rejected):
+    """Only the fixed read-only APT policy command may signal the known cache race."""
+    def __init__(self, retryable=False):
+        super().__init__('Local APT package metadata unavailable; inspect local system journal.')
+        self.retryable = retryable
 
 
 def require(condition, message):
@@ -86,16 +101,63 @@ def normalized_network(value, family):
     return str(net)
 
 
+# UFW 0.36.2-6 native CLI protocol vocabulary. Never infer arbitrary IP
+# protocol numbers, ICMP framework rules or multiport by passing user text.
+PORT_PROTOCOLS=('tcp','udp','any')
+PORTLESS_PROTOCOLS=('ipv6','esp','ah','igmp','gre','vrrp')
+IPV4_ONLY_PROTOCOLS=('ipv6','igmp')
+QUALIFIED_UFW_VERSION='0.36.2-6'
+
+
+def affects_protected(rule,protected):
+    if rule['protocol'] in PORTLESS_PROTOCOLS:return False
+    if rule['portStart'] is None:return bool(protected)
+    return any(rule['portStart']<=port<=rule['portEnd'] for port in protected)
+
+
+def port_display(rule):
+    if rule is None or rule['protocol'] in PORTLESS_PROTOCOLS:return None
+    if rule['portStart'] is None:return 'any'
+    return str(rule['portStart']) if rule['portStart']==rule['portEnd'] else f"{rule['portStart']}:{rule['portEnd']}"
+
+
+def expanded_rule(rule):
+    return rule is not None and (rule['protocol'] not in ('tcp','udp') or rule['portStart'] is None)
+
+
+def rule_capabilities(version):
+    enabled=version==QUALIFIED_UFW_VERSION
+    return dict(qualifiedUfwVersion=QUALIFIED_UFW_VERSION,observedUfwVersion=version,
+        expandedAvailable=enabled,actions=['allow','deny','reject'],direction='in',
+        protocols=[dict(protocol=proto,families=[4,6],selector='destination-single-or-range',available=True)
+                   for proto in ('tcp','udp')]+
+                  [dict(protocol='any',families=[4,6],selector='destination-single-tcp-udp',available=enabled)]+
+                  [dict(protocol=proto,families=[4] if proto in IPV4_ONLY_PROTOCOLS else [4,6],
+                        selector='portless',available=enabled) for proto in PORTLESS_PROTOCOLS],
+        broadPortlessProtected=['any','tcp','udp'],
+        warning='Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol.')
+
 def normalized_rule(data, protected):
     keys(data, ('family', 'action', 'protocol', 'source', 'destination', 'portStart', 'portEnd'))
     family = data['family']
     require(type(family) is int and family in (4, 6), 'Choose IPv4 or IPv6.')
     require(data['action'] in ('allow', 'deny', 'reject'), 'Unsupported action.')
-    require(data['protocol'] in ('tcp', 'udp'), 'Unsupported protocol.')
-    start, end = data['portStart'], data['portEnd']
-    require(type(start) is int and type(end) is int and 1 <= start <= end <= 65535, 'Invalid port range.')
-    require(not any(start <= port <= end for port in protected), 'Management/SSH ports are protected in WallForge.')
-    return dict(data, source=normalized_network(data['source'], family), destination=normalized_network(data['destination'], family))
+    proto=data['protocol']
+    require(proto in PORT_PROTOCOLS+PORTLESS_PROTOCOLS,'Unsupported native UFW protocol.')
+    require(not (family==6 and proto in IPV4_ONLY_PROTOCOLS),'This native protocol is IPv4 only.')
+    start,end=data['portStart'],data['portEnd']
+    if proto in PORTLESS_PROTOCOLS:
+        require(start is None and end is None,'This protocol has no port selector.')
+    elif start is None or end is None:
+        require(start is None and end is None,'Both port bounds must be null for a portless selector.')
+    else:
+        require(type(start) is int and type(end) is int and 1<=start<=end<=65535,'Invalid port range.')
+        # In UFW 0.36.2-6, any + multiport/range can compile without ANY
+        # port match: prohibit BEFORE dry-run/apply, not merely post-verify.
+        require(proto!='any' or start==end,'Protocol any accepts one destination port only. Choose TCP or UDP for a range.')
+    rule=dict(data,source=normalized_network(data['source'],family),destination=normalized_network(data['destination'],family))
+    require(not affects_protected(rule,protected),'Management/SSH ports are protected in WallForge.')
+    return rule
 
 
 def parse_rule(line):
@@ -130,10 +192,176 @@ def line_family(line):
     return 6 if '(v6)' in line or re.search(r'[0-9a-fA-F]*:[0-9a-fA-F]*:',line) else 4
 
 
-def overlaps(a, b):
-    return (a['family'] == b['family'] and a['protocol'] == b['protocol']
-            and a['portStart'] <= b['portEnd'] and b['portStart'] <= a['portEnd']
-            and ipaddress.ip_network(a['source']).overlaps(ipaddress.ip_network(b['source']))
+def projection_matches(line,rule):
+    """Match the numbered UFW presentation against an already verified tuple.
+
+    Do not infer the family or protocol from the human display independently.
+    Normalize explicit addresses; names, comments, interfaces and other
+    presentation variants are intentionally not editable in this phase.
+    """
+    match=re.fullmatch(r'\[\s*\d+\]\s+(.+?)\s+(ALLOW|DENY|REJECT) IN\s{2,}(.+)',line)
+    if not match or match[2].lower()!=rule['action']:return False
+    dest,source=match[1],match[3]
+    family,proto=rule['family'],rule['protocol']
+    wildcard='0.0.0.0/0' if family==4 else '::/0'
+    both_any=rule['source']==rule['destination']==wildcard
+    def clean(value):
+        marker=value.endswith(' (v6)')
+        if marker:value=value[:-5]
+        require(not marker or family==6,'Mixed display family.')
+        require(not (family==6 and both_any) or marker,'Missing IPv6 projection marker.')
+        return value
+    def address(value,expected):
+        return normalized_network(wildcard if value in ('','Anywhere') else value,family)==expected
+    try:
+        dest,source=clean(dest),clean(source)
+        if rule['portStart'] is not None:
+            port=port_display(rule)
+            suffix='/' + proto if proto!='any' else ''
+            token=port+suffix
+            if dest==token:target=''
+            elif dest.endswith(' '+token):target=dest[:-len(token)-1]
+            else:return False
+            return address(target,rule['destination']) and address(source,rule['source'])
+        def without_proto(value,expected):
+            suffix='/'+proto if proto!='any' and (expected!=wildcard or both_any) else ''
+            if suffix:
+                require(value.endswith(suffix),'Missing protocol projection.')
+                value=value[:-len(suffix)]
+            return address(value,expected)
+        return without_proto(dest,rule['destination']) and without_proto(source,rule['source'])
+    except (Rejected,ValueError):return False
+
+
+def expected_rule_bodies(rule,dport,dst,src):
+    """Strict bounded known UFW generated shape, including dual TCP/UDP any.
+    The tuple is authoritative only if every persisted kernel command matches.
+    """
+    proto,action=rule['protocol'],rule['action']
+    chain='ufw6-user-input' if rule['family']==6 else 'ufw-user-input'
+    actual_protocols=('tcp','udp') if proto=='any' and rule['portStart'] is not None else (None if proto=='any' else proto,)
+    bodies=[]
+    for protocol in actual_protocols:
+        expected=['-A',chain]
+        if protocol is not None:expected+=['-p',protocol]
+        is_range=rule['portStart'] is not None and rule['portStart']!=rule['portEnd']
+        if is_range:expected+=['-m','multiport','--dports',dport]
+        if ipaddress.ip_network(rule['destination']).prefixlen:expected+=['-d',dst]
+        if rule['portStart'] is not None and not is_range:expected+=['--dport',dport]
+        if ipaddress.ip_network(rule['source']).prefixlen:expected+=['-s',src]
+        expected+=['-j',{'allow':'ACCEPT','deny':'DROP','reject':'REJECT'}[action]]
+        if action=='reject' and protocol=='tcp':expected+=['--reject-with','tcp-reset']
+        bodies.append(expected)
+    return bodies
+
+
+def tuple_candidate(family,entry,body):
+    fields=entry.split()
+    if len(fields) not in (6,7) or (len(fields)==7 and fields[-1]!='in'):return None
+    action,proto,dport,dst,sport,src=fields[:6]
+    ports=re.fullmatch(r'(\d+)(?::(\d+))?',dport)
+    if not (ports or dport=='any') or sport!='any':return None
+    try:
+        candidate=normalized_rule(dict(family=family,action=action,protocol=proto,
+            source=src,destination=dst,portStart=int(ports[1]) if ports else None,
+            portEnd=int(ports[2] or ports[1]) if ports else None),set())
+        return candidate if [line.split() for line in body]==expected_rule_bodies(candidate,dport,dst,src) else None
+    except (Rejected,ValueError):return None
+
+
+def dry_run_matches(output,rule):
+    """Prove the exact generated selector before using an expanded rule.
+    UFW dry-run emits a complete family rules section; no status parsing
+    or trust in a mere success exit code. Must contain one exact tuple/body.
+    """
+    inside=False;entry=None;body=[];matches=0
+    def matches_entry(entry,body):
+        return entry is not None and tuple_candidate(rule['family'],entry,body)==rule
+    for line in output.splitlines():
+        if line=='### RULES ###':
+            if inside:return False
+            inside=True;entry=None;body=[]
+        elif line=='### END RULES ###':
+            if not inside:return False
+            matches+=int(matches_entry(entry,body));inside=False;entry=None;body=[]
+        elif inside and line.startswith('### tuple ### '):
+            matches+=int(matches_entry(entry,body));entry=line[len('### tuple ### '):];body=[]
+        elif inside and line.strip():
+            if entry is None or not line.startswith('-A '):return False
+            body.append(line)
+    return not inside and matches==1
+
+
+def tuple_rows(snapshot, lines):
+    """Align UFW 0.36.2 persisted tuple records with its numbered projection.
+
+    UFW groups named application rules, so a count mismatch is not safely
+    indexable. Unknown/malformed projections never become writable rules.
+    """
+    tuples=[]
+    for family,name in ((4,'user.rules'),(6,'user6.rules')):
+        record=snapshot[name]
+        data=base64.b64decode(record['data'],validate=True).decode('utf-8',errors='strict')
+        inside=False
+        sections=0
+        for line in data.splitlines():
+            if line=='### RULES ###':
+                require(not inside and sections==0,'Unrecognized UFW rules section.')
+                inside=True;sections+=1
+            elif line=='### END RULES ###':
+                require(inside,'Unrecognized UFW rules section.')
+                inside=False
+            elif inside and line.startswith('### tuple ### '):
+                tuples.append((family,line[len('### tuple ### '):],[]))
+            elif inside and line.strip():
+                require(tuples and tuples[-1][0]==family and line.startswith('-A '),
+                        'Unrecognized UFW rule file record.')
+                tuples[-1][2].append(line)
+        require(not inside and sections==1,'Unrecognized UFW rules section.')
+    # Each simple rule must have one tuple and its exact semantic display.
+    if len(tuples)!=len(lines):
+        return [(None,None,None) for _ in lines]
+    result=[]
+    for (family,entry,body),line in zip(tuples,lines):
+        candidate=tuple_candidate(family,entry,body)
+        rule=candidate if candidate is not None and projection_matches(line,candidate) else None
+        result.append((family,rule,[entry,body]))
+    return result
+
+
+def structured_rows(snapshot,lines,protected,entries):
+    digest=fingerprint(snapshot,lines)
+    output=[]
+    for index,(line,entry) in enumerate(zip(lines,entries),1):
+        family,rule,record=entry
+        # Identity is snapshot-bound, position-bound and content-bound. It is not
+        # a promise of identity across an external reorder or another transaction.
+        identity=hashlib.sha256(json.dumps([digest,index,family,record,line],
+            separators=(',',':'),ensure_ascii=True).encode()).hexdigest()
+        protected_rule=rule is None or affects_protected(rule,protected)
+        port=port_display(rule)
+        output.append(dict(position=index,identity=identity,
+            family={4:'ipv4',6:'ipv6'}.get(family,'unknown'),
+            action=rule['action'] if rule else None,protocol=rule['protocol'] if rule else None,
+            source=rule['source'] if rule else None,destination=rule['destination'] if rule else None,
+            sourcePort='any' if rule and rule['protocol'] not in PORTLESS_PROTOCOLS else None,destinationPort=port,enabled=True,
+            manageable=rule is not None,protected=protected_rule,rule=rule,
+            reason=('Unsupported or unverified UFW rule; use local console.' if rule is None else
+                    'Management/SSH ports are protected.' if protected_rule else None),
+            raw=line if rule is None else None))
+    return dict(snapshot=digest,rules=output,toggleSupported=False)
+
+def overlaps(a,b):
+    if a['family']!=b['family']:return False
+    def protocols(rule):
+        if rule['protocol']=='any':
+            return None if rule['portStart'] is None else {'tcp','udp'}
+        return {rule['protocol']}
+    ap,bp=protocols(a),protocols(b)
+    if ap is not None and bp is not None and not ap.intersection(bp):return False
+    if a['portStart'] is not None and b['portStart'] is not None:
+        if a['portStart']>b['portEnd'] or b['portStart']>a['portEnd']:return False
+    return (ipaddress.ip_network(a['source']).overlaps(ipaddress.ip_network(b['source']))
             and ipaddress.ip_network(a['destination']).overlaps(ipaddress.ip_network(b['destination'])))
 
 
@@ -146,9 +374,46 @@ def run_fixed(binary, args, timeout=12):
         # Diagnostic stays in the root-managed journal; never return host stderr to the remote API.
         print(json.dumps({'event':'host-command-failed','binary':binary,'args':args,'exit':proc.returncode,
                           'stderr':proc.stderr[:2048].decode('utf-8',errors='replace')},sort_keys=True),flush=True)
-        raise Rejected('Host firewall command failed; inspect local system journal.')
+        if binary == '/usr/bin/apt-cache':
+            diagnostic = proc.stderr.lower()
+            raise AptPolicyFailed(proc.returncode == 100 and (b'cache is out of sync' in diagnostic or b"can't x-ref a package file" in diagnostic))
+        raise Rejected('Host command failed; inspect local system journal.')
     require(len(proc.stdout) <= 262144, 'Host output exceeds safe limit.')
     return proc.stdout.decode('utf-8', errors='strict')
+
+
+def ensure_sshd_runtime(run=pathlib.Path('/run')):
+    """Provision only OpenSSH's fixed runtime directory without following links.
+
+    Socket activation does not create ssh.service's RuntimeDirectory before sshd starts;
+    ssh.service stop can also remove it. /run is already writable by the hardened agent.
+    """
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        parent_fd = os.open(run, flags)
+        try:
+            parent = os.fstat(parent_fd)
+            require(parent.st_uid == 0 and parent.st_gid == 0 and not parent.st_mode & 0o022,
+                    'Untrusted SSH runtime parent directory.')
+            created = False
+            try:
+                os.mkdir('sshd', 0o755, dir_fd=parent_fd)
+                created = True
+            except FileExistsError:
+                pass
+            child_fd = os.open('sshd', flags, dir_fd=parent_fd)
+            try:
+                child = os.fstat(child_fd)
+                require(child.st_uid == 0 and child.st_gid == 0 and not child.st_mode & 0o022,
+                        'Untrusted SSH runtime directory.')
+                if created:
+                    os.fchmod(child_fd, 0o755)  # agent UMask=0077; only newly created inode
+            finally:
+                os.close(child_fd)
+        finally:
+            os.close(parent_fd)
+    except OSError as exc:
+        raise Rejected('Could not securely establish SSH runtime directory.') from exc
 
 
 class Backend:
@@ -164,6 +429,9 @@ class Backend:
                     'Unsupported, untrusted or oversized UFW rules file.')
             result[name] = {'data':base64.b64encode(path.read_bytes()).decode('ascii'),'mode':stat.S_IMODE(info.st_mode),'gid':info.st_gid}
         return result
+
+    def entries(self,snapshot,lines):
+        return tuple_rows(snapshot,lines)
 
     def state(self):
         data = run_fixed('/usr/sbin/ufw', ['status','numbered'])
@@ -211,6 +479,7 @@ class Backend:
         ports = {22, 5443}
         sshd = pathlib.Path('/usr/sbin/sshd')
         if sshd.exists():
+            ensure_sshd_runtime()
             output = run_fixed(str(sshd), ['-T'])
             configured = [int(match[1]) for line in output.splitlines() if (match := re.fullmatch(r'port ([0-9]+)', line))]
             require(configured, 'Could not establish SSH listening ports.')
@@ -224,18 +493,31 @@ class Backend:
                     ports.add(int(match[1]))
         return ports
 
+    def rule_version(self):
+        try:return run_fixed('/usr/bin/dpkg-query',['-W','-f=${Version}','ufw'],timeout=5).strip()
+        except (Rejected,OSError,UnicodeError):return None
+
+    def verify_protocol(self,rule):
+        if expanded_rule(rule):
+            require(self.rule_version()==QUALIFIED_UFW_VERSION,
+                    'Expanded protocol not qualified for installed UFW version.')
+
     @staticmethod
     def commands(operation,rule,index,append_on_replace=False):
         commands=[]
         if operation in ('update','delete'):
             commands.append(['--force','delete',str(index)])
-        if operation in ('create','update'):
-            port=str(rule['portStart']) if rule['portStart']==rule['portEnd'] else f"{rule['portStart']}:{rule['portEnd']}"
+        if operation in ('create','update','insert'):
+            normalized_rule(rule,set())
+            require(rule['portStart'] is not None or rule['protocol'] in PORTLESS_PROTOCOLS,
+                    'Broad portless TCP/UDP/any rules are protected in WallForge.')
+            port=port_display(rule)
             # UFW accepts --force only for operations with an interactive prompt,
             # notably numbered deletion. Applying it to allow/insert is invalid syntax.
             cmd=[]
-            if operation=='update' and not append_on_replace:cmd.extend(['insert',str(index)])
-            cmd.extend([rule['action'],'in','proto',rule['protocol'],'from',rule['source'],'to',rule['destination'],'port',port])
+            if operation=='insert' or (operation=='update' and not append_on_replace):cmd.extend(['insert',str(index)])
+            cmd.extend([rule['action'],'in','proto',rule['protocol'],'from',rule['source'],'to',rule['destination']])
+            if rule['portStart'] is not None:cmd.extend(['port',port])
             commands.append(cmd)
         return commands
 
@@ -245,12 +527,31 @@ class Backend:
         # rule of that family, append to that family instead (v4 remains before v6).
         return operation=='update' and not any(line_family(line)==rule['family'] for line in before[index:])
 
+    def replacement_tail(self,operation,rule,index,before):
+        if operation!='update':return False
+        entries=self.entries(self.snapshot(),before)
+        require(all(e[0] in (4,6) for e in entries),'Cannot map replacement order.')
+        return not any(e[0]==rule['family'] for e in entries[index:])
+
     def validate_syntax(self,operation,rule,index,before):
-        for command in self.commands(operation,rule,index,self.append_replacement(operation,rule,index,before)):
-            run_fixed('/usr/sbin/ufw',['--dry-run',*command])
+        commands=self.commands(operation,rule,index,self.replacement_tail(operation,rule,index,before))
+        for command in commands:
+            output=run_fixed('/usr/sbin/ufw',['--dry-run',*command])
+            if expanded_rule(rule) and command[0]!='--force':
+                # Update's dry-run deletion is non-persistent; an insertion
+                # of a changed action may be suppressed while its old selector
+                # still exists. Compile the exact replacement in append mode
+                # only for preview shape; apply separately verifies real position.
+                if operation=='update' and not dry_run_matches(output,rule):
+                    create=self.commands('create',rule,None)[0]
+                    output=run_fixed('/usr/sbin/ufw',['--dry-run',*create])
+                require(dry_run_matches(output,rule),'Expanded UFW dry-run could not verify the exact generated selector.')
 
     def apply(self, operation, rule, index,before):
-        for command in self.commands(operation,rule,index,self.append_replacement(operation,rule,index,before)):
+        for command in self.commands(operation,rule,index,self.replacement_tail(operation,rule,index,before)):
+            if expanded_rule(rule) and command[0]!='--force':
+                output=run_fixed('/usr/sbin/ufw',['--dry-run',*command])
+                require(dry_run_matches(output,rule),'Expanded UFW dry-run selector changed before apply.')
             run_fixed('/usr/sbin/ufw',command)
 
     def restore_files(self,snapshot):
@@ -270,6 +571,43 @@ class Backend:
         run_fixed('/usr/sbin/ufw', ['reload'])
         require(self.snapshot() == snapshot, 'Restored rule files differ from original snapshot.')
         self.status()
+
+
+LAB_MARKER = pathlib.Path('/etc/wallforge/docker-writable-lab')
+
+
+def require_docker_lab_marker():
+    """Root-owned marker created only by the trusted host launcher after Docker inspection."""
+    require(pathlib.Path('/.dockerenv').exists(), 'Not a Docker lab.')
+    parent, marker = LAB_MARKER.parent.lstat(), LAB_MARKER.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and not parent.st_mode & 0o022,
+            'Untrusted Docker lab attestation directory.')
+    require(stat.S_ISREG(marker.st_mode) and marker.st_uid == 0 and stat.S_IMODE(marker.st_mode) == 0o444
+            and marker.st_size <= 256, 'Untrusted Docker lab attestation.')
+    require(LAB_MARKER.read_text() == f'wallforge-docker-writable-v1 {os.uname().nodename}\n',
+            'Docker lab attestation does not match container.')
+
+
+def docker_boot_id():
+    # The kernel boot ID is shared by containers and unchanged by docker restart.
+    # A new PID1 start time and the agent's own network namespace identify the container boot.
+    # All three hardened units share the attested private Docker network; reading PID1's
+    # namespace link requires ptrace permission in some containers. Never grant that capability.
+    stat_fields = pathlib.Path('/proc/1/stat').read_text().rsplit(')', 1)[1].split()
+    return f"{boot_id()}:{stat_fields[19]}:{os.stat('/proc/self/ns/net').st_ino}"
+
+
+class DockerLabBackend(Backend):
+    def protected_ports(self):
+        return super().protected_ports() | {5444}
+
+    def toggle(self, target):
+        if target == 'active':
+            rules = run_fixed('/usr/sbin/ufw', ['show', 'added'])
+            require('ufw allow 5443/tcp' in rules.splitlines(),
+                    'Docker management allow rule missing; recover via local Docker console.')
+        super().toggle(target)
+
 
 
 def fingerprint(snapshot, lines):
@@ -330,11 +668,175 @@ def audit_history(state):
     return {'events':entries[-100:][::-1]}
 
 
+def package_utc(value=None):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time() if value is None else value))
+
+
+def package_query(payload):
+    data=json.dumps(payload,separators=(',',':')).encode()
+    require(len(data)<=MAX_MESSAGE,'Package query too large.')
+    proc=subprocess.run(['/usr/bin/python3','-I',str(APT_HELPER),'--query'],input=data,
+                        stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=35,check=False,
+                        env={'PATH':'/usr/sbin:/usr/bin','LC_ALL':'C'})
+    require(proc.returncode==0 and len(proc.stdout)<=400000,'Local APT planner unavailable; inspect system journal.')
+    response=strict_json(proc.stdout)
+    require(isinstance(response,dict) and type(response.get('ok')) is bool,'Invalid APT planner response.')
+    if not response['ok']:
+        require(isinstance(response.get('error'),str) and len(response['error'])<=500,'Local APT planner unavailable.')
+        raise Rejected(response['error'])
+    return response['data']
+
+
+def package_jobs_dir(agent,create=False):
+    path=agent.state/'package-jobs'
+    if create:path.mkdir(mode=0o700,exist_ok=True)
+    if path.exists() or path.is_symlink():
+        info=path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o700,
+                'Untrusted package job directory.')
+    return path
+
+
+def read_package_job(agent,job_id):
+    require(isinstance(job_id,str) and PACKAGE_ID.fullmatch(job_id),'Invalid package job ID.')
+    path=package_jobs_dir(agent)/f'{job_id}.json'
+    if not path.exists():return None
+    info=path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600 and info.st_size<=PACKAGE_JOB_MAX,
+            'Untrusted package job record.')
+    job=strict_json(path.read_bytes())
+    require(isinstance(job,dict) and job.get('jobId')==job_id,'Invalid package job record.')
+    return job
+
+
+def save_package_job(agent,job):
+    path=package_jobs_dir(agent,create=True)/f"{job['jobId']}.json"
+    data=json.dumps(job,separators=(',',':'),sort_keys=True).encode()
+    require(len(data)<=PACKAGE_JOB_MAX,'Package job record exceeds limit.')
+    write_atomic(path,data)
+
+
+def package_active_id(agent):
+    path=agent.state/'package-active.json'
+    if not path.exists():return None
+    info=path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600 and info.st_size<=256,
+            'Untrusted active package operation record.')
+    record=strict_json(path.read_bytes())
+    keys(record,('jobId',))
+    require(isinstance(record['jobId'],str) and PACKAGE_ID.fullmatch(record['jobId']),'Invalid active package operation record.')
+    return record['jobId']
+
+
+def clear_package_active(agent,job_id):
+    if package_active_id(agent)==job_id:
+        (agent.state/'package-active.json').unlink()
+        fd=os.open(agent.state,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+
+
+def reconcile_package_active(agent):
+    job_id=package_active_id(agent)
+    if job_id is None:return False
+    job=read_package_job(agent,job_id)
+    require(job is not None,'Active package operation requires local recovery.')
+    if job['state'] not in ('queued','running'):
+        clear_package_active(agent,job_id);return False
+    # A queued or running job reserves the host against firewall/lifecycle/legacy package
+    # mutations. Once its worker is conclusively gone, report interruption; never retry it.
+    if job['boot']==agent.boot():
+        state=run_fixed('/usr/bin/systemctl',['show',f'wallforge-package@{job_id}.service','--property=ActiveState','--value'],timeout=3).strip()
+        if state in ('active','activating','deactivating','reloading'):return True
+        if job['state']=='queued' and agent.wall()-job['queuedEpoch']<30:return True
+    job.update(state='interrupted',finishedAtUtc=package_utc(),error='Package worker interrupted. Inspect local APT/dpkg state before another operation.')
+    save_package_job(agent,job)
+    agent.record('package-transaction-interrupted',job['actor'],job_id,required=False)
+    clear_package_active(agent,job_id)
+    return False
+
+
+def public_package_job(job):
+    if job is None:return dict(jobId=None,state='none',changes=[],startedAtUtc=None,finishedAtUtc=None,error=None)
+    return {key:job.get(key) for key in ('jobId','state','changes','startedAtUtc','finishedAtUtc','error')}
+
+
+def package_job_records(agent):
+    path=package_jobs_dir(agent)
+    if not path.exists():return []
+    files=[p for p in path.iterdir() if p.name.endswith('.json')]
+    require(len(files)<=PACKAGE_JOB_LIMIT+1,'Package job history exceeds safe limit; inspect locally.')
+    return [read_package_job(agent,p.stem) for p in files]
+
+
+def prune_package_jobs(agent):
+    records=sorted(package_job_records(agent),key=lambda j:j['queuedEpoch'])
+    while len(records)>=PACKAGE_JOB_LIMIT:
+        old=next((x for x in records if x['state'] not in ('queued','running')),None)
+        require(old is not None,'Package job retention limit reached.')
+        (package_jobs_dir(agent)/f"{old['jobId']}.json").unlink()
+        records.remove(old)
+
+
+def legacy_package_busy():
+    for name in INSTALLABLE:
+        state=run_fixed('/usr/bin/systemctl',['show',f'wallforge-install@{name}.service','--property=ActiveState','--value'],timeout=3).strip()
+        if state in ('active','activating','deactivating','reloading'):return True
+    return False
+
+
+def run_package_job(agent,job_id):
+    """Fixed root systemd worker; uses the same legacy package lock and APT/dpkg system lock."""
+    require(isinstance(job_id,str) and PACKAGE_ID.fullmatch(job_id),'Invalid package worker job ID.')
+    handle=None;job=None;start=False
+    try:
+        with agent.lock():
+            job=read_package_job(agent,job_id)
+            require(job is not None and job['state']=='queued' and package_active_id(agent)==job_id,'Package job is not queued.')
+            require(job['boot']==agent.boot(),'Package job belongs to previous boot.')
+            require(not agent.pending(),'A firewall changeset is pending.')
+            authorize_actor(job['actor'])
+            handle=(agent.state/'package.lock').open('a+b')
+            try:fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:raise Rejected('Another package operation holds the lock.')
+            require(job['expiresEpoch']>agent.wall(),'Package plan expired before execution; preview again.')
+            job.update(state='running',startedAtUtc=package_utc())
+            save_package_job(agent,job)
+            agent.record('package-transaction-started',job['actor'],job_id,operation=job['request']['operation'],count=len(job['changes']))
+            start=True
+        spec=importlib.util.spec_from_file_location('wallforge_apt_transactions',APT_HELPER)
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        try:
+            job['changes']=module.apply_verified(job)
+            job.update(state='succeeded',error=None)
+        except Exception as exc:
+            # Debian packages may already have run partial scripts. Do not claim rollback.
+            try:job['changes']=module.verify_versions(job['changes'])
+            except Exception:pass
+            description=str(exc) if isinstance(exc,module.PlanRejected) else 'APT transaction failed or was interrupted.'
+            job.update(state='failed',error=description[:500]+' Inspect local APT/dpkg state; no automatic rollback.')
+    except Exception as exc:
+        if job is not None and job['state'] in ('queued','running'):
+            job.update(state='failed',error=str(exc)[:500] if isinstance(exc,Rejected) else 'Package worker failed; inspect local journal.')
+    finally:
+        if job is not None and job['state'] in ('succeeded','failed'):
+            with agent.lock():
+                job['finishedAtUtc']=package_utc()
+                save_package_job(agent,job)
+                agent.record('package-transaction-'+job['state'],job['actor'],job_id,required=False,
+                             operation=job['request']['operation'],count=len(job['changes']),started=start)
+                clear_package_active(agent,job_id)
+        if handle is not None:handle.close()
+    return bool(job and job['state']=='succeeded')
+
+
 class SafeApply:
     def __init__(self, backend, state=STATE, clock=time.monotonic, wall=time.time, boot=boot_id):
         self.backend, self.state, self.clock, self.wall, self.boot = backend, state, clock, wall, boot
         self.journal = state/'pending.json'
+        self.disabled_path = state/'disabled-rules.json'
         self.plans = {}
+        self.package_plans = {}
 
     def record(self,action,actor,change_id,required=True,**detail):
         record={'when':self.wall(),'event':action,'actor':actor,'changeId':change_id,**detail}
@@ -351,6 +853,7 @@ class SafeApply:
             yield
 
     def package_busy(self):
+        if reconcile_package_active(self):return True
         with (self.state/'package.lock').open('a+b') as handle:
             try: fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError: return True
@@ -373,6 +876,112 @@ class SafeApply:
         finally:
             os.close(fd)
 
+    def disabled_preimage(self):
+        try:
+            fd=os.open(self.disabled_path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        except FileNotFoundError:return None
+        except OSError as exc:raise Rejected('Disabled-rule state unavailable; inspect local console.') from exc
+        with os.fdopen(fd,'rb') as stream:
+            info=os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid()
+                    and stat.S_IMODE(info.st_mode)==0o600 and info.st_size<=MAX_DISABLED_FILE,
+                    'Untrusted disabled-rule state; inspect local console.')
+            data=stream.read(MAX_DISABLED_FILE+1)
+        require(len(data)<=MAX_DISABLED_FILE,'Disabled-rule state exceeds limit.')
+        return base64.b64encode(data).decode('ascii')
+
+    def restore_disabled(self,preimage):
+        if preimage is None:
+            self.disabled_path.unlink(missing_ok=True)
+            fd=os.open(self.state,os.O_RDONLY|os.O_DIRECTORY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+        else:
+            data=base64.b64decode(preimage,validate=True)
+            require(len(data)<=MAX_DISABLED_FILE,'Invalid disabled-rule preimage.')
+            write_atomic(self.disabled_path,data)
+        require(self.disabled_preimage()==preimage,'Disabled-rule preimage differs.')
+
+    @staticmethod
+    def state_fingerprint(snapshot,lines,raw):
+        active=fingerprint(snapshot,lines)
+        return fingerprint(active,[raw]) if raw is not None else active
+
+    def logical_rows(self,snapshot,lines,entries,raw):
+        records=[]
+        if raw is not None:
+            data=strict_json(base64.b64decode(raw,validate=True))
+            keys(data,('version','activeFingerprint','disabled'))
+            require(type(data['version']) is int and data['version']==1 and
+                    data['activeFingerprint']==fingerprint(snapshot,lines),
+                    'Disabled-rule state conflicts with current UFW configuration. Use local console; no automatic reinsertion.')
+            require(isinstance(data['disabled'],list) and 1<=len(data['disabled'])<=MAX_RULES,
+                    'Invalid disabled-rule state.')
+            seen=set()
+            for item in data['disabled']:
+                keys(item,('id','position','rule'))
+                require(isinstance(item['id'],str) and re.fullmatch('[0-9a-f]{48}',item['id']) and item['id'] not in seen,
+                        'Invalid disabled-rule identity.')
+                seen.add(item['id'])
+                require(type(item['position']) is int and 1<=item['position']<=MAX_RULES and
+                        normalized_rule(item['rule'],set())==item['rule'],'Invalid disabled-rule record.')
+                records.append(item)
+        require(len(lines)+len(records)<=MAX_RULES,'Maximum supported desired rules reached.')
+        require(all(e[0] in (4,6) for e in entries),'Cannot map numbered rules to UFW configuration. Use local console.')
+        logical=[dict(family=e[0],rule=e[1],index=i,entry=e,enabled=True) for i,e in enumerate(entries,1)]
+        last=0
+        for item in sorted(records,key=lambda r:r['position']):
+            pos=item['position']
+            require(last<pos<=len(logical)+1,'Invalid disabled-rule ordering.')
+            last=pos
+            logical.insert(pos-1,dict(family=item['rule']['family'],rule=item['rule'],index=None,id=item['id'],enabled=False))
+        require([r['family'] for r in logical]==sorted(r['family'] for r in logical),
+                'Disabled-rule family order conflicts with current UFW configuration.')
+        return logical
+
+    @staticmethod
+    def disabled_records(logical):
+        return [dict(id=r['id'],position=i,rule=r['rule']) for i,r in enumerate(logical,1) if not r['enabled']]
+
+    def save_disabled(self,snapshot,lines,records):
+        if not records:
+            self.restore_disabled(None);return
+        payload=json.dumps(dict(version=1,activeFingerprint=fingerprint(snapshot,lines),disabled=records),
+                           sort_keys=True,separators=(',',':')).encode()
+        require(len(payload)<=MAX_DISABLED_FILE,'Disabled-rule state exceeds limit.')
+        write_atomic(self.disabled_path,payload)
+        require(self.disabled_preimage()==base64.b64encode(payload).decode('ascii'),'Disabled-rule state write differs.')
+
+    def inventory_for(self,snapshot,lines,entries,protected,raw):
+        data=structured_rows(snapshot,lines,protected,entries)
+        version=self.backend.rule_version()
+        data['ruleCapabilities']=rule_capabilities(version)
+        data['snapshot']=self.state_fingerprint(snapshot,lines,raw)
+        # Named profiles can collapse tuple count. Preserve explicit read-only
+        # inventory, but not toggle controls, when no existing state depends on mapping.
+        if raw is None and any(e[0] not in (4,6) for e in entries):
+            return data
+        logical=self.logical_rows(snapshot,lines,entries,raw)
+        rows=[]
+        for pos,item in enumerate(logical,1):
+            if item['enabled']:
+                row=data['rules'][item['index']-1]
+                row['identity']=hashlib.sha256((data['snapshot']+row['identity']).encode()).hexdigest()
+            else:
+                r=item['rule'];p=affects_protected(r,protected)
+                port=port_display(r)
+                row=dict(position=None,identity=hashlib.sha256((data['snapshot']+item['id']).encode()).hexdigest(),
+                    family='ipv4' if r['family']==4 else 'ipv6',action=r['action'],protocol=r['protocol'],
+                    source=r['source'],destination=r['destination'],sourcePort='any' if r['protocol'] not in PORTLESS_PROTOCOLS else None,destinationPort=port,
+                    enabled=False,manageable=True,protected=p,rule=r,
+                    reason='Management/SSH ports are protected.' if p else None,raw=None)
+            if expanded_rule(row['rule']) and version!=QUALIFIED_UFW_VERSION:
+                row.update(manageable=False,reason='Expanded protocol not qualified for installed UFW version.')
+            row['logicalPosition']=pos
+            rows.append(row)
+        data.update(rules=rows,toggleSupported=True)
+        return data
+
     def recover(self, force=False):
         pending = self.pending()
         if pending and (force or pending['boot'] != self.boot() or pending['deadline'] <= self.clock()):
@@ -382,6 +991,7 @@ class SafeApply:
                 else:
                     self.backend.restore(pending['snapshot'])
                     require(self.backend.status() == pending['before'], 'Rollback rule inventory differs from original.')
+                    if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
             except Exception:
                 self.record('rollback-failed',pending['actor'],pending['changeId'],required=False)
                 raise
@@ -390,52 +1000,106 @@ class SafeApply:
             return True
         return False
 
+    def rule_inventory(self):
+        snapshot=self.backend.snapshot()
+        lines=self.backend.status()
+        protected=self.backend.protected_ports()
+        raw=self.disabled_preimage()
+        entries=self.backend.entries(snapshot,lines)
+        result=self.inventory_for(snapshot,lines,entries,protected,raw)
+        require(self.backend.snapshot()==snapshot and self.backend.status()==lines and self.disabled_preimage()==raw,
+                'Firewall changed during inventory. Refresh rules.')
+        return result
+
     def preview(self, actor, request):
-        keys(request, ('operation','index','rule'))
-        operation, index, input_rule = request['operation'],request['index'],request['rule']
-        require(operation in ('create','update','delete','enable','disable'), 'Unsupported operation.')
+        require(isinstance(request,dict),'Invalid request fields.')
+        row_ops=('update','delete','rule-disable','rule-enable','rule-discard')
+        expected=('operation','index','rule','snapshot','identity') if request.get('operation') in row_ops else ('operation','index','rule')
+        keys(request,expected)
+        operation,index,input_rule=request['operation'],request['index'],request['rule']
+        require(operation in ('create','enable','disable',*row_ops),'Unsupported operation.')
         if operation in ('enable','disable'):
             require(index is None and input_rule is None,'State change accepts no rule or index.')
             return self.preview_toggle(actor,operation)
-        require(not self.pending(), 'A firewall changeset is already pending.')
-        lines = self.backend.status()
-        snapshot = self.backend.snapshot()
-        protected = self.backend.protected_ports()
-        parsed = [parse_rule(line) for line in lines]
-        if operation == 'create':
-            require(index is None, 'Create must not specify a rule index.')
-            require(len(lines) < MAX_RULES, 'Maximum supported rules reached.')
+        require(not self.pending(),'A firewall changeset is already pending.')
+        lines=self.backend.status();snapshot=self.backend.snapshot();protected=self.backend.protected_ports()
+        raw=self.disabled_preimage();entries=self.backend.entries(snapshot,lines)
+        logical=self.logical_rows(snapshot,lines,entries,raw)
+        inventory=self.inventory_for(snapshot,lines,entries,protected,raw)
+        selected=None;pos=None;rule=None;backend_op=operation;backend_index=index
+        if operation=='create':
+            require(index is None and len(logical)<MAX_RULES,'Invalid create index or maximum supported rules reached.')
+            rule=normalized_rule(input_rule,protected)
+            pos=next((i for i,r in enumerate(logical) if r['family']>rule['family']),len(logical))
+            logical.insert(pos,dict(family=rule['family'],rule=rule,index=None,enabled=True))
         else:
-            require(type(index) is int and 1 <= index <= len(lines), 'Invalid rule index.')
-            selected = parsed[index-1]
-            require(selected is not None, 'Rule is not a supported simple inbound TCP/UDP rule.')
-            normalized_rule(selected, protected)
-        if operation == 'delete':
-            require(input_rule is None, 'Delete must not include a new rule.')
-            rule = None
-        else:
-            rule = normalized_rule(input_rule, protected)
-            if operation == 'update':
-                require(rule['family'] == parsed[index-1]['family'], 'Changing address family requires separate delete and create.')
-                require(rule != parsed[index-1], 'Replacement rule is unchanged.')
-            for i, existing in enumerate(parsed,1):
-                if i == index or existing is None:
-                    continue
-                require(not overlaps(rule,existing), 'Overlapping supported rule detected. Resolve conflict manually.')
-        self.backend.validate_syntax(operation,rule,index,lines)
-        require(self.backend.snapshot()==snapshot and self.backend.status()==lines,'Firewall changed during preflight. Preview again.')
-        now = self.clock()
-        self.plans = {k:v for k,v in self.plans.items() if v['expires'] > now}
-        require(len(self.plans) < 64, 'Too many active previews. Wait and retry.')
-        change_id = secrets.token_hex(24)
-        self.plans[change_id] = dict(actor=actor, operation=operation,index=index,rule=rule,
-                                     expires=now+PREVIEW_SECONDS, fingerprint=fingerprint(snapshot,lines))
-        return {'changeId':change_id,'operation':operation,'before':lines[index-1] if index else None,
-                'after':rule,'expiresIn':PREVIEW_SECONDS,'rollbackSeconds':ROLLBACK_SECONDS,
-                'protectedPorts':sorted(protected),'warning':'Only simple inbound rules are editable. Verify external reachability before confirmation; out-of-band access required.'}
+            require(request['snapshot']==inventory['snapshot'],'Firewall rule changed since inventory. Refresh rules and preview again.')
+            matches=[(i,r) for i,r in enumerate(inventory['rules']) if r['identity']==request['identity']]
+            require(len(matches)==1,'Firewall rule identity is stale. Refresh rules.')
+            pos,row=matches[0];selected=logical[pos]
+            require(row['manageable'] and not row['protected'],'Rule is unsupported or protected.')
+            require(index==row['position'] and ((type(index) is int) if row['enabled'] else index is None),'Invalid rule index.')
+            normalized_rule(selected['rule'],protected)
+            self.backend.verify_protocol(selected['rule'])
+            if operation=='update':
+                require(selected['enabled'],'Enable rule before editing it.')
+                rule=normalized_rule(input_rule,protected)
+                require(rule['family']==selected['family'] and rule!=selected['rule'],'Changing address family requires separate delete and create; replacement must differ.')
+                logical[pos]=dict(selected,rule=rule)
+            elif operation=='delete':
+                require(selected['enabled'] and input_rule is None,'Delete requires an active rule and no replacement.')
+                logical.pop(pos)
+            elif operation=='rule-disable':
+                require(selected['enabled'] and input_rule is None,'Disable requires an active rule and no replacement.')
+                logical[pos]=dict(family=selected['family'],rule=selected['rule'],index=None,id=secrets.token_hex(24),enabled=False)
+                backend_op='delete'
+            elif operation=='rule-enable':
+                require(not selected['enabled'] and input_rule is None,'Enable requires a disabled rule and no replacement.')
+                rule=selected['rule']
+                backend_index=sum(1 for r in logical[:pos] if r['enabled'])+1
+                backend_op='insert' if any(r['enabled'] and r['family']==selected['family'] for r in logical[pos+1:]) else 'create'
+                if backend_op=='create':backend_index=None
+                logical[pos]=dict(selected,enabled=True)
+            else:
+                require(not selected['enabled'] and input_rule is None,'Discard requires a disabled rule and no replacement.')
+                logical.pop(pos);backend_op=None;backend_index=None
+        if rule is not None:
+            self.backend.verify_protocol(rule)
+            for i,existing in enumerate(logical):
+                if i==pos or not existing['enabled']:continue
+                if existing['rule'] is None:
+                    # Do not extend new protocol behavior into an unverified
+                    # same-family packet scope. Legacy TCP/UDP bounded behavior
+                    # is retained; newer capability cannot guess disjointness.
+                    record=existing.get('entry',(None,None,None))[2]
+                    fields=record[0].split() if isinstance(record,list) and record and isinstance(record[0],str) else []
+                    dangerous_any=len(fields)>=6 and fields[1]=='any' and any(c in fields[2]+fields[4] for c in ':,')
+                    require(existing['family']!=rule['family'] or (not expanded_rule(rule) and not dangerous_any),
+                            'Unverified same-family rule may overlap or have an unsafe generic selector. Use local console.')
+                else:
+                    require(not overlaps(rule,existing['rule']),'Overlapping supported rule detected. Resolve conflict manually.')
+        if backend_op is not None:self.backend.validate_syntax(backend_op,rule,backend_index,lines)
+        require(self.backend.snapshot()==snapshot and self.backend.status()==lines and self.disabled_preimage()==raw,
+                'Firewall changed during preflight. Preview again.')
+        now=self.clock();self.plans={k:v for k,v in self.plans.items() if v['expires']>now}
+        require(len(self.plans)<64,'Too many active previews. Wait and retry.')
+        change_id=secrets.token_hex(24)
+        desired={'create':('absent','active'),'update':('active','active'),'delete':('active','absent'),
+                 'rule-disable':('active','disabled'),'rule-enable':('disabled','active'),'rule-discard':('disabled','absent')}[operation]
+        transition=dict(before=desired[0],after=desired[1])
+        self.plans[change_id]=dict(actor=actor,operation=operation,index=backend_index,rule=rule,backendOp=backend_op,desiredTransition=transition,
+             originalRule=selected['rule'] if selected else None,logicalPosition=(pos+1) if pos is not None else None,expected=[r['rule'] for r in logical if r['enabled']],
+             expectedFamilies=[r['family'] for r in logical if r['enabled']],disabled=self.disabled_records(logical),
+             expires=now+PREVIEW_SECONDS,fingerprint=self.state_fingerprint(snapshot,lines,raw))
+        before=lines[index-1] if index else ('Disabled rule (not enforced by UFW)' if selected else None)
+        return dict(changeId=change_id,operation=operation,before=before,after=rule,
+                    selectedRule=selected['rule'] if selected else None,logicalPosition=(pos+1) if pos is not None else None,
+                    desiredTransition=transition,expiresIn=PREVIEW_SECONDS,rollbackSeconds=ROLLBACK_SECONDS,protectedPorts=sorted(protected),
+                    warning='Verify external reachability before confirmation; out-of-band access required. Disabling a deny/reject or enabling an allow can open traffic. Disabled rules are not active until explicitly enabled. Do not edit UFW outside WallForge during a transaction.')
 
     def preview_toggle(self,actor,operation):
         require(not self.pending(), 'A firewall changeset is already pending.')
+        require(self.disabled_preimage() is None,'Restore or discard disabled rules before changing firewall-wide state.')
         before=self.backend.state();target='active' if operation=='enable' else 'inactive'
         require(before!=target,'Firewall already has requested state.')
         snapshot=self.backend.toggle_snapshot()
@@ -446,9 +1110,10 @@ class SafeApply:
         return dict(changeId=change_id,operation=operation,before=before,after=None,expiresIn=PREVIEW_SECONDS,rollbackSeconds=ROLLBACK_SECONDS,protectedPorts=sorted(self.backend.protected_ports()),warning='Firewall-wide state change may expose services or interrupt SSH. Out-of-band access required. Verify reachability before confirmation; automatic rollback otherwise.')
 
     def apply_toggle(self,actor,change_id,plan):
+        require(self.disabled_preimage() is None,'Disabled-rule state changed; preview again.')
         before=[self.backend.state()];snapshot=self.backend.toggle_snapshot()
         require(fingerprint(snapshot,before)==plan['fingerprint'],'Firewall changed since preview. Preview again.')
-        pending=dict(kind='toggle',changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None)
+        pending=dict(kind='toggle',changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None,protectedPorts=sorted(self.backend.protected_ports()))
         self.save(pending)
         try:
             self.record('apply-start',actor,change_id,operation=plan['operation'],before=before)
@@ -470,41 +1135,41 @@ class SafeApply:
         require(plan['actor']==actor and plan['expires'] > self.clock(), 'Preview expired or invalid.')
         if plan.get('kind')=='toggle':
             return self.apply_toggle(actor,change_id,plan)
-        before = self.backend.status()
-        snapshot = self.backend.snapshot()
-        require(fingerprint(snapshot,before)==plan['fingerprint'], 'Firewall changed since preview. Preview again.')
-        # Re-evaluate current protected ports immediately before mutation.
-        protected = self.backend.protected_ports()
-        index, rule, operation = plan['index'],plan['rule'],plan['operation']
-        if index:
-            normalized_rule(parse_rule(before[index-1]), protected)
-        if rule:
-            normalized_rule(rule, protected)
-        pending = dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
-                       deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None)
-        self.save(pending)  # Durable pre-image BEFORE first host mutation.
+        before=self.backend.status();snapshot=self.backend.snapshot();raw=self.disabled_preimage()
+        require(self.state_fingerprint(snapshot,before,raw)==plan['fingerprint'],'Firewall changed since preview. Preview again.')
+        protected=self.backend.protected_ports()
+        entries=self.backend.entries(snapshot,before)
+        self.logical_rows(snapshot,before,entries,raw)
+        index,rule,operation=plan['index'],plan['rule'],plan['operation']
+        if plan['originalRule'] is not None:
+            normalized_rule(plan['originalRule'],protected);self.backend.verify_protocol(plan['originalRule'])
+        if rule is not None:
+            normalized_rule(rule,protected);self.backend.verify_protocol(rule)
+        require(self.backend.snapshot()==snapshot and self.backend.status()==before and self.disabled_preimage()==raw,
+                'Firewall changed immediately before apply. Preview again.')
+        pending=dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
+             deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,disabledBefore=raw,before=before,after=None,protectedPorts=sorted(protected),
+             operation=operation,selectedRule=plan['originalRule'],resultRule=rule,logicalPosition=plan['logicalPosition'],desiredTransition=plan['desiredTransition'])
+        self.save(pending)
         try:
-            self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,before=before)
-            self.backend.apply(operation, rule, index,before)
-            after = self.backend.status()
-            expected = [parse_rule(line) for line in before]
-            if operation=='delete':
-                expected.pop(index-1)
-            elif operation=='update':
-                expected[index-1]=rule
-            else:
-                # IPv4 rules are displayed before IPv6 regardless of creation order.
-                insert_at = next((i for i,line in enumerate(before) if line_family(line)==6),len(before)) if rule['family']==4 else len(before)
-                expected.insert(insert_at, rule)
-            actual = [parse_rule(line) for line in after]
-            require(actual==expected, 'Unexpected resulting rule order or contents; rolling back.')
-            # Unparsed existing rules may not change either (ignore numbering only).
-            strip = lambda line: re.sub(r'^\[\s*\d+\]\s*','',line)
-            require([strip(line) for line in before if parse_rule(line) is None]==[strip(line) for line in after if parse_rule(line) is None], 'Unmanaged rules changed; rolling back.')
-            pending['after'] = after
-            pending['afterFingerprint'] = fingerprint(self.backend.snapshot(),after)
+            self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,originalRule=plan['originalRule'],logicalPosition=plan['logicalPosition'],before=before)
+            if plan['backendOp'] is not None:self.backend.apply(plan['backendOp'],rule,index,before)
+            after=self.backend.status();after_snapshot=self.backend.snapshot()
+            after_entries=self.backend.entries(after_snapshot,after)
+            require([e[0] for e in after_entries]==plan['expectedFamilies'] and [e[1] for e in after_entries]==plan['expected'],
+                    'Unexpected resulting rule order or contents; rolling back.')
+            strip=lambda line:re.sub(r'^\[\s*\d+\]\s*','',line)
+            require([(strip(line),entry[2]) for line,entry in zip(before,entries) if entry[1] is None]==
+                    [(strip(line),entry[2]) for line,entry in zip(after,after_entries) if entry[1] is None],
+                    'Unmanaged rules changed; rolling back.')
+            if raw is not None or plan['disabled']:self.save_disabled(after_snapshot,after,plan['disabled'])
+            after_raw=self.disabled_preimage()
+            self.logical_rows(after_snapshot,after,after_entries,after_raw)
+            require(self.backend.snapshot()==after_snapshot and self.backend.status()==after and self.disabled_preimage()==after_raw,
+                    'Firewall changed during state commit; rolling back.')
+            pending['after']=after;pending['afterFingerprint']=self.state_fingerprint(after_snapshot,after,after_raw)
             self.save(pending)
-            require(self.clock()<pending['deadline'], 'Apply exceeded confirmation window.')
+            require(self.clock()<pending['deadline'],'Apply exceeded confirmation window.')
             self.record('applied-pending',actor,change_id,after=after)
             return self.public_pending(pending)
         except Exception:
@@ -515,13 +1180,20 @@ class SafeApply:
     def public_pending(pending):
         if not pending:
             return {'pending':False}
-        return {key:pending[key] for key in ('changeId','actor','deadlineUtc','before','after')} | {'pending':True}
+        result={key:pending[key] for key in ('changeId','actor','deadlineUtc','before','after')} | {'pending':True}
+        for field in ('protectedPorts','operation','selectedRule','resultRule','logicalPosition','desiredTransition'):
+            if field in pending:result[field]=pending[field]
+        return result
 
     def confirm(self, actor, change_id):
         pending = self.pending()
         require(pending and pending['changeId']==change_id and pending['actor']==actor, 'No matching pending change for this administrator.')
         require(pending.get('afterFingerprint') and pending['deadline'] > self.clock() and pending['boot']==self.boot(), 'Confirmation window expired.')
-        actual = fingerprint(self.backend.toggle_snapshot(),[self.backend.state()]) if pending.get('kind')=='toggle' else fingerprint(self.backend.snapshot(),self.backend.status())
+        try:
+            actual = fingerprint(self.backend.toggle_snapshot(),[self.backend.state()]) if pending.get('kind')=='toggle' else self.state_fingerprint(self.backend.snapshot(),self.backend.status(),self.disabled_preimage())
+        except (Rejected,OSError,ValueError):
+            self.recover(force=True)
+            raise Rejected('Firewall or desired state could not be verified; rolled back.')
         if actual != pending['afterFingerprint']:
             self.recover(force=True)
             raise Rejected('Firewall drifted during confirmation; rolled back.')
@@ -530,10 +1202,82 @@ class SafeApply:
         self.record('confirmed',actor,change_id,required=False,after=pending['after'])
         return {'pending':False}
 
+    def package_plan(self,actor,request):
+        with self.lock():
+            self.recover()
+            require(not self.pending() and not self.package_busy() and not legacy_package_busy(),
+                    'Wait for pending firewall or package operations before previewing.')
+            # The UI reviews one preview at a time. Supersede only this actor's old
+            # plan; never evict another actor's unexpired plan to make room.
+            now=self.clock()
+            self.package_plans={k:v for k,v in self.package_plans.items() if v['expires']>now and v['actor']!=actor}
+            require(len(self.package_plans)<PACKAGE_PLAN_ACTORS,
+                    'Too many active package plan administrators; wait for another preview to expire.')
+        result=package_query({'kind':'plan','request':request})
+        public=result['public']
+        with self.lock():
+            self.recover()
+            require(not self.pending() and not self.package_busy() and not legacy_package_busy(),
+                    'Operations changed during preview; retry when idle.')
+            if not public['canConfirm']:return public
+            now=self.clock()
+            self.package_plans={k:v for k,v in self.package_plans.items() if v['expires']>now}
+            require(len(self.package_plans)<PACKAGE_PLAN_ACTORS,'Too many active package plan administrators; wait for a preview to expire.')
+            plan_id=secrets.token_hex(24)
+            expiry=self.wall()+PACKAGE_PLAN_SECONDS
+            public.update(planId=plan_id,expiresAtUtc=package_utc(expiry))
+            self.package_plans[plan_id]=dict(actor=actor,request=request,public=public,fingerprint=result['fingerprint'],
+                                            expires=now+PACKAGE_PLAN_SECONDS,expiresEpoch=expiry)
+            return public
+
+    def package_confirm(self,actor,plan_id):
+        require(isinstance(plan_id,str) and PACKAGE_ID.fullmatch(plan_id),'Invalid package plan ID.')
+        require(not self.pending() and not self.package_busy() and not legacy_package_busy(),
+                'Wait for pending firewall or package operations.')
+        plan=self.package_plans.get(plan_id)
+        require(plan and plan['actor']==actor and plan['expires']>self.clock() and plan['expiresEpoch']>self.wall(),
+                'Package plan expired or does not belong to this administrator; preview again.')
+        prune_package_jobs(self)
+        job_id=secrets.token_hex(24)
+        job=dict(jobId=job_id,actor=actor,boot=self.boot(),state='queued',queuedEpoch=self.wall(),
+                 request=plan['request'],fingerprint=plan['fingerprint'],expiresEpoch=plan['expiresEpoch'],
+                 changes=plan['public']['changes'],startedAtUtc=None,finishedAtUtc=None,error=None)
+        self.record('package-transaction-requested',actor,job_id,operation=job['request']['operation'],
+                    count=len(job['changes']))
+        save_package_job(self,job)
+        write_atomic(self.state/'package-active.json',json.dumps({'jobId':job_id}).encode())
+        self.package_plans.pop(plan_id,None)
+        try:run_fixed('/usr/bin/systemctl',['start','--no-block',f'wallforge-package@{job_id}.service'],timeout=8)
+        except (Rejected,OSError):
+            # Dispatch failure is ambiguous: leave reserved until worker status is reconciled.
+            self.record('package-transaction-dispatch-uncertain',actor,job_id,required=False)
+        return {'jobId':job_id,'state':'queued'}
+
+    def package_status(self,actor,job_id):
+        reconcile_package_active(self)
+        if job_id is None:
+            jobs=[j for j in package_job_records(self) if j['actor']==actor]
+            job=max(jobs,key=lambda j:j['queuedEpoch'],default=None)
+        else:
+            job=read_package_job(self,job_id)
+            require(job is not None and job['actor']==actor,'Package job not found for this administrator.')
+        if job and job['state'] in ('queued','running') and package_active_id(self)!=job['jobId']:
+            # Power loss between durable job record and lease creation/dispatch.
+            job.update(state='interrupted',finishedAtUtc=package_utc(),error='Package job reservation was interrupted; inspect local package state.')
+            save_package_job(self,job)
+            self.record('package-transaction-interrupted',actor,job['jobId'],required=False)
+        return public_package_job(job)
+
     def dispatch(self, actor, request):
         op = request.get('op')
         # Read-only systemd/APT/journal calls must not hold the firewall rollback lock.
         # The independent timer can recover a pending mutation even if a slow inventory is running.
+        if op=='packages-upgradable':
+            keys(request,('op','actor','q','limit','offset'))
+            return package_query({'kind':'list','q':request['q'],'limit':request['limit'],'offset':request['offset']})
+        if op=='packages-plan':
+            keys(request,('op','actor','request'))
+            return self.package_plan(actor,request['request'])
         if op=='services-inventory':
             keys(request,('op','actor'))
             return services_inventory()
@@ -542,6 +1286,12 @@ class SafeApply:
             return service_logs(request['unit'])
         with self.lock():
             self.recover()
+            if op=='packages-confirm':
+                keys(request,('op','actor','planId'))
+                return self.package_confirm(actor,request['planId'])
+            if op=='packages-job':
+                keys(request,('op','actor','jobId'))
+                return self.package_status(actor,request['jobId'])
             if op in ('preview','apply','services-action'):
                 require(not self.package_busy(),'A package installation is in progress.')
             if op=='services-action':
@@ -549,6 +1299,9 @@ class SafeApply:
             if op=='preview':
                 keys(request, ('op','actor','change'))
                 return self.preview(actor,request['change'])
+            if op=='firewall-rules':
+                keys(request,('op','actor'))
+                return self.rule_inventory()
             if op=='status':
                 keys(request, ('op','actor'))
                 return self.public_pending(self.pending())
@@ -577,6 +1330,32 @@ INSTALLABLE = ('openssh-server','nginx','ufw')
 UNIT = re.compile(r'[A-Za-z0-9_.@:\\-]{1,180}\.service')
 
 
+def selected_package_policy():
+    # A single bounded snapshot, without creating/updating shared binary APT caches. No locks or writes.
+    args=['-o','Dir::Cache::pkgcache=','-o','Dir::Cache::srcpkgcache=','policy',*CATALOG]
+    for attempt in range(2):
+        try:
+            output=run_fixed('/usr/bin/apt-cache',args,timeout=8)
+            break
+        except AptPolicyFailed as error:
+            if error.retryable and attempt==0:
+                time.sleep(0.1)
+                continue
+            return {}, 'retryable' if error.retryable else 'unavailable'
+        except (Rejected, UnicodeError):
+            return {}, 'unavailable'
+    values={}; package=None
+    for line in output.splitlines():
+        if line and not line[0].isspace() and line.endswith(':'):
+            package=line[:-1] if line[:-1] in CATALOG else None
+            if package: values[package]={}
+        elif package and ':' in line:
+            key,value=(part.strip() for part in line.split(':',1))
+            if key in ('Installed','Candidate') and re.fullmatch(r'(?:\(none\)|[A-Za-z0-9.+:~\-]{1,180})',value):
+                values[package][key]=value
+    return values, 'ready'
+
+
 def services_inventory():
     files=run_fixed('/usr/bin/systemctl',['list-unit-files','--type=service','--no-legend','--no-pager','--plain'])
     units=run_fixed('/usr/bin/systemctl',['list-units','--all','--type=service','--no-legend','--no-pager','--plain'])
@@ -592,12 +1371,14 @@ def services_inventory():
             row.update(load=fields[1],active=fields[2],sub=fields[3])
     require(len(rows)<=1500,'Too many service units; inspect locally.')
     catalog=[]
+    policies,status=selected_package_policy()
     for package,unit in CATALOG.items():
-        output=run_fixed('/usr/bin/apt-cache',['policy',package])
-        tags={k.strip():v.strip() for line in output.splitlines() if ':' in line for k,v in [line.split(':',1)] if k.strip() in ('Installed','Candidate')}
-        installed=tags.get('Installed','(none)');candidate=tags.get('Candidate','(none)')
+        tags=policies.get(package,{})
+        ready=status=='ready' and 'Installed' in tags and 'Candidate' in tags
+        metadata_state='ready' if ready else ('unavailable' if status=='ready' else status)
+        installed=tags['Installed'] if ready else 'unknown';candidate=tags['Candidate'] if ready else 'unknown'
         job=run_fixed('/usr/bin/systemctl',['show',f'wallforge-install@{package}.service','--property=ActiveState,Result','--value'])
-        catalog.append(dict(package=package,unit=unit,installed=installed,candidate=candidate,job=job.strip().splitlines()))
+        catalog.append(dict(package=package,unit=unit,installed=installed,candidate=candidate,job=job.strip().splitlines(),metadataState=metadata_state))
     return {'units':[rows[k] for k in sorted(rows)],'catalog':catalog}
 
 
@@ -619,6 +1400,16 @@ def service_logs(unit):
     return {'entries':entries[-50:]}
 
 
+def fixed_initial_absent(package):
+    require(package in INSTALLABLE,'Package not in fixed initial-install list.')
+    proc=subprocess.run(['/usr/bin/dpkg-query','-W','-f=${Status}',package],stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5,check=False,
+                        env={'PATH':'/usr/sbin:/usr/bin','LC_ALL':'C'})
+    if proc.returncode==1 and not proc.stdout:return True
+    require(proc.returncode==0 and len(proc.stdout)<=128,'Unable to verify fixed package is absent.')
+    return proc.stdout.decode('utf-8').strip() in ('deinstall ok config-files','unknown ok not-installed')
+
+
 def service_mutation(agent,actor,request):
     keys(request,('op','actor','unit','action','acknowledged'))
     require(request['acknowledged'] is True,'Explicit confirmation required.')
@@ -627,6 +1418,7 @@ def service_mutation(agent,actor,request):
     require(not agent.pending(),'A firewall changeset is pending; wait for confirmation or rollback.')
     if action=='install':
         require(unit in INSTALLABLE,'Package not in selected catalogue.')
+        require(fixed_initial_absent(unit),'Fixed selected package must be absent; use reviewed upgrade or local maintenance.')
         # Package installs are delegated to a fixed root-owned systemd unit, not an unrestricted shell.
         for package in INSTALLABLE:
             state=run_fixed('/usr/bin/systemctl',['show',f'wallforge-install@{package}.service','--property=ActiveState','--value']).strip()
@@ -637,7 +1429,7 @@ def service_mutation(agent,actor,request):
         if unit=='nginx.service' and action in ('stop','restart','disable'):
             # Refuse disruption when nginx may be the trusted WallForge reverse proxy.
             config=run_fixed('/usr/sbin/nginx',['-T'])
-            require(not re.search(r'(?<![0-9])5443(?![0-9])',config),'Nginx configuration references the WallForge management port; use local recovery access.')
+            require(not re.search(r'(?<![0-9])544[34](?![0-9])' if isinstance(agent.backend,DockerLabBackend) else r'(?<![0-9])5443(?![0-9])',config),'Nginx configuration references the WallForge management port; use local recovery access.')
         command=['start',f"wallforge-boot-policy@{unit.removesuffix('.service')}-{action}.service"] if action in ('enable','disable') else [action,unit]
     change_id=secrets.token_hex(24)
     agent.record('service-operation-requested',actor,change_id,unit=unit,operation=action)
@@ -739,6 +1531,7 @@ def main():
     mode.add_argument('--recover',action='store_true')
     mode.add_argument('--recover-now',action='store_true')
     mode.add_argument('--restore-before-ufw',action='store_true')
+    mode.add_argument('--package-job')
     options=parser.parse_args()
     if os.geteuid()!=0:
         raise SystemExit('WallForge safe apply agent requires root.')
@@ -746,7 +1539,13 @@ def main():
     STATE.mkdir(mode=0o700,exist_ok=True)
     info=STATE.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid==0 and stat.S_IMODE(info.st_mode)==0o700,'Untrusted rollback state directory.')
-    agent=SafeApply(Backend())
+    if pathlib.Path('/.dockerenv').exists():
+        require_docker_lab_marker()
+        agent=SafeApply(DockerLabBackend(), boot=docker_boot_id)
+    else:
+        agent=SafeApply(Backend())
+    if options.package_job is not None:
+        raise SystemExit(0 if run_package_job(agent,options.package_job) else 1)
     with agent.lock():
         if options.restore_before_ufw:
             pending=agent.pending()
@@ -755,6 +1554,7 @@ def main():
                     agent.backend.restore_toggle_files(pending['snapshot'])
                 else:
                     agent.backend.restore_files(pending['snapshot'])
+                    if 'disabledBefore' in pending:agent.restore_disabled(pending['disabledBefore'])
                 agent.record('boot-preimage-restored',pending['actor'],pending['changeId'],required=False)
             # Keep journal until live UFW status is checked by agent/recovery after boot.
             return

@@ -70,8 +70,8 @@ if (args is ["--session-expiry", var baseUrl, var keys, var certificatePath, var
     {
         var properties = new AuthenticationProperties
         {
-            IssuedUtc = DateTimeOffset.UtcNow.AddMinutes(-30),
-            ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(expired ? -1 : 20)
+            IssuedUtc = DateTimeOffset.UtcNow.AddMinutes(expired ? -21 : -1),
+            ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(expired ? -1 : 18)
         };
         var principal = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, username) }, "WallForgeCookie"));
         var ticket = format.Protect(new AuthenticationTicket(principal, properties, "WallForgeCookie"));

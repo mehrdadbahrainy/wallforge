@@ -178,6 +178,43 @@ jobs:
       - run: npm install --no-save --package-lock=false playwright@1.58.2
       - run: npx playwright install --with-deps chromium
       - run: node browser-readiness.mjs
+      - run: node session-lifecycle-browser.mjs
+      - run: node visual-system-browser.mjs
+      - run: node apt-catalogue-browser.mjs
+      - run: node selected-package-metadata-browser.mjs
+      - run: node package-transactions-browser.mjs
+      - run: node service-journal-browser.mjs
+      - run: node service-action-modal-browser.mjs
+      - run: node activity-audit-browser.mjs
+      - run: node firewall-table-browser.mjs
+      - run: node firewall-toggle-browser.mjs
+      - run: node firewall-protocol-browser.mjs
+      - run: node host-overview-browser.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: journal-ux-evidence
+          path: frontend/journal-ux-evidence/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: structured-firewall-evidence
+          path: frontend/firewall-table-evidence/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firewall-toggle-evidence
+          path: frontend/firewall-toggle-evidence/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-transaction-ui-evidence
+          path: frontend/package-transaction-evidence/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-visual-system-evidence
+          path: frontend/visual-review-evidence/
+          if-no-files-found: error
   combined-api-coverage:
     runs-on: ubuntu-24.04
     needs: [api-coverage, api-platform-coverage]

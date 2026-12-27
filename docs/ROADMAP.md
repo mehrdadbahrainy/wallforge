@@ -54,6 +54,35 @@ Our guiding rule is **security before feature count**. Each version has an expli
 - UFW activation/deactivation requires recoverable safeguards; refuse changes if the management path cannot be protected.
 - **DoD:** native Ubuntu VM acceptance, authorization, adversarial input, audit, package/service state verification, lifecycle and resource/memory regression checks.
 
+### Local v0.3.1 candidate (unreleased, separate from published 0.3.0)
+- Candidate scope: approved visual system [#16](https://github.com/mehrdadbahrainy/wallforge/issues/16), better installed-service filtering/sorting [#20](https://github.com/mehrdadbahrainy/wallforge/issues/20), separate read-only dynamic local APT catalogue [#19](https://github.com/mehrdadbahrainy/wallforge/issues/19), selected APT metadata race handling [#25](https://github.com/mehrdadbahrainy/wallforge/issues/25), and experimental host-attested isolated writable lab [#21](https://github.com/mehrdadbahrainy/wallforge/issues/21).
+- Honor existing native selected-package install allowlist and Docker read-only security unless a separately isolated lab capability is qualified. Independent audit #7, representative pre-production #11 and memory stability #17 remain open.
+- Version/packaging uses 0.3.1 local candidate; qualification separate and incomplete; no public 0.3.1 release is asserted. Preserve v0.4.0 user management and later milestone sequence. See [catalogue candidate help](APT_CATALOGUE.md).
+
+### Local v0.3.2 integrated candidate — verified package transactions (unpublished)
+
+- P0: installed updates/eligibility and single/selected/all-eligible previews ([#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)); catalogue installation via exact signed-source plan, explicit confirmation, revalidation, job/status/audit ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31)). No arbitrary command/source, uncontrolled upgrade, unsafe removal, or implicit rollback.
+- Broader package/service maintenance requirements and staged P0/P1/P2 acceptance are recorded in [Epic #34](https://github.com/mehrdadbahrainy/wallforge/issues/34). Do not delay the current narrowly scoped candidate by declaring the entire epic complete.
+- Integrated UI/backend source and metadata 0.3.2; exact local/native/writable lab acceptance and production qualification remain distinct gates. Accepted local 0.3.1 remains unchanged. [User guide](PACKAGE_TRANSACTIONS_CANDIDATE.md).
+
+### Local v0.3.3 experimental stabilization (unpublished)
+- Scope #41 actual transient read coordination in Services and #17 measured #37 allocation-path candidate based on #39 same-VM paired evidence. Preserve current package/service capabilities, role and safety limits, no mutation replay.
+- Exact #43 0.3.3 passed installed Windows and current native/comparative qualification locally; maintain as historical baseline. The next 0.3.4 passed separately authorized fresh local acceptance; [qualification checklist](LOCAL_CANDIDATE_0.3.3.md). No new module features or public release, no change to 0.4.0 roadmap.
+
+### Local v0.3.4 integrated usability candidate (locally accepted, unpublished)
+- [#45](https://github.com/mehrdadbahrainy/wallforge/issues/45) visible selected-service journal, readable local time, bounded safe read and accessibility.
+- [#46](https://github.com/mehrdadbahrainy/wallforge/issues/46) authoritative structured firewall rule UX and compact safe pending review, coordinated server contracts #47/#48, separate qualification. Owner 50-rule workflow feedback; do not guess rule identity/family or fake a toggle.
+
+- Session identity/expiry and authenticated Overview host OS/resources, preserve explicit boundaries. Independently validate all new functionality and existing rollback/package/role/resource gates. Actual local 0.3.4 accepted; previous local-only 0.3.3 removed after verification/owner direction; independent operational gates remain open. No public release.
+
+### Local v0.3.5 individual rule lifecycle (locally verified, unpublished)
+- #48 native-qualified backend with explicit per-rule disable, re-enable, discard desired state and exact dual rollback/boot recovery; integrated UI and actual isolated Windows/native/resource gates passed locally; owner-approved 0.3.4 test rules unchanged during verification. Full [UFW capability inventory #60](https://github.com/mehrdadbahrainy/wallforge/issues/60) and further protocol/parameter scope separate; no claim complete UFW coverage.
+- #63 owner action dialogs: coherent accessible modal for every existing Firewall and Service/package action form, preview and explicit review/confirm; persistent authoritative pending banner/job status on close/navigation. Read-only modules stay read-only; future CRUD follows the documented visual governance.
+- #46 exclusive editor affordance: clarify why other rows are disabled while Add/Edit is open; offer jump/cancel, preserve one draft and protected-rule guard. Make destructive deletion review and confirmation explicitly distinguishable from ordinary edit, retaining independent Safe Apply timer and rollback.
+
+### Local v0.3.6 UFW P0 protocols (unpublished, qualification pending)
+- #60 capability matrix / #61 P0 exact qualified UFW version: TCP/UDP explicit single/range, Any single port represents TCP+UDP, selected native portless protocol/family, exact typed server capability contract. #65 backend actual native tested qualified package version; #68 UI exact integration, mandatory live P0 native browser and actual isolated Windows. No Any range/list, broad selectors protected, no invented support. P1 explicit source/destination selector sets and subsequent P2 staged separately. Owner-approved local 0.3.5 remains unchanged.
+
 ### v0.4.0 — Linux account administration
 **Added**
 - Create/lock/unlock non-system accounts, manage supplementary groups, inspect shells/home directories and UID/GID.
@@ -143,3 +172,5 @@ A version is not complete merely because its UI exists.
 | **1.2.0** | مدیریت چند سرور با ارتباط رمزگذاری‌شده و احراز هویت‌شده |
 
 **قانون انتشار:** هر نسخه باید فهرست دقیق قابلیت‌های جدید، تغییرات، اصلاح خطاها، موارد امنیتی و محدودیت‌های شناخته‌شده داشته باشد. تا زمانی که تست‌ها و معیارهای پذیرش کامل نشده‌اند، آن نسخه منتشرشده محسوب نمی‌شود.
+
+- [#21](https://github.com/mehrdadbahrainy/wallforge/issues/21): capability parity across supported environments with separate Docker, VM and bare-metal evidence; fresh isolated Docker candidate, not released. [Acceptance contract](DOCKER_LAB_WRITABLE.md).

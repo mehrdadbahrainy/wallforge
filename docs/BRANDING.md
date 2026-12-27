@@ -15,3 +15,6 @@ Removed opaque CSS logo backing and the slogan beneath the header logo. The head
 vector-assets.sha256.json records derivative hashes. tests/branding/verify-assets.py checks original bytes, source/build SVG hashes, path-only structure and logo wiring.
 
 The earlier RC1 tarball remains immutable and contains the previous PNG-based header. It does not include this subsequent design update; a new package was required at that point. v0.1.0 is now published; the source includes the vector derivatives and branding verification. Both historical and stable release assets remain unchanged.
+
+## UI system candidate overlay
+For the unreleased v0.3.0 candidate, see [UI design system](UI_DESIGN_SYSTEM.md) for the implemented semantic palette, typography, reusable controls, accessibility, scroll geometry and regression gates. Approved artwork remains unchanged.

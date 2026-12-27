@@ -10,6 +10,7 @@ All user-specific routes require a `__Host-wallforge-session` HTTPS-only cookie,
 | GET | `/api/auth/me` | authenticated | Current account and up-to-date role |
 | POST | `/api/auth/logout` | authenticated + CSRF | Terminates the session |
 | GET | `/api/host/firewall` | admin or viewer | UFW availability, active/inactive status, raw numbered rules |
+| GET | `/api/host/firewall/rules` | admin (candidate only) | authoritative active UFW structured rows, snapshot and identity |
 | GET | `/api/host/users` | admin or viewer | Read-only local users and groups |
 | GET | `/api/audit` | admin only | Bounded in-memory activity records |
 
@@ -23,12 +24,12 @@ Every route below is admin-only and rechecks authorization. Every POST requires 
 |---|---|---|---|
 | GET | `/api/host/firewall/changes/history` | none | Admin-only last 100 durable host event summaries, UTC/actor/event/change ID |
 | GET | `/api/host/firewall/changes/pending` | none | `{pending:false}` or pending change ID, actor, epoch-seconds `deadlineUtc`, before/after rule lists |
-| POST | `/api/host/firewall/changes/preview` | `{operation,index,rule}` | actor-bound preview with `changeId`, old/new rule, expiry and protected ports |
+| POST | `/api/host/firewall/changes/preview` | `{operation,index,rule}` (create/global state); update/delete also `snapshot,identity` | actor-bound preview with `changeId`, old/new rule, expiry and protected ports |
 | POST | `/api/host/firewall/changes/apply` | `{changeId}` | pending change, before/after and confirm deadline |
 | POST | `/api/host/firewall/changes/confirm` | `{changeId}` | `{pending:false}` after committing unchanged post-image; initiating actor only |
 | POST | `/api/host/firewall/changes/rollback` | `{changeId}` | `{pending:false}` after restore; any authorized admin |
 
-`operation` is `create`, `update` or `delete`. For create, `index` is null; for update/delete, use current 1-based UFW numbered rule. `rule` is null for delete, otherwise a strict object: integer `family` 4 or 6, `action` `allow`/`deny`/`reject`, `protocol` `tcp`/`udp`, explicit `source`/`destination` IP/CIDRs of the chosen family, integer `portStart`/`portEnd`. Do not send shell text or extra fields. Preview cannot mutate host state; it expires after 120 seconds. Apply first writes an independent durable snapshot and opens a 90-second confirmation window. Check pending after interruptions. 401 unauthenticated/revoked, 403 forbidden, 400 malformed/CSRF, 409 conflict/validation/expired/busy, 503 agent unavailable/interrupted. Never retry applying an uncertain operation blindly: read pending and wait/recover. No externally exposed agent port. See [security boundary and test scope](V0.2.0_VALIDATION.md).
+`operation` is `create`, `update` or `delete`. For create, `index` is null; for update/delete, use current 1-based UFW numbered rule **and** the snapshot and identity from the structured GET. Stale values are rejected. `rule` is null for delete, otherwise a strict object: integer `family` 4 or 6, `action` `allow`/`deny`/`reject`, `protocol` `tcp`/`udp`, explicit `source`/`destination` IP/CIDRs of the chosen family, integer `portStart`/`portEnd`. Do not send shell text or unrecognized fields. Preview cannot mutate host state; it expires after 120 seconds. Apply first writes an independent durable snapshot and opens a 90-second confirmation window. Check pending after interruptions. 401 unauthenticated/revoked, 403 forbidden, 400 malformed/CSRF, 409 conflict/validation/expired/busy, 503 agent unavailable/interrupted. Never retry applying an uncertain operation blindly: read pending and wait/recover. No externally exposed agent port. See [security boundary and test scope](V0.2.0_VALIDATION.md).
 
 ## Antiforgery flow
 
@@ -52,3 +53,36 @@ Use same-origin HTTPS access (or a trusted local TLS reverse proxy). Avoid recor
 | POST | `/api/host/services/action` | `{unit,action,acknowledged:true}`; admin plus CSRF; response means accepted/dispatched, not independently verified final state |
 
 Operations: nginx.service start/stop/restart/enable/disable; ssh.service start/enable; `install` uses package name rather than unit (`nginx`, `openssh-server`, `ufw` only). `enable`/`disable` of UFW engine use existing Safe Apply preview with null index/rule, apply and confirm/rollback. Boot enable/disable runs a separate fixed native helper with scoped systemd/SysV link directories. Package operations run fixed native systemd units and block other mutations during installation. Unknown/unsafe operations refused; no arbitrary APT options or service names. Journal has bounded size and heuristic redaction, not a guarantee of no sensitive content. Read-only viewers cannot access the service administration endpoints.
+
+### Unpublished candidate deployment mode
+
+The session mode can also be `docker-writable-lab` only with the host launcher attestation. Role/CSRF checks and the root protocol remain identical; operations apply only to the container. See [contract](DOCKER_LAB_WRITABLE.md).
+
+## Unreleased candidate: dynamic local APT catalogue (#19)
+
+`GET /api/host/services/packages?q=nginx&limit=20` — admin only; catalogue listing read-only on supported native Linux, standard explicitly enabled read-only Docker lab and separately attested writable Docker lab. Literal name substring, max 64 normalized ASCII chars; limit 1–25 (default 20). Next page: send the same `q` and `limit`, `after` from `nextCursor` and `cacheVersion` from the last successful response. No total count or unlimited page.
+
+Response: `query, limit, items, nextCursor, cacheVersion, indexCount, oldestIndexUtc, newestIndexUtc, observedAtUtc, readOnly`. Each item: `name, description, installedState, installedVersion, candidateState, candidateVersion, installationSupported, serviceEvidence, units, unitsTruncated`. Nullable versions/descriptions signal unknown/none according to their respective state; installed state is installed/not-installed/unknown, candidate available/none/unknown. Service evidence installed-package-file-list/no-unit-in-installed-file-list/unknown; ownership evidence is not runtime membership. At most 12 directly owned unit-file names. Installation support is a legacy selected allowlist indicator when deployment mode CanMutate (native or attested writable lab), never for standard read-only or restricted lab. It is not approval for the general transaction preview; that separate endpoint evaluates exact graph eligibility. Listing itself does not mutate.
+
+400 invalid query/cursor, 401/403 unauthorized, 409 busy/cache generation changed (restart search), 429 bounded read rate, 503 unavailable or resource-limit failure. No network refresh, mutation or privileged fallback. See [catalogue help](APT_CATALOGUE.md). Not present in published 0.3.0.
+
+### Selected package metadata failure — development candidate (#25, not shipped)
+
+Native and attested writable-lab `catalog[]` add `metadataState`: `ready`, `retryable` (known APT exit-100 cache synchronization race persisted after one bounded retry), or `unavailable` (other read/parse failure). Non-ready versions are `unknown`, not `(none)`; actual systemd units and install job states remain visible, and the UI has no install affordance until reliable versions are available and no package job is active. Refresh is an explicit new inventory read, not `apt update`. APT policy is one fixed eight-second read of the three allowed package names with binary cache writes disabled, at most one retry after 100ms for the specific known race. Root journal retains bounded diagnostics; the API does not expose stderr. No new mutation permissions, recovery lock or automatic package retry. A persistent failure is not a successful install; inspect APT/agent locally.
+
+## Candidate-only reviewed APT package transactions (#31/#32)
+
+See [APT transaction contract and safety policy](APT_TRANSACTIONS.md) for role/CSRF, installed upgradable inventory, preview/confirmation, persistent actor-scoped jobs and exact signed package validation. Not available in the published 0.3.0 or existing read-only lab; no package rollback is implied.
+
+The fixed selected legacy action install (only absent nginx/ufw/openssh-server) is a separate named, explicit acknowledgement flow. The root worker verifies signed fresh-only dependencies under APT locks; any existing-package upgrade/removal/held change is refused. No generalized protected package exception.
+### Candidate agent response allocation path (#17, not shipped)
+
+HTTP success data and conflict/unavailable status contracts are unchanged. Bounded pooled response buffers are cleared on return; only independently owned validated JSON bytes are sent to the response, after disposal of the parser and buffer. The original 524,288-byte framed limit, 45-second deadline, single in-flight broker, role/CSRF checks and independent recovery stay unchanged. See [evidence and qualification limits](AGENT_RESPONSE_ALLOCATION.md).
+
+## Unreleased structured firewall rows (#47)
+
+See [FIREWALL_RULE_INVENTORY.md](FIREWALL_RULE_INVENTORY.md) for GET /api/host/firewall/rules, snapshot/identity-bound update/delete, read-only limitations and pending per-rule toggle.
+
+## Unreleased protocol capability P0 (#61)
+
+Structured rule inventory includes optional ruleCapabilities with qualified/observed UFW version, protocol/family/selector availability. Existing normalized rule schema keeps integer bounds for bounded TCP/UDP and single-port any; both null for supported portless protocols. Broad any/TCP/UDP with no destination port protected; any range/list rejected before dry-run/apply. See [UFW_CAPABILITIES.md](UFW_CAPABILITIES.md) for precise version gate and limitations. No arbitrary CLI protocol or framework change.

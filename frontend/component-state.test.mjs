@@ -1,34 +1,182 @@
 import '@angular/compiler';
+import {fixtureSession,refreshFixtureClock} from './session-test-fixture.mjs';
 import ts from 'typescript';
 import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
-import { of, throwError } from 'rxjs';
+import { of, throwError, firstValueFrom, Observable } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 
 const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-await writeFile(resolve(cache,'safe-apply.component.mjs'),ts.transpileModule(await readFile('src/app/safe-apply.component.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText);
-await writeFile(output, ts.transpileModule(await readFile(source, 'utf8'), {
+const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component'];
+for(const name of componentFiles){
+  let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
+  for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
+  await writeFile(resolve(cache,name+'.mjs'),moduleSource);
+}
+let appModule=ts.transpileModule(await readFile(source, 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, experimentalDecorators: true }
-}).outputText.replace("'./safe-apply.component'","'./safe-apply.component.mjs'"));
+}).outputText;
+for(const name of componentFiles)appModule=appModule.replace("'./"+name+"'","'./"+name+".mjs'");
+await writeFile(output,appModule);
 let passes = 0, failures = 0;
 try {
   const { AppComponent } = await import(pathToFileURL(output).href);
+  const {SessionLifecycle,validSession}=await import(pathToFileURL(resolve(cache,'session-lifecycle.mjs')).href);
   async function test(name, fn) {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
+  const {validRuleSnapshot,validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber,validCapabilities,protocolOptions,editableRule,ruleDescription}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
+  const contracts=JSON.parse(await readFile('protocol-capability-fixture.json','utf8'));
+  await test('P0 capability discovery is exact, old backend remains TCP/UDP and mismatch disables expansion',()=>{
+    for(const c of [contracts.qualified,contracts.mismatch,contracts.missingVersion])assert.equal(validCapabilities(c),true);
+    assert.deepEqual(protocolOptions(undefined,4).map(x=>x.protocol),['tcp','udp']);
+    assert.deepEqual(protocolOptions(contracts.mismatch,6).map(x=>x.protocol),['tcp','udp']);
+    assert.deepEqual(protocolOptions(contracts.qualified,6).map(x=>x.protocol),['tcp','udp','any','esp','ah','gre','vrrp']);
+    assert.equal(protocolOptions(contracts.qualified,4).length,9);
+    for(const bad of [{...contracts.qualified,observedUfwVersion:'bad'},{...contracts.qualified,protocols:[...contracts.qualified.protocols,{protocol:'sctp',families:[4,6],selector:'portless',available:true}]},{...contracts.qualified,protocols:contracts.qualified.protocols.map(p=>p.protocol==='igmp'?{...p,families:[4,6]}:p)}])assert.equal(validCapabilities(bad),false);
+  });
+  await test('P0 rule schema rejects unsupported family, non-null portless bounds, Any range and broad control',()=>{
+    const base=ruleRow(1).rule,cap=contracts.qualified;
+    const any={...base,protocol:'any',portStart:18080,portEnd:18080},esp={...base,protocol:'esp',portStart:null,portEnd:null};
+    assert.equal(editableRule(any,cap),true);assert.equal(editableRule(any,undefined),false);
+    assert.equal(validNormalizedRule({...any,portEnd:18081}),false);assert.equal(validNormalizedRule({...esp,portStart:5}),false);
+    assert.equal(editableRule(esp,cap),true);assert.equal(editableRule({...esp,family:6,protocol:'igmp'},cap),false);
+    assert.equal(validNormalizedRule({...esp,protocol:'sctp'}),false);assert.equal(editableRule({...any,portStart:null,portEnd:null},cap),false);
+    assert.match(ruleDescription(esp),/ESP.*No port selector/);assert.match(ruleDescription(any),/Any \(TCP \+ UDP\).*port 18080/);
+    const portlessRow={...ruleRow(1),protocol:'esp',destinationPort:null,sourcePort:null,rule:esp};
+    const snap={...ruleSnapshot([portlessRow]),ruleCapabilities:cap};assert.equal(validRuleSnapshot(snap),true);
+    assert.equal(validRuleSnapshot({...snap,ruleCapabilities:contracts.mismatch}),false);
+    assert.equal(validRuleSnapshot({...snap,rules:[{...portlessRow,manageable:false}],ruleCapabilities:contracts.mismatch}),true);
+    const disabled={...portlessRow,enabled:false,position:null,logicalPosition:1,manageable:false};
+    assert.equal(validRuleSnapshot({...snap,toggleSupported:true,rules:[disabled],ruleCapabilities:contracts.mismatch}),true);
+    const broad={...portlessRow,protocol:'any',destinationPort:'any',protected:true,rule:{...any,portStart:null,portEnd:null}};
+    assert.equal(validRuleSnapshot({...snap,rules:[broad]}),true);
+    assert.equal(rowActionAllowed(broad,'delete',true),false);
+    assert.equal(validRuleSnapshot({...snap,rules:[{...broad,protected:false}]}),false);
+    assert.equal(validRuleSnapshot({...snap,rules:[{...portlessRow,destinationPort:'443'}]}),false);
+  });
+  await test('structured rules require unique exact server identity and valid normalized schema',()=>{
+    const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), good=ruleSnapshot([r],1,false);
+    assert.equal(validRuleSnapshot(good),true);assert.equal(validNormalizedRule({...r.rule,portStart:0}),false);
+    assert.equal(validRuleSnapshot({...good,snapshot:'invalid'}),false);assert.equal(validRuleSnapshot({...good,rules:[r,r]}),false);
+    assert.equal(validRuleSnapshot({...good,rules:[{...r,family:'ipv4'}]}),false);assert.equal(validRuleSnapshot({...good,rules:[{...r,rule:null}]}),false);
+  });
+  await test('row authorization and filtering preserve authoritative state and family',()=>{
+    const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), p=ruleRow(2,{protectedRule:true});
+    assert.equal(rowActionAllowed(r,'update',false),true);assert.equal(rowActionAllowed(p,'delete',true),false);
+    assert.equal(rowActionAllowed(r,'rule-disable',false),false);assert.equal(rowActionAllowed({...r,enabled:false},'rule-enable',true),true);
+    assert.deepEqual(filterRules([r,p],'2001:db8','ipv6','',''),[r]);assert.deepEqual(filterRules([r,p],'','','','protected'),[p]);
+  });
+  await test('saved disabled rule identity and logical order are distinct from active kernel numbering',()=>{
+    const a={...ruleRow(1),logicalPosition:1},b={...ruleRow(2),logicalPosition:2,position:null,enabled:false},c={...ruleRow(3),logicalPosition:3,position:2};
+    const snap=ruleSnapshot([a,b,c],1,true);assert.equal(validRuleSnapshot(snap),true);assert.equal(ruleNumber(b),2);assert.equal(rowActionAllowed(b,'rule-discard',true),true);
+    assert.equal(rowActionAllowed(b,'update',true),false);assert.equal(rowActionAllowed(b,'delete',true),false);assert.equal(rowActionAllowed(b,'rule-discard',false),false);
+    assert.equal(validRuleSnapshot({...snap,toggleSupported:false}),false);assert.equal(validRuleSnapshot({...snap,rules:[a,{...b,position:2},c]}),false);assert.equal(validRuleSnapshot({...snap,rules:[a,{...b,logicalPosition:1},c]}),false);
+    assert.equal(validLifecycle({operation:'rule-discard',selectedRule:b.rule,resultRule:null,logicalPosition:2,desiredTransition:{before:'disabled',after:'absent'}}),true);
+    assert.equal(validLifecycle({operation:'rule-discard',selectedRule:b.rule,resultRule:b.rule,logicalPosition:2,desiredTransition:{before:'disabled',after:'absent'}}),false);
+    assert.equal(validLifecycle({operation:'rule-enable',selectedRule:b.rule,resultRule:{...b.rule,portStart:9},logicalPosition:2,desiredTransition:{before:'disabled',after:'active'}}),false);
+  });
+  await test('raw textual delta ignores sequence renumbering but preserves multiplicity',()=>{
+    assert.deepEqual(snapshotChanges(['[ 1] a','[ 2] b','[ 3] b'],['[ 1] b']),{removed:['[ 1] a','[ 3] b'],added:[]});
+  });
+  const { HostOverviewComponent } = await import(pathToFileURL(resolve(cache,'host-overview.component.mjs')).href);
+  await test('overview uses bounded sampling, cancels and clears on expiry',()=>{
+    let requests=0, cancelled=0, listener;
+    globalThis.document={hidden:false, addEventListener:(name,fn)=>listener=fn, removeEventListener:()=>listener=undefined};
+    const overview=new HostOverviewComponent({get:()=>new Observable(subscriber=>{requests++;return ()=>cancelled++;})});
+    overview.ngOnInit(); overview.refresh(); assert.equal(requests,1);
+    document.hidden=true; listener(); assert.equal(cancelled,1);
+    document.hidden=false; listener(); assert.equal(requests,2);
+    overview.ngOnDestroy();assert.equal(cancelled,2);assert.equal(listener,undefined);
+    assert.equal(overview.bytes(null),'Unavailable');assert.equal(overview.bytes(0),'0 B');assert.match(overview.bytes(1024),/1 KiB/);
+    assert.equal(overview.limit('unlimited',null,' cores'),'No explicit limit');
+    assert.equal(overview.duration(90060),'1d 1h 1m');
+    const expired=new HostOverviewComponent({get:()=>throwError(()=>new HttpErrorResponse({status:401}))});
+    expired.refresh();assert.match(expired.error(),/Session expired/);assert.equal(expired.snapshot(),null);
+    delete globalThis.document;
+  });
+  const {unitView,runtimeGroup,stateOptions,defaultUnitSort,stateLabel,displayState}=await import(pathToFileURL(resolve(cache,'service-unit-view.mjs')).href);
+  const serviceUnits=[
+    {unit:'zeta.service',active:'inactive',sub:'dead',boot:'disabled',load:'loaded',actions:[]},
+    {unit:'Alpha.service',active:'active',sub:'running',boot:'enabled',load:'loaded',actions:['stop']},
+    {unit:'beta.service',active:'failed',sub:'failed',boot:'masked',load:'error',actions:[]},
+    {unit:'missing.service',active:'',sub:'',boot:'',load:'not-found',actions:[]},
+    {unit:'gamma.service',active:'activating',sub:'start',boot:'static',load:'loaded',actions:[]},
+    {unit:'delta.service',active:'future-state',sub:'other',boot:'',load:'',actions:[]}
+  ];
+  const names=a=>a.map(u=>u.unit);
+  await test('service name sorting is deterministic and original records/actions untouched',()=>{
+    const before=JSON.stringify(serviceUnits);
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',defaultUnitSort)),['Alpha.service','beta.service','delta.service','gamma.service','missing.service','zeta.service']);
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'unit',direction:'descending'})),['zeta.service','missing.service','gamma.service','delta.service','beta.service','Alpha.service']);
+    assert.equal(JSON.stringify(serviceUnits),before);
+  });
+  await test('service search trims and ignores case, combines exact state filters',()=>{
+    assert.deepEqual(names(unitView(serviceUnits,'  ALPHA ','active','loaded','enabled',defaultUnitSort)),['Alpha.service']);
+    assert.deepEqual(unitView(serviceUnits,'alpha','inactive','','',defaultUnitSort),[]);
+    assert.deepEqual(unitView(serviceUnits,'','active','error','',defaultUnitSort),[]);
+  });
+  await test('runtime groups never treat absent/unknown/transitioning as inactive',()=>{
+    assert.equal(runtimeGroup(null),'unknown');assert.equal(runtimeGroup(''),'unknown');assert.equal(runtimeGroup('future-state'),'unknown');
+    for(const state of ['activating','deactivating','reloading','refreshing'])assert.equal(runtimeGroup(state),'transitioning');
+    assert.deepEqual(names(unitView(serviceUnits,'','inactive','','',defaultUnitSort)),['zeta.service']);
+    assert.deepEqual(names(unitView(serviceUnits,'','unknown','','',defaultUnitSort)),['delta.service','missing.service']);
+    assert.deepEqual(names(unitView(serviceUnits,'','transitioning','','',defaultUnitSort)),['gamma.service']);
+  });
+  await test('runtime sorting uses meaningful group order, stable unit-name ties and reversal',()=>{
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'active',direction:'ascending'})),['Alpha.service','zeta.service','beta.service','gamma.service','delta.service','missing.service']);
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'active',direction:'descending'})).slice(0,2),['missing.service','delta.service']);
+  });
+  await test('boot/load exact states include unknown and retained unavailable filter selection',()=>{
+    assert.deepEqual(stateOptions(serviceUnits,'boot','enabled'),['disabled','enabled','masked','static','unknown']);
+    assert.deepEqual(stateOptions([], 'load','not-found'),['not-found']);
+    assert.deepEqual(names(unitView(serviceUnits,'','','unknown','unknown',defaultUnitSort)),['delta.service']);
+    assert.equal(stateLabel(undefined),'unknown');assert.equal(displayState('Future-State'),'Future-State');assert.equal(displayState(undefined),'unknown');
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'load',direction:'ascending'})),['beta.service','Alpha.service','gamma.service','zeta.service','missing.service','delta.service']);
+    assert.deepEqual(names(unitView(serviceUnits,'','','','',{key:'boot',direction:'descending'})),['delta.service','missing.service','gamma.service','beta.service','Alpha.service','zeta.service']);
+  });
+  const {validPackagePlan,validPackageJob,validUpdatePage,packageBytes}=await import(pathToFileURL(resolve(cache,'package-transactions.component.mjs')).href);
+  const request={operation:'upgrade',selection:'selected',packages:['nginx']},change={name:'nginx',action:'upgrade',installedVersion:'1',candidateVersion:'2',origin:'Ubuntu',requested:true};
+  const validPlan={operation:'upgrade',canConfirm:true,planId:'fixture',expiresAtUtc:'2026-12-27T23:59:59Z',requested:['nginx'],changes:[change],blocked:[],downloadBytes:1024,additionalDiskBytes:null,restartRisk:'Services may restart',warning:'Review'};
+  await test('package plan requires exact operation, review data, changes and expiry',()=>{assert.equal(validPackagePlan(validPlan,request),true);for(const patch of [{operation:'install'},{canConfirm:'true'},{planId:null},{expiresAtUtc:'bad'},{changes:[]},{restartRisk:''},{changes:[{...change,action:'remove'}]},{changes:Array(201).fill(change)},{requested:['other']},{blocked:[{name:'held',reason:'held'}]}])assert.equal(validPackagePlan({...validPlan,...patch},request),false);});
+  await test('blocked package preview has no confirm eligibility, unknown size stays unknown',()=>{assert.equal(validPackagePlan({...validPlan,canConfirm:false,planId:null,expiresAtUtc:null,changes:[],blocked:[{name:'nginx',reason:'Protected'}]},request),true);assert.equal(validPackagePlan({...validPlan,blocked:[{name:'held',reason:'held'}],additionalDiskBytes:-1048576},{operation:'upgrade',selection:'all',packages:[]}),true);assert.equal(validPackagePlan({...validPlan,downloadBytes:-1},request),false);assert.equal(packageBytes(null),'Unknown');assert.match(packageBytes(1024),/1024 B/);});
+  await test('package job status requires known state and actor-visible job ID',()=>{assert.equal(validPackageJob({jobId:null,state:'none',changes:[]}),true);assert.equal(validPackageJob({jobId:'id',state:'running',changes:[change]}),true);assert.equal(validPackageJob({jobId:null,state:'succeeded',changes:[]}),false);assert.equal(validPackageJob({jobId:'id',state:'invented',changes:[]}),false);assert.equal(validPackageJob({jobId:'id',state:'failed',changes:[{...change,observedVersion:'2.0',verification:'matched'},{...change,observedVersion:null,verification:'unverified'}]}),true);assert.equal(validPackageJob({jobId:'id',state:'failed',changes:[{...change,verification:'invented'}]}),false);});
+  await test('installed update page distinguishes valid empty metadata from malformed response',()=>{const p={items:[],total:0,nextOffset:null,readOnly:true,observedAtUtc:'2026-12-27T00:00:00Z'};assert.equal(validUpdatePage(p),true);assert.equal(validUpdatePage({...p,total:-1}),false);assert.equal(validUpdatePage({...p,readOnly:'false'}),false);assert.equal(validUpdatePage({...p,nextOffset:10001}),false);});
+  const {ServiceReads,isAgentReadContention}=await import(pathToFileURL(resolve(cache,'service-reads.mjs')).href);
+  const busyRead=new HttpErrorResponse({status:409,error:{error:'Another firewall request is in progress.'}});
+  await test('service read contention classifier accepts only exact known 409',()=>{assert.equal(isAgentReadContention(busyRead),true);assert.equal(isAgentReadContention(new HttpErrorResponse({status:409,error:{error:'Plan changed'}})),false);assert.equal(isAgentReadContention(new HttpErrorResponse({status:503,error:busyRead.error})),false);});
+  await test('service reads serialize and retry only bounded known contention',async()=>{
+    const queue=new ServiceReads();const order=[];let attempts=0;
+    const first=firstValueFrom(queue.read(()=>{order.push('a');attempts++;return attempts<3?throwError(()=>busyRead):of('done');}));
+    const second=firstValueFrom(queue.read(()=>{order.push('b');return of('next');}));
+    assert.equal(queue.reading(),true);assert.deepEqual(await Promise.all([first,second]),['done','next']);assert.deepEqual(order,['a','a','a','b']);assert.equal(queue.reading(),false);
+    let bad=0;await assert.rejects(firstValueFrom(queue.read(()=>{bad++;return throwError(()=>new HttpErrorResponse({status:409,error:{error:'invalid'}}));})));assert.equal(bad,1);
+    let exhausted=0;await assert.rejects(firstValueFrom(queue.read(()=>{exhausted++;return throwError(()=>busyRead);})));assert.equal(exhausted,3);assert.equal(queue.reading(),false);
+  });
+  await test('service read queued and retry cancellation does not leak or replay',async()=>{
+    const queue=new ServiceReads();let attempts=0,second=0;
+    const a=queue.read(()=>{attempts++;return throwError(()=>busyRead);}).subscribe({error:()=>{}});
+    const b=queue.read(()=>{second++;return of(null);}).subscribe();
+    await new Promise(r=>setTimeout(r,25));a.unsubscribe();b.unsubscribe();await new Promise(r=>setTimeout(r,350));assert.equal(attempts,1);assert.equal(second,0);assert.equal(queue.reading(),false);
+    assert.equal(await firstValueFrom(queue.read(()=>of('fresh'))),'fresh');assert.equal(queue.reading(),false);
+  });
+  const {journalTime,parseJournal,filterJournal,isJournalUnit}=await import(pathToFileURL(resolve(cache,'service-journal-view.mjs')).href);
+  await test('journal microsecond UTC instant and explicit offset are readable; malformed time unavailable',()=>{const t=journalTime('1798380000123456');assert.equal(t.dateTime,new Date(1798380000123).toISOString());assert.notEqual(t.displayTime,'1798380000123456');assert.equal(journalTime('2026-12-27T14:00:00Z').dateTime,'2026-12-27T14:00:00.000Z');assert.deepEqual(journalTime('bad'),{displayTime:'Time unavailable',dateTime:null});assert.equal(journalTime('99999999999999999999').dateTime,null);});
+  await test('journal bound, malformed state, exact selected units and local filter',()=>{assert.equal(isJournalUnit('ssh.service'),true);assert.equal(isJournalUnit('ssh.socket'),false);assert.equal(isJournalUnit('nginx.service;id'),false);assert.deepEqual(parseJournal({entries:[]}),[]);assert.equal(parseJournal({entries:Array(51).fill({timestamp:'1',message:'a'})}),null);assert.equal(parseJournal({entries:[{timestamp:123,message:'x'}]}),null);const entries=parseJournal({entries:[{timestamp:'1',message:'Started Nginx'},{timestamp:'bad',message:'Stopped'}]});assert.equal(filterJournal(entries,' NGINX ').length,1);assert.equal(entries.length,2);});
   function fixture(status) {
     const http = {
       get: () => of({ token: 'test-only-token' }),
       post: () => status !== null ? throwError(() => new HttpErrorResponse({ status })) : of(null)
     };
-    const app = new AppComponent(http);
-    app.session.set({ userName: 'fixture', role: 'admin' });
+    const app = new AppComponent(http,new SessionLifecycle());
+    app.lifecycle.accept(fixtureSession(),performance.now());
     app.inventory.set({ users: [], groups: [] });
     app.firewall.set({ available: true, status: 'inactive', rules: [], error: null });
     app.events.set([{ when: 'test', event: 'test', actor: 'fixture' }]);
@@ -63,11 +211,11 @@ try {
     const app=fixture(null); app.session.set(null); app.csrf='';
     let posted=false;
     app.http.get=(path)=>of(path.endsWith('csrf') ? {token:'fresh-test-token'} : path.endsWith('audit') ? [] : {});
-    app.http.post=()=>{ posted=true; return of({userName:'fixture',role:'admin'}); };
+    app.http.post=()=>{ posted=true; return of(fixtureSession()); };
     await app.login(); assert.equal(posted,true); assert.equal(app.session()?.userName,'fixture');
   });
   await test('viewer refresh never requests audit and clears stale events', async () => {
-    const app=fixture(null); app.session.set({userName:'fixture',role:'viewer'});
+    const app=fixture(null); app.lifecycle.accept(fixtureSession('fixture','viewer'),performance.now());
     const calls=[]; app.http.get=(path)=>{calls.push(path); return of({});};
     await app.refresh(); assert.equal(calls.includes('/api/audit'),false);
     assert.deepEqual(app.events(),[]); assert.equal(app.busy(),false);
@@ -89,17 +237,25 @@ try {
     });
   }
   await test('startup without authenticated session completes loading', async () => {
-    const app=fixture(null); app.http.get=(path)=>path.endsWith('csrf')?of({token:'test'}):throwError(()=>new HttpErrorResponse({status:401}));
+    const app=fixture(null); app.session.set(null); app.http.get=(path)=>path.endsWith('csrf')?of({token:'test'}):throwError(()=>new HttpErrorResponse({status:401}));
     await app.ngOnInit(); assert.equal(app.session(),null); assert.equal(app.loading(),false);
   });
   await test('navigation updates selected view', async () => {
-    const app=fixture(null); app.go('firewall'); assert.equal(app.currentView(),'firewall');
+    const app=fixture(null); app.go('firewall'); app.ngAfterViewChecked(); assert.equal(app.currentView(),'firewall');
+  });
+  await test('navigation resets the authenticated content scroll position', async () => {
+    const app=fixture(null); const positions=[];
+    app.mainContent={nativeElement:{scrollTo:value=>positions.push(value)}};
+    app.ngAfterViewChecked(); assert.deepEqual(positions,[]);
+    app.go('users'); assert.equal(app.currentView(),'users'); assert.deepEqual(positions,[]);
+    app.ngAfterViewChecked(); app.ngAfterViewChecked();
+    assert.deepEqual(positions,[{top:0,left:0,behavior:'instant'}]);
   });
   await test('startup restores admin session and loads all host data', async () => {
     const app = fixture(null); const calls=[];
     const firewall={available:true,status:'active',rules:['443/tcp (v6)'],error:null};
     const inventory={users:[{userName:'fixture'}],groups:[]}; const events=[{when:'now',event:'login',actor:'fixture'}];
-    app.http.get=(path,opts)=>{calls.push([path,opts]);return of(({ '/api/auth/csrf':{token:'fresh'}, '/api/auth/me':{userName:'fixture',role:'admin'}, '/api/host/firewall':firewall, '/api/host/users':inventory, '/api/audit':events })[path]);};
+    app.http.get=(path,opts)=>{calls.push([path,opts]);return of(({ '/api/auth/csrf':{token:'fresh'}, '/api/auth/me':fixtureSession(), '/api/host/firewall':firewall, '/api/host/users':inventory, '/api/audit':events })[path]);};
     await app.ngOnInit(); assert.equal(app.loading(),false); assert.deepEqual(app.firewall(),firewall); assert.deepEqual(app.inventory(),inventory); assert.deepEqual(app.events(),events);
     assert.equal(calls[0][1].withCredentials,true); assert.equal(calls[1][1].withCredentials,true);
   });
@@ -114,13 +270,13 @@ try {
   });
   await test('login sends credentials and refreshes identity-bound CSRF', async () => {
     const app=fixture(null); app.session.set(null); app.loginName.set('fixture'); app.loginPassword.set('secret-test'); app.csrf='old';
-    let sent; app.http.post=(...args)=>{sent=args;return of({userName:'fixture',role:'viewer'});};
+    let sent; app.http.post=(...args)=>{sent=args;return of(fixtureSession('fixture','viewer'));};
     app.http.get=(path)=>of(path.endsWith('csrf')?{token:'new'}:{});
     await app.login(); assert.equal(sent[0],'/api/auth/login'); assert.deepEqual(sent[1],{userName:'fixture',password:'secret-test'});
     assert.equal(sent[2].headers['X-WallForge-CSRF'],'old'); assert.equal(sent[2].withCredentials,true); assert.equal(app.csrf,'new'); assert.equal(app.loginPassword(),'');
   });
   await test('non HTTP login error reports rejection', async () => {
-    const app=fixture(null); app.csrf='token'; app.http.post=()=>throwError(()=>new Error('offline'));
+    const app=fixture(null); app.session.set(null); app.csrf='token'; app.http.post=()=>throwError(()=>new Error('offline'));
     await app.login(); assert.match(app.error(),/not accepted/); assert.equal(app.busy(),false);
   });
   await test('non HTTP logout failure retains session', async () => {
@@ -142,17 +298,51 @@ try {
   });
   await test('session revoked during pending inventory refresh never requests audit', async () => {
     const app=fixture(null); const calls=[];
-    app.http.get=(path)=>{calls.push(path); if(path.endsWith('users')) app.session.set(null); return of({});};
+    app.http.get=(path)=>{calls.push(path); if(path.endsWith('users')) app.lifecycle.end(); return of({});};
     await app.refresh(); assert.equal(calls.includes('/api/audit'),false); assert.deepEqual(app.events(),[]);
   });
   await test('startup with unavailable CSRF and session endpoints reports connection failure', async () => {
-    const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
+    const app=fixture(null); app.session.set(null); app.http.get=()=>throwError(()=>new Error('offline'));
     await app.ngOnInit(); assert.equal(app.loading(),false); assert.equal(app.session(),null); assert.match(app.error(),/trusted HTTPS/);
   });
   await test('logout token refresh failure does not restore cleared session', async () => {
     const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
     await app.logout(); assert.equal(app.session(),null); assert.equal(app.inventory(),null); assert.match(app.error(),/trusted HTTPS/);
   });
+  await test('session terminal deadline is absolute; no renewal or stale restoration',async()=>{
+    const lifecycle=new SessionLifecycle(); const user=fixtureSession('fixture','admin','native',50);
+    assert.equal(lifecycle.accept(user,performance.now()),true);
+    lifecycle.start(async()=>refreshFixtureClock(user)); await lifecycle.verify();
+    assert.equal(lifecycle.session()?.expiresAtUtc,user.expiresAtUtc);
+    await new Promise(r=>setTimeout(r,60)); assert.equal(lifecycle.expireIfDue(),true); assert.equal(lifecycle.session(),null);
+    lifecycle.stop();
+  });
+  await test('session verification locks on network failure then restores only same identity',async()=>{
+    const app=fixture(null); const session=app.session(); let response=async()=>{throw new Error('offline');};
+    app.lifecycle.start(()=>response()); await app.lifecycle.verify();
+    assert.equal(app.lifecycle.verified(),false); assert.equal(app.inventory(),null);
+    response=async()=>refreshFixtureClock(session); await app.lifecycle.verify();
+    assert.equal(app.lifecycle.verified(),true);
+    response=async()=>({...refreshFixtureClock(session),role:'viewer'}); await app.lifecycle.verify();
+    assert.equal(app.session(),null); assert.match(app.error(),/changed/); app.ngOnDestroy();
+  });
+  await test('metadata rejects malformed, expired or overlong session, login fails closed',async()=>{
+    const app=fixture(null); app.session.set(null);
+    const user=fixtureSession(); for(const invalid of [null,{}, {...user,mode:'unknown'}, {...user,expiresAtUtc:user.issuedAtUtc},{...user,expiresAtUtc:new Date(Date.now()+21*60000).toISOString()}])assert.equal(validSession(invalid),false);
+    app.http.post=()=>of({userName:'fixture',role:'admin'}); await app.login(); assert.equal(app.session(),null);
+    app.ngOnDestroy();
+  });
+  await test('startup rechecks using registered callback and never trusts invalid metadata',async()=>{
+    const app=fixture(null); app.session.set(null); const user=fixtureSession();
+    app.http.get=path=>of(path.endsWith('csrf')?{token:'fresh'}:path.endsWith('/me')?user:path.endsWith('audit')?[]:{});
+    await app.ngOnInit(); await app.lifecycle.verify(); assert.equal(app.lifecycle.verified(),true);
+    app.http.get=path=>of(path.endsWith('csrf')?{token:'fresh'}:{});
+    await app.ngOnInit(); assert.equal(app.session(),null); app.ngOnDestroy();
+  });
+  await test('late failed inventory read cannot overwrite session-ended message',async()=>{
+    const app=fixture(null);app.http.get=()=>{app.lifecycle.end();return throwError(()=>new Error('late'));};
+    await app.refresh();assert.equal(app.session(),null);assert.match(app.error(),/expired/);
+  });
   console.log(`${passes} passed; ${failures} failed`);
   process.exitCode=failures?1:0;
-} finally { if (process.env.WF_KEEP_COVERAGE_SOURCE !== '1') {await rm(output,{force:true}); await rm(resolve(cache,'safe-apply.component.mjs'),{force:true});} }
+} finally { if (process.env.WF_KEEP_COVERAGE_SOURCE !== '1') {await rm(output,{force:true}); for(const name of componentFiles)await rm(resolve(cache,name+'.mjs'),{force:true});} }

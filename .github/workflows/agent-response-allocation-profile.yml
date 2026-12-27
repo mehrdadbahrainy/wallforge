@@ -1,0 +1,150 @@
+name: Agent response allocation native comparison (no publication)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/agent-response-allocation-profile.yml'
+      - 'tests/diagnostics/agent-response-native-profile.py'
+      - 'src/WallForge.Api/SafeApplyClient.cs'
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    name: ${{ matrix.variant }} native independent samples
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: accepted-baseline-38
+            commit: 206caa9915580b950bff89d134f72b4c2f3197fc
+            version: 0.3.2
+          - variant: pooled-response-candidate
+            commit: ${{ github.event.pull_request.head.sha }}
+            version: 0.3.6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.commit }}
+          path: source
+      - uses: actions/checkout@v4
+        with:
+          path: diagnostic-source
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build exact source archive and pinned diagnostic tool
+        env:
+          EXPECTED_SOURCE: ${{ matrix.commit }}
+          EXPECTED_VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cd source
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          dotnet --info > ../evidence/dotnet-build-info.txt
+          test "$(python3 ops/check-version.py)" = "$EXPECTED_VERSION"
+          dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -o preview/api
+          (cd frontend && npm ci --no-audit --no-fund && npm run build)
+          mkdir -p preview/api/wwwroot
+          cp -a frontend/dist/wallforge/browser/. preview/api/wwwroot/
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc libpam0g-dev
+          gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          cp ops/pam.d/wallforge preview/pam-wallforge
+          cp ops/sudoers.d/wallforge preview/sudoers-wallforge
+          cp ops/local-preview/install.sh preview/install.sh
+          cp ops/ubuntu/install.sh preview/install-ubuntu.sh
+          cp ops/docker-writable/install.sh preview/install-docker-writable.sh
+          cp ops/docker-writable/launch.py preview/launch-docker-writable.py
+          cp tests/e2e/docker-writable-acceptance.py tests/e2e/safe-apply-native.py tests/e2e/package-transactions-native.py tests/e2e/apt-transaction-engine.py preview/
+          bash -n preview/install-docker-writable.sh
+          cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
+          cp ops/agent/wallforge-agent.py ops/agent/wallforge-apt-transactions.py ops/agent/wallforge-package@.service ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
+          cp VERSION preview/VERSION.txt
+          printf '%s\n' "$EXPECTED_SOURCE" > preview/SOURCE_COMMIT.txt
+          tar -czf ../wf-source.tar.gz -C preview .
+          cd ..
+          sha256sum wf-source.tar.gz > evidence/SHA256SUMS.txt
+          dotnet tool install --tool-path wf17-tools dotnet-counters --version 10.0.750501
+          wf17-tools/dotnet-counters --version > evidence/counters-version.txt
+          tar -czf wf17-tools.tar.gz -C wf17-tools .
+          runtime_root="$(dirname "$(readlink -f "$(command -v dotnet)")")"
+          runtime_version="$(dotnet --list-runtimes | awk '$1=="Microsoft.NETCore.App" && $2 ~ /^10\./ {print $2}' | sort -V | tail -1)"
+          test -n "$runtime_version"
+          tar -czf wf17-runtime.tar.gz -C "$runtime_root" dotnet host "shared/Microsoft.NETCore.App/$runtime_version"
+          printf '%s\n' "$runtime_version" > evidence/counters-runtime-version.txt
+      - name: Run isolated native multi-run profiling
+        env:
+          EXPECTED_SOURCE: ${{ matrix.commit }}
+          EXPECTED_VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          sudo snap install multipass
+          sudo snap start multipass.multipassd
+          ready=0
+          for i in $(seq 1 60); do
+            if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list; then ready=1; break; fi
+            sleep 5
+          done
+          test "$ready" = 1
+          sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
+          m() { sudo multipass exec wf-native -- "$@"; }
+          m cloud-init status --wait
+          sudo multipass transfer wf-source.tar.gz wf-native:/tmp/wf-source.tar.gz
+          sudo multipass transfer evidence/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
+          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir wf-bundle && tar -xzf wf-source.tar.gz -C wf-bundle'
+          test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$EXPECTED_SOURCE"
+          test "$(m cat /tmp/wf-bundle/VERSION.txt)" = "$EXPECTED_VERSION"
+          m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          m sudo python3 - <<'PYMODE'
+          import json,pathlib,subprocess
+          pid=int(subprocess.check_output(['systemctl','show','wallforge-api','--property=MainPID','--value'],text=True))
+          cfg=json.loads(pathlib.Path('/opt/wallforge/api/WallForge.Api.runtimeconfig.json').read_text())
+          assert cfg['runtimeOptions']['configProperties']['System.GC.Server'] is True
+          env=pathlib.Path('/proc',str(pid),'environ').read_bytes().split(b'\0')
+          assert not any(x.startswith((b'DOTNET_gcServer=',b'COMPlus_gcServer=')) for x in env)
+          print('PASS unchanged packaged server GC configuration, no override')
+          PYMODE
+          m sudo apt-get install -y --no-install-recommends nginx python3 util-linux
+          m sudo systemctl start nginx.service
+          m sudo systemctl stop nginx.service
+          m sudo systemctl start nginx.service
+          m sudo systemctl restart nginx.service
+          m sudo systemctl stop nginx.service
+          # Tools remain inside the new disposable VM; diagnostic socket is never forwarded.
+          sudo multipass transfer wf17-tools.tar.gz wf-native:/tmp/wf17-tools.tar.gz
+          sudo multipass transfer wf17-runtime.tar.gz wf-native:/tmp/wf17-runtime.tar.gz
+          m sudo mkdir -p /opt/wf17-tools /opt/wf17-runtime
+          m sudo tar -xzf /tmp/wf17-tools.tar.gz -C /opt/wf17-tools
+          m sudo tar -xzf /tmp/wf17-runtime.tar.gz -C /opt/wf17-runtime
+          m env DOTNET_ROOT=/opt/wf17-runtime /opt/wf17-tools/dotnet-counters --version
+          sudo multipass transfer diagnostic-source/tests/diagnostics/agent-response-native-profile.py wf-native:/var/tmp/agent-response-native-profile.py
+          sudo multipass transfer source/tests/e2e/safe-apply-native.py wf-native:/var/tmp/safe-apply-native.py
+          # The harness records all independent runs and remains red on a failed original strict criterion.
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/agent-response-native-profile.py --source "$EXPECTED_SOURCE" --mode server
+      - name: Preserve numeric evidence from every completed/failed run
+        if: always()
+        run: |
+          mkdir -p evidence
+          if sudo multipass list | grep -q '^wf-native '; then
+            sudo multipass exec wf-native -- sudo cat /var/tmp/wf17-evidence/native-memory.jsonl > evidence/native-memory.jsonl || true
+            sudo multipass exec wf-native -- sudo cat /var/tmp/wf17-evidence/runtime-counters.csv > evidence/runtime-counters.csv || true
+            sudo multipass exec wf-native -- sudo cat /var/tmp/wf17-evidence/counters-tool.txt > evidence/counters-tool.txt || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-agent-response-profile-${{ matrix.variant }}
+          path: evidence/
+          if-no-files-found: warn
+      - name: Destroy only the disposable diagnostic VM
+        if: always()
+        run: |
+          if sudo multipass list | grep -q '^wf-native '; then
+            sudo multipass delete --purge wf-native
+          fi

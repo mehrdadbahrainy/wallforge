@@ -12,37 +12,104 @@ assert.match(pin??'',/^[A-Za-z0-9+/]{43}=$/);assert.ok(password?.length>=24);
 const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${pin}`,'--no-proxy-server']});
 let page;
 try {
- page=await browser.newPage({viewport:{width:1280,height:800}});
+ const context=await browser.newContext({viewport:{width:1280,height:800}});
+ page=await context.newPage();
  page.on('pageerror',e=>console.error('native UI exception:',e.message));
  page.on('requestfailed',r=>console.error('native request failure:',new URL(r.url()).pathname,r.failure()?.errorText));
  page.on('response',r=>console.log('native response:',new URL(r.url()).pathname,r.status()));
  await page.goto(url.href);await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  await page.locator('#loginName').fill('wf-browser-admin');await page.locator('#loginPassword').fill(password);
  await page.getByRole('button',{name:'Sign in'}).click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+ // Read the real installed endpoint only after the actual rendered table is ready.
+ // The UI can cancel superseded reads; CDP may report their headers yet lose the body.
+ // This independent GET never replays a mutation and retains exact response assertions.
+ const readRules=async()=>await page.evaluate(async()=>{
+   for(const delay of [0,300,700]){
+     if(delay)await new Promise(r=>setTimeout(r,delay));
+     const response=await fetch('/api/host/firewall/rules',{credentials:'same-origin',cache:'no-store'});
+     const body=await response.json();
+     if(response.status===200)return body;
+     if(response.status!==409||body.error!=='Another firewall request is in progress.')throw new Error('Unexpected rules response '+response.status);
+   }
+   throw new Error('Rules read-only contention exhausted');
+ });
  await page.getByRole('button',{name:'Firewall',exact:true}).click();await page.getByRole('heading',{name:'Firewall Safe Apply'}).waitFor();
- await page.getByLabel('First port',{exact:true}).fill('18090');await page.getByLabel('Last port',{exact:true}).fill('18090');
+ await page.getByRole('button',{name:'Add rule',exact:true}).waitFor();
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
+ const discovered=await readRules();
+ const rolledBackIds=[];
+ await page.getByRole('button',{name:'Add rule'}).click();await page.getByLabel('First port',{exact:true}).fill('18090');await page.getByLabel('Last port',{exact:true}).fill('18090');
  await page.getByRole('button',{name:'Preview change'}).click();const apply=page.getByRole('button',{name:'Apply with rollback'});await apply.waitFor();assert.equal(await apply.isEnabled(),false);
+ const firstApply=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200);
  await page.getByLabel(/understand the risks/).check();await apply.click();await page.getByText(/Confirmation pending/).waitFor();
+ const firstApplyResponse=await firstApply;await firstApplyResponse.finished();const initialApplied=await firstApplyResponse.json();assert.equal(initialApplied.pending,true);rolledBackIds.push(initialApplied.changeId);
  assert.equal(await page.getByRole('button',{name:'Confirm change'}).isEnabled(),false);
- // Navigate away and back to force UI restoration from the host-side pending state.
+ // Close only the modal (never commit/rollback), then navigate to test host-side pending restoration.
+ await page.getByRole('button',{name:'Close review',exact:true}).click();await page.getByRole('button',{name:'Review pending change',exact:true}).waitFor();
  await page.getByRole('button',{name:'Overview',exact:true}).click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
  await page.getByRole('button',{name:'Firewall',exact:true}).click();await page.getByText(/Confirmation pending/).waitFor();
- await page.getByRole('button',{name:'Roll back now'}).click();await page.getByRole('button',{name:'Preview change'}).waitFor();
+ await page.getByRole('button',{name:'Roll back now'}).click();await page.getByRole('button',{name:'Add rule'}).waitFor();await page.getByText('Raw UFW diagnostic (read-only)').click();
  await page.locator('.rule-list').getByText(/18090\/tcp/).waitFor({state:'hidden'});
+ // P0 native integration acceptance only when the exact #65 agent capability is present.
+ // The combined next candidate must set WF_EXPECT_P0=1 so absence cannot silently skip.
+ if(process.env.WF_EXPECT_P0==='1')assert.equal(discovered.ruleCapabilities?.expandedAvailable,true,'Expected exact P0 qualified backend');
+ if(discovered.ruleCapabilities?.expandedAvailable===true){
+   assert.equal(discovered.ruleCapabilities.observedUfwVersion,'0.36.2-6');
+   for(const protocol of ['any','gre']){
+     const dialog=page.getByRole('dialog',{name:'Add rule',exact:true});
+     await page.getByRole('button',{name:'Add rule',exact:true}).click();
+     await dialog.getByLabel('Protocol',{exact:true}).selectOption(protocol);
+     await dialog.getByLabel('Source IP/CIDR').fill('192.0.2.0/24');
+     await dialog.getByLabel('Destination IP/CIDR').fill('198.51.100.0/24');
+     if(protocol==='any'){
+       assert.equal(await dialog.getByLabel('Last port',{exact:true}).count(),0);
+       await dialog.getByLabel('Destination port',{exact:true}).fill('18100');
+     }else assert.equal(await dialog.locator('input[type=number]').count(),0);
+     const review=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/preview')&&r.status()===200);
+     await page.getByRole('button',{name:'Preview change',exact:true}).click();
+     const applyP0=page.getByRole('button',{name:'Apply with rollback',exact:true});await applyP0.waitFor();assert.equal(await applyP0.isEnabled(),false);
+     const previewResponse=await review;await previewResponse.finished();const plan=await previewResponse.json();
+     assert.equal(plan.after.protocol,protocol);assert.equal(plan.after.family,4);
+     assert.deepEqual([plan.after.portStart,plan.after.portEnd],protocol==='any'?[18100,18100]:[null,null]);
+     const applying=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/changes/apply')&&r.status()===200);
+     await page.getByLabel(/understand the risks/).check();await applyP0.click();
+     await page.getByText(/Confirmation pending/).waitFor();
+     const applyResponse=await applying;await applyResponse.finished();const applied=await applyResponse.json();assert.equal(applied.pending,true);assert.notDeepEqual(applied.before,applied.after);rolledBackIds.push(applied.changeId);
+     assert.equal(await page.getByRole('button',{name:'Confirm change',exact:true}).isEnabled(),false);
+     await page.getByRole('button',{name:'Roll back now',exact:true}).click();
+     await page.getByRole('button',{name:'Add rule',exact:true}).waitFor();
+     await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
+     const restored=await readRules();assert.equal(restored.snapshot,discovered.snapshot,'Exact original state restored');
+   }
+   console.log('PASS actual installed native browser P0 Any single destination and portless GRE exact preview, apply and rollback');
+ }else console.log('P0 backend not present in this standalone 0.3.5-derived UI validation; P0 native browser qualification deferred');
  await page.getByRole('button',{name:'Activity',exact:true}).click();
  await page.getByRole('heading',{name:'Persistent firewall audit'}).waitFor();
- await page.getByRole('row').filter({hasText:'wf-browser-admin'}).filter({hasText:'rolled-back'}).waitFor();
+ assert.equal(new Set(rolledBackIds).size,rolledBackIds.length);
+ for(const changeId of rolledBackIds){
+   assert.match(changeId,/^[0-9a-f]{48}$/);
+   const exactAudit=page.getByRole('row').filter({has:page.getByRole('cell',{name:changeId,exact:true})}).filter({has:page.getByRole('cell',{name:'wf-browser-admin',exact:true})}).filter({has:page.getByRole('cell',{name:'rolled-back',exact:true})});
+   await exactAudit.waitFor();assert.equal(await exactAudit.count(),1);
+ }
  await page.getByRole('button',{name:'Services',exact:true}).click();
  await page.getByRole('heading',{name:'Ubuntu services'}).waitFor();
  await page.getByRole('row').filter({hasText:'wallforge-api.service'}).waitFor();
  await page.getByRole('row').filter({hasText:'openssh-server'}).waitFor();
- await page.getByRole('row').filter({hasText:'openssh-server'}).getByRole('button',{name:'Logs'}).click();
- await page.getByRole('heading',{name:'Recent journal: ssh.service'}).waitFor();
+ await page.getByRole('row').filter({hasText:'openssh-server'}).getByRole('button',{name:'Logs: ssh.service'}).click();
+ await page.getByRole('dialog',{name:'Recent journal: ssh.service'}).waitFor();
+ await page.getByRole('dialog').locator('.journal-entry').first().or(page.getByRole('dialog').getByText('No journal entries reported for this unit.',{exact:true})).waitFor();
+ await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
  console.log('PASS actual installed service inventory, package catalogue and journal UI');
+ const meta=await page.evaluate(async()=>{const r=await fetch('/api/auth/me');return {status:r.status,body:await r.json()};});
+ assert.equal(meta.status,200);assert.equal(Date.parse(meta.body.expiresAtUtc)-Date.parse(meta.body.issuedAtUtc),20*60*1000);
+ await page.locator('.account-expiry').filter({hasText:'Expires in'}).waitFor();
+ const second=await context.newPage();await second.goto(url.href);await second.getByRole('heading',{name:'Overview',exact:true}).waitFor();
  await page.getByRole('button',{name:'Sign out'}).click();await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
+ await second.getByRole('heading',{name:'Secure sign in'}).waitFor({timeout:18000});
+ await second.close();console.log('PASS actual installed fixed session metadata and cross-tab automatic sign out');
  console.log('PASS actual installed native production browser login, preview, apply, pending recovery and explicit rollback');
  await page.close();
 } catch(error) {
- console.error('Native UI diagnosis:',page?.url(),(await page?.locator('body').innerText().catch(()=>'unavailable'))?.replaceAll(password,'[redacted]').slice(0,2000));
+ console.error('Native UI diagnosis:',page?.url(),(await page?.locator('body').evaluate(body=>{const clone=body.cloneNode(true);clone.querySelectorAll('.journal-dialog').forEach(x=>x.remove());return clone.textContent;}).catch(()=>'unavailable'))?.replaceAll(password,'[redacted]').slice(0,2000));
  throw error;
 } finally {await browser.close();}
