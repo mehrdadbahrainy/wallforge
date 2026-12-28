@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: unpublished local v0.3.8 experimental UFW P2A host direction/interface candidate, integrated qualification pending; prior v0.3.7 actual isolated Windows and native verified; prior v0.3.6 locally verified in isolated Windows; prior v0.3.5 verified in isolated Windows and native Ubuntu; prior v0.3.4 accepted in a fresh isolated Windows lab; latest published stable remains v0.3.0. Production/public qualification remains incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
+> Current source: unpublished local v0.3.8 experimental UFW P2A host direction/interface candidate, actual fresh isolated Windows and native qualification passed (21/24 CI; two hosted cgroup startup blockers and historical baseline comparator red); prior v0.3.7 locally/natively verified and its superseded local lab was retired only after verified replacement; prior v0.3.6 locally verified in isolated Windows; prior v0.3.5 verified in isolated Windows and native Ubuntu; prior v0.3.4 accepted in a fresh isolated Windows lab; latest published stable remains v0.3.0. Production/public qualification remains incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -16,8 +16,8 @@ WallForge is an early-stage, open-source web application for **safe Ubuntu firew
 
 ## Unreleased UFW development
 
-P2A [host input/output and exact existing interface selectors](docs/UFW_P2A_UI.md) (#75) paired in experimental 0.3.8. Explicit outbound TCP/UDP requires both bounded protected port sets; no route/FORWARD, forwarding/sysctl, topology or default-policy changes. Interface identity revalidated through confirmation. Combined native and actual Windows qualification pending.
-P1 [typed source/destination numeric TCP/UDP selector sets](docs/UFW_CAPABILITIES.md) (#70) is paired in the 0.3.7 local candidate after P0. Existing public release and deployed candidates are unchanged. Expanded selectors require the qualified UFW package, preserve management/SSH protection and Safe Apply recovery; combined P1 UI and actual installed Windows/native qualification passed, with hosted prerequisite and historical baseline red. No arbitrary rule strings, named services, interface/route or framework mutation.
+P2A [host input/output and exact existing interface selectors](docs/UFW_P2A_UI.md) (#75) paired in experimental 0.3.8. Explicit outbound TCP/UDP requires bounded source and destination port selectors excluding all protected ports on both sides; no route/FORWARD, forwarding/sysctl, topology or default-policy changes. Interface identity revalidated through confirmation. Combined actual native installed browser and isolated Windows packet/browser/rollback qualification passed; see the [exact acceptance evidence](docs/LOCAL_CANDIDATE_0.3.8.md).
+P1 [typed source/destination numeric TCP/UDP selector sets](docs/UFW_CAPABILITIES.md) (#70) is paired in the 0.3.7 local candidate after P0. Historical P1 qualification is preserved; public releases are unchanged. Expanded selectors require the qualified UFW package, preserve management/SSH protection and Safe Apply recovery; combined P1 UI and actual installed Windows/native qualification passed, with hosted prerequisite and historical baseline red. No arbitrary rule strings, named services, interface/route or framework mutation.
 
 ## Architecture
 
@@ -68,7 +68,7 @@ Owner-requested improvements: authoritative [structured firewall rule inventory]
 
 [Durable rule lifecycle](docs/RULE_LIFECYCLE.md) is integrated as a separate guarded capability: per-row Disable preserves desired normalized rule/order outside active UFW, Enable restores only exact saved state after server revalidation, Discard explicitly removes only disabled desired state. The global firewall switch is blocked while disabled desired rules exist. Protected, stale, unmanaged and drifted state fail closed. Existing Safe Apply exact preview, confirmation/timer, durable rollback of both UFW and state remain mandatory. No fake toggle, automatic reinsertion or blind destructive action. [Owner action-dialog pattern #63](https://github.com/mehrdadbahrainy/wallforge/issues/63) applies to Firewall and [Services/package action forms](docs/SERVICE_ACTION_MODALS.md) and exact preview/confirmation; no inline action hunting. Owner-approved 0.3.4 test rules remained unchanged during independent qualification; old and diagnostic labs retired only after separately authorized verified replacement, no rule migration. [Local 0.3.5 actual acceptance and qualification](docs/LOCAL_CANDIDATE_0.3.5.md).
 
-### Local 0.3.8 experimental UFW P2A host direction and interfaces (qualification pending)
+### Local 0.3.8 experimental UFW P2A host direction and interfaces (locally and natively verified)
 
 Version-gated incoming/outgoing host rules and optional choice of actual existing interface, exact ifindex-bound identity and typed modal preview/recovery. Outbound TCP/UDP only with both bounded source/destination selectors excluding all management/SSH ports. Legacy incoming any-interface canonical form preserved; unknown/broad/out-of-scope protected. [Qualification](docs/LOCAL_CANDIDATE_0.3.8.md).
 
