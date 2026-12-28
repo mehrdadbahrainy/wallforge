@@ -4,6 +4,8 @@
 
 Our guiding rule is **security before feature count**. Each version has an explicit scope, exclusions, and exit criteria. Target versions may be adjusted before their implementation, but changes must be reflected here and in release notes.
 
+**Unpublished local development:** exact combined P2A and session 0.3.9 passed full native Ubuntu, strict comparison and coverage; fresh Windows acceptance pending until the owner reconnects. 0.3.8 remains the sole active local lab. [Exact artifact and evidence](LOCAL_CANDIDATE_0.3.9.md). Public v0.3.0 and further roadmap unchanged.
+
 ## Version matrix
 
 | Release | Theme | Changes / deliverables | Exit criteria |
