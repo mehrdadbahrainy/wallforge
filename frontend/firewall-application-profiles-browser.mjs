@@ -1,0 +1,89 @@
+import {chromium} from 'playwright';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {resolve,extname,sep} from 'node:path';
+import {fixtureSession,refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
+import {ruleSnapshot,ruleRow} from './firewall-fixture.mjs';
+const fixture=JSON.parse(await readFile('application-profile-fixture.json','utf8'));
+const root=resolve('dist/wallforge/browser'),types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'};
+const server=createServer(async(req,res)=>{try{
+ const p=resolve(root,'.'+new URL(req.url,'http://localhost').pathname);if(p!==root&&!p.startsWith(root+sep))throw Error('outside');
+ const f=p===root?resolve(root,'index.html'):p,b=await readFile(f);res.writeHead(200,{'Content-Type':types[extname(f)]||'application/octet-stream'});res.end(b);
+}catch{if(!res.headersSent)res.writeHead(404);res.end();}});
+await new Promise(r=>server.listen(0,'127.0.0.1',r));
+const browser=await chromium.launch({headless:true,...(process.env.WF_LOCAL_CHROMIUM?{executablePath:process.env.WF_LOCAL_CHROMIUM}:{})});
+try{
+ const page=await browser.newPage({viewport:{width:1440,height:850}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ let auth=false,role='admin',mode='native',session,kind='qualified',calls=[],mutations=[],releaseRead;
+ await page.route('**/api/**',async route=>{
+  const req=route.request(),url=new URL(req.url()),path=url.pathname,method=req.method();
+  const reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
+  if(path.endsWith('/csrf'))return reply(200,{token:auth?'bound':'anonymous',instance:auth?session.instance:null});
+  if(path.endsWith('/login')){auth=true;session=fixtureSession('fixture',role,mode);return reply(200,session);}
+  if(path.endsWith('/logout')){auth=false;return route.fulfill({status:204});}
+  if(!auth)return reply(401,{});if(path.endsWith('/me'))return reply(200,refreshFixtureClock(session));
+  if(path.endsWith('/renew'))return reply(200,session=renewFixtureSession(session));
+  if(path.endsWith('/firewall/application-profiles')){
+   assert.equal(role,'admin');assert.ok(['native','docker-writable-lab'].includes(mode));assert.equal(method,'GET');assert.equal(url.search,'');assert.equal(req.postData(),null);calls.push({kind,path,method});
+   if(kind==='failure')return reply(503,{error:'Untrusted source secret diagnostic detail'});
+   if(kind==='oversize')return route.fulfill({status:200,contentType:'application/json',body:' '.repeat(400001)});
+   if(kind==='malformed')return reply(200,{...fixture.qualified,manageable:true});
+   if(kind==='contradictoryNss')return reply(200,{...fixture.dbNss,serviceSourceSha256:'a'.repeat(64)});
+   if(kind==='contradictoryService')return reply(200,{...fixture.serviceUnavailable,serviceSourceSha256:'a'.repeat(64)});
+   if(kind==='contradictoryProtection')return reply(200,{...fixture.protectionUnavailable,protectedPorts:[22,5443]});
+   if(kind==='dockerFalse'){const d=fixture.dockerQualified;return reply(200,{...d,protectedPorts:[22,5443],items:d.items.map(r=>r.name==='WF Docker Management'?{...r,reasons:[],available:true}:r)});}
+
+   if(kind==='delayed'){await new Promise(r=>releaseRead=r);try{return await reply(200,fixture.qualified);}catch{return;}}
+   return reply(200,fixture[kind]);
+  }
+  if(path.endsWith('/firewall/rules'))return reply(200,ruleSnapshot([ruleRow(1,{port:22,protectedRule:true})]));
+  if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:['[ 1] 22/tcp ALLOW IN Anywhere'],error:null});
+  if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});if(path.endsWith('/audit'))return reply(200,[]);
+  if(path.endsWith('/pending'))return reply(200,{pending:false});
+  if(method!=='GET'){mutations.push(path);return reply(400,{error:'Unexpected mutation'});}
+  return reply(404,{});
+ });
+ const button=name=>page.getByRole('button',{name,exact:true});
+ const panel=page.locator('.profile-catalogue'),region=page.getByRole('region',{name:'Installed application profiles, scroll horizontally if needed'});
+ const row=name=>region.getByRole('row').filter({has:page.getByRole('rowheader').filter({hasText:name})});
+ const search=page.getByLabel('Filter application profiles',{exact:true});
+ const login=async()=>{await page.locator('#loginName').fill('fixture');await page.locator('#loginPassword').fill('fixture-only');await button('Sign in').click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await button('Firewall').click();};
+ const browse=async()=>{await button('Browse installed profiles').click();await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();};
+ const refresh=async(value)=>{kind=value;await button('Refresh installed profiles').click();};
+ await page.goto('http://127.0.0.1:'+server.address().port);await login();await panel.waitFor();assert.equal(calls.length,0);
+ await page.getByRole('link',{name:'Application profiles',exact:true}).click();
+ await browse();assert.equal(calls.length,1);await panel.getByText('42 of 42 installed profile definitions · Page 1 of 3').waitFor();
+ assert.equal(await region.locator('tbody tr').count(),20);await button('Next profiles').click();await panel.getByText(/Page 2 of 3/).waitFor();assert.equal(calls.length,1);
+ await search.fill('WF Safe');await panel.getByText(/1 of 42 installed profile definitions/).waitFor();assert.equal(await region.locator('tbody tr').count(),1);
+ await row('WF Safe').getByText('TCP 18080',{exact:true}).waitFor();await row('WF Safe').getByText('UDP 18082:18084',{exact:true}).waitFor();
+ await row('WF Safe').getByText('IP family unspecified · active rules not inspected').waitFor();await row('WF Safe').getByText('Verified definition',{exact:true}).waitFor();
+ await row('WF Safe').getByText('Exact source digests',{exact:true}).click();await row('WF Safe').getByText(fixture.qualified.items.find(r=>r.name==='WF Safe').sourceSha256,{exact:true}).waitFor();assert.equal(calls.length,1);
+ await search.fill('WF Duplicate');await panel.getByText(/2 of 42 installed profile definitions/).waitFor();assert.equal(await region.locator('tbody tr').count(),2);assert.equal(await region.getByText('Duplicate installed profile name',{exact:true}).count(),2);
+ await search.fill('WF Protected');await region.getByText('Contains SSH/management port',{exact:true}).waitFor();await region.getByText('Unavailable',{exact:true}).waitFor();
+ await search.fill('WF Named');await region.getByText('Named service or opaque port selector',{exact:true}).waitFor();await region.getByText('No complete bounded numeric expansion',{exact:true}).waitFor();
+ await search.fill('WF Inherited');await region.getByText('Inherited DEFAULT fields',{exact:true}).waitFor();
+ await search.fill('WF Implicit');await region.getByText('TCP 18090',{exact:false}).waitFor();await region.getByText('UDP 18090',{exact:false}).waitFor();await region.getByText('Implicit protocol (TCP and UDP)',{exact:true}).waitFor();
+ await search.fill('WF Unicode');await region.getByText('سرویس آزمایشی',{exact:true}).waitFor();await region.getByText('Plain text <img src=x onerror=alert(1)>',{exact:true}).waitFor();assert.equal(await region.locator('img[src=x]').count(),0);
+ await button('Clear profile filters').click();await page.getByLabel('Profile verification').selectOption('unavailable');await page.waitForFunction(()=>![...document.querySelectorAll('.profile-table .state-pill')].some(x=>x.textContent.trim()==='Verified definition'));assert.equal(await region.getByText('Verified definition',{exact:true}).count(),0);assert.equal(calls.length,1);
+ for(const width of [390,320]){await page.setViewportSize({width,height:700});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));assert.ok(await region.evaluate(e=>e.clientWidth<=innerWidth&&e.scrollWidth>e.clientWidth));}
+ await page.setViewportSize({width:1440,height:850});await button('Clear profile filters').click();
+ await refresh('dbNss');await panel.getByText('Catalogue unavailable for verification',{exact:true}).waitFor();await panel.getByText(/only services: files is supported/).waitFor();assert.equal(await region.getByText('Verified definition',{exact:true}).count(),0);
+ await refresh('untrusted');await panel.getByText('Untrusted or unreadable source file',{exact:true}).waitFor();assert.equal(await region.getByText('Verified definition',{exact:true}).count(),0);
+ await refresh('serviceUnavailable');await panel.getByText('Trusted local service-name source unavailable',{exact:true}).waitFor();
+ await refresh('protectionUnavailable');await panel.getByText('SSH/management port protection could not be verified',{exact:true}).first().waitFor();
+ await refresh('changed');await panel.getByText('Catalogue unavailable or changed during read',{exact:true}).waitFor();assert.equal(await region.count(),0);
+ await refresh('versionMismatch');await panel.getByText('Installed UFW version is not qualified',{exact:true}).waitFor();assert.equal(await region.count(),0);
+ await refresh('empty');await panel.getByText('No installed profiles reported by the verified catalogue.',{exact:true}).waitFor();
+ for(const bad of ['malformed','oversize','contradictoryNss','contradictoryService','contradictoryProtection','failure']){await refresh(bad);await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);assert.equal(await panel.getByText('Untrusted source secret diagnostic detail',{exact:true}).count(),0);}
+ kind='delayed';const before=calls.length,started=page.waitForRequest(r=>r.url().endsWith('/firewall/application-profiles'));await button('Refresh installed profiles').click();await started;await panel.getByText('Reading trusted local application profile definitions…',{exact:true}).waitFor();await button('Overview').click();await panel.waitFor({state:'hidden'});if(releaseRead)releaseRead();await button('Firewall').click();await panel.waitFor();assert.equal(calls.length,before+1);assert.equal(await region.count(),0);assert.equal(await button('Browse installed profiles').count(),1);
+ kind='qualified';await browse();await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();
+ const beforeRole=calls.length;await button('Sign out').click();role='viewer';await login();await page.getByRole('heading',{name:/UFW rules/}).waitFor();assert.equal(await panel.count(),0);assert.equal(await page.getByRole('link',{name:'Application profiles',exact:true}).count(),0);assert.equal(calls.length,beforeRole);
+ await button('Sign out').click();role='admin';mode='docker-lab';await login();await page.getByRole('heading',{name:/UFW rules/}).waitFor();assert.equal(await panel.count(),0);assert.equal(calls.length,beforeRole);
+ await button('Sign out').click();mode='docker-writable-lab';await login();await panel.waitFor();assert.equal(calls.length,beforeRole);
+ kind='qualified';await button('Browse installed profiles').click();await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);
+ await refresh('dockerFalse');await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);
+ await refresh('dockerQualified');await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();await search.fill('WF Docker Management');await region.getByText('Contains SSH/management port',{exact:true}).waitFor();await region.getByText('Unavailable',{exact:true}).waitFor();assert.equal(calls.length,beforeRole+3);
+ assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
+ console.log('PASS actual built Chromium A1 bounded read-only catalogue: exact backend rows, numeric expansions, family not inspected, duplicate/protection/opaque flags, unqualified and malformed views, local pagination/filter, XSS-safe text, role/mode and cancelled late reads; fixed no-query GET only, zero mutation.');
+}finally{await browser.close();await new Promise(r=>server.close(r));}

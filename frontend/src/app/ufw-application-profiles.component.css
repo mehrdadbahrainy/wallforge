@@ -1,0 +1,11 @@
+.profile-proof{margin:12px 0}.profile-proof>summary{cursor:pointer;color:var(--muted)}
+.profile-table-wrap{max-height:70vh;overflow:auto;overscroll-behavior:contain}.profile-table{min-width:800px}.profile-table thead th{position:sticky;top:0;z-index:1;background:var(--raised)}
+.profile-table :is(td,th){white-space:normal;vertical-align:top;overflow-wrap:anywhere;max-width:23rem;text-align:left}
+.profile-table th[scope=row]{font-weight:500;min-width:12rem}
+.profile-table .profile-description{max-width:22rem}
+.profile-expansion,.profile-reasons{list-style:none;padding:0;margin:6px 0}
+.profile-reasons{font-size:.8rem;color:var(--muted)}.profile-reasons li+li{margin-top:4px}
+.profile-table details{max-width:15rem}.profile-table details span{display:block;overflow-wrap:anywhere}
+.profile-catalogue .firewall-table-controls{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin:15px 0}
+.profile-catalogue .firewall-table-controls label{flex:1;min-width:13rem}
+@media(max-width:700px){.profile-catalogue .firewall-table-controls label{flex-basis:100%}.profile-table-wrap{max-height:65vh}}
