@@ -32,6 +32,20 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.backend.restored_files['config'],'active')
         self.backend.live_extra=False;self.agent.recover(force=True)
         self.assertEqual(self.backend.state(),'active');self.assertIsNone(self.agent.pending())
+        cid=self.dispatch('preview',change=change)['changeId'];self.dispatch('apply',changeId=cid)
+        restore=self.backend.restore_toggle
+        def drift_during_toggle(snapshot,target):
+            restore(snapshot,target);self.backend.live_extra=True
+        self.backend.restore_toggle=drift_during_toggle
+        with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.dispatch('rollback',changeId=cid)
+        self.assertEqual(self.backend.state(),'active');self.assertIsNotNone(self.agent.pending())
+        self.backend.restore_toggle=restore;self.backend.live_extra=False
+        self.agent.recover(force=True);self.assertIsNone(self.agent.pending())
+    def test_actual_global_restore_rechecks_empty_owned_forward_after_toggle(self):
+        backend=a.Backend();snapshot={}
+        with patch.object(backend,'restore_toggle_files') as durable,patch.object(backend,'toggle'),patch.object(backend,'state',return_value='active'),patch.object(backend,'toggle_snapshot',return_value=snapshot),patch.object(backend,'has_live_routed_rules',return_value=True):
+            with self.assertRaises(a.LiveRouteUnverified):backend.restore_toggle(snapshot,'active')
+            self.assertEqual(durable.call_count,2)
     def test_control_allowlist(self):
         with patch.object(a,'run_fixed',return_value='inactive') as run,patch.object(a,'fixed_initial_absent',return_value=True):
             for unit,op in [('ssh.service','stop'),('wallforge-api.service','stop'),('nginx.service;id','start'),('evil','install')]:

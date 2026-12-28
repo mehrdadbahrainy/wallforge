@@ -838,6 +838,7 @@ class Backend:
         self.toggle(target)
         self.restore_toggle_files(snapshot)
         require(self.state()==target and self.toggle_snapshot()==snapshot,'Firewall state rollback differs from preimage.')
+        self.require_no_live_routed_rules()
 
     def status(self):
         data = run_fixed('/usr/sbin/ufw', ['status','numbered'])
@@ -1081,6 +1082,7 @@ class Backend:
         run_fixed('/usr/sbin/ufw', ['reload'])
         require(self.snapshot() == snapshot, 'Restored rule files differ from original snapshot.')
         self.status()
+        if guard is None:self.require_no_live_routed_rules()
 
     def restore(self, snapshot):
         # Files are individually atomic and the journal remains until BOTH and the live reload verify.
@@ -1537,7 +1539,12 @@ class SafeApply:
                     except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
                         self.backend.restore_toggle_files(pending['snapshot'])
                         raise Rejected('Global recovery restored durable files but live rollback unverified. Use local console; journal retained.') from exc
-                    self.backend.restore_toggle(pending['snapshot'],pending['before'][0])
+                    try:
+                        self.backend.restore_toggle(pending['snapshot'],pending['before'][0])
+                        self.backend.require_no_live_routed_rules()
+                    except LiveRouteUnverified as exc:
+                        self.backend.restore_toggle_files(pending['snapshot'])
+                        raise Rejected('Global recovery restored durable files but live rollback unverified. Use local console; journal retained.') from exc
                 else:
                     guard=pending.get('routeGuard')
                     guarded=guard is not None or bool(pending.get('routeBindings')) or self.backend.has_routed_rules(pending['snapshot'])
@@ -1578,6 +1585,9 @@ class SafeApply:
                             raise Rejected('Recovery restored durable files but live rollback unverified. Use local console; journal retained.') from exc
                         require(self.backend.status()==pending['before'], 'Rollback rule inventory differs from original.')
                         if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
+                        try:self.backend.require_no_live_routed_rules()
+                        except LiveRouteUnverified as exc:
+                            raise Rejected('Recovery restored durable files but live rollback unverified. Use local console; journal retained.') from exc
             except Exception:
                 self.record('rollback-failed',pending['actor'],pending['changeId'],required=False)
                 raise

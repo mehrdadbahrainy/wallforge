@@ -632,6 +632,28 @@ class SafeApplyTests(unittest.TestCase):
         self.assertIsNotNone(self.agent.pending())
         self.backend.live_extra=False
         self.agent.recover(force=True);self.assertEqual(self.backend.list,before);self.assertIsNone(self.agent.pending())
+        # Confirm drift must also retain the pending journal, not clear it.
+        p=self.preview(rule(18090));cid=p['changeId'];self.change('apply',cid);self.backend.live_extra=True
+        with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('confirm',cid)
+        self.assertIsNotNone(self.agent.pending());self.backend.live_extra=False
+        self.agent.recover(force=True);self.assertIsNone(self.agent.pending())
+        # Drift injected during a simulated successful reload must not be
+        # silently accepted merely because persisted files were restored.
+        p=self.preview(rule(18090));cid=p['changeId'];self.change('apply',cid)
+        real_restore=self.backend.restore
+        def drift_during_reload(snapshot):
+            real_restore(snapshot);self.backend.live_extra=True
+        self.backend.restore=drift_during_reload
+        with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('rollback',cid)
+        self.assertEqual(self.backend.list,before);self.assertIsNotNone(self.agent.pending())
+        self.backend.restore=real_restore;self.backend.live_extra=False
+        self.agent.recover(force=True);self.assertIsNone(self.agent.pending())
+
+    def test_actual_reload_rechecks_empty_owned_forward_after_command(self):
+        backend=a.Backend();snapshot={}
+        with mock.patch.object(backend,'snapshot',return_value=snapshot),mock.patch.object(backend,'status',return_value=[]),mock.patch.object(backend,'has_live_routed_rules',side_effect=[False,True]),mock.patch.object(a,'run_fixed',return_value='') as run:
+            with self.assertRaises(a.LiveRouteUnverified):backend.reload_restored(snapshot)
+            run.assert_called_once_with('/usr/sbin/ufw',['reload'])
 
     def test_route_availability_needs_two_enabled_eligible_interfaces_per_family(self):
         self.backend.forwarding_state=lambda f,name=None:name in (None,'eth0') or (f==6 and name=='wf-other')
