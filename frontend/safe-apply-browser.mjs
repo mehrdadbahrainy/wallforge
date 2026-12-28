@@ -12,19 +12,24 @@ const server=createServer(async(req,res)=>{
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const browser=await chromium.launch({headless:true,...(process.env.WF_LOCAL_CHROMIUM?{executablePath:process.env.WF_LOCAL_CHROMIUM}: {})});
 const id='a'.repeat(48),before=['[ 1] 22/tcp ALLOW IN Anywhere'],after=[...before,'[ 2] 443/tcp ALLOW IN Anywhere'];
 try{
- const page=await browser.newPage({viewport:{width:1280,height:800}});let signed=false,role='admin',pending=false,confirmed=0,cancelled=0,applied=0,previews=0,interrupt=false;
+ const page=await browser.newPage({viewport:{width:1280,height:800}});let signed=false,role='admin',pending=false,confirmed=0,cancelled=0,applied=0,previews=0,interrupt=false,mode='native',labInventory='ready';
  await page.addInitScript(()=>{const active=new Set(),set=window.setInterval.bind(window),clear=window.clearInterval.bind(window);window.setInterval=(...args)=>{const id=set(...args);active.add(id);return id;};window.clearInterval=id=>{active.delete(id);clear(id);};window.wfActiveIntervals=()=>active.size;});
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;const body=()=>route.request().postDataJSON();
   const reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
   if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
-  if(path.endsWith('/login')){signed=true;return reply(200,{userName:'fixture',role});}
+  if(path.endsWith('/login')){signed=true;return reply(200,{userName:'fixture',role,mode});}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(path.endsWith('/me'))return reply(200,{userName:'fixture',role});
+  if(path.endsWith('/me'))return reply(200,{userName:'fixture',role,mode});
   if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:pending?after:before,error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});
   if(path.endsWith('/audit'))return reply(role==='admin'?200:403,[]);
+  if(path.endsWith('/packages/job'))return reply(role==='admin'&&mode!=='docker-lab'?200:403,{jobId:null,state:'none',changes:[],startedAtUtc:null,finishedAtUtc:null,error:null});
+  if(path.endsWith('/services/inventory')&&mode==='docker-lab'){
+   if(labInventory==='unavailable')return reply(503,{error:'Docker lab service inventory unavailable.'});
+   return reply(200,{readOnly:true,mode:'docker-lab',units:labInventory==='empty'?[]:[{unit:'docker-fixture.service',load:'loaded',active:'active',sub:'running',boot:'enabled',actions:[]},...Array.from({length:80},(_,i)=>({unit:'lab-fixture-'+i+'.service',load:'loaded',active:'active',sub:'running',boot:'enabled',actions:[]}))],catalog:labInventory==='empty'?[]:[{package:'nginx',unit:'nginx.service',installed:'(none)',candidate:'unknown (local APT cache)',job:[]}]});
+  }
   if(path.endsWith('/services/inventory'))return reply(role==='admin'?200:403,{units:Array.from({length:80},(_,i)=>({unit:`fixture${i}.service`,load:'loaded',active:'active',sub:'running',boot:'enabled',actions:[]})).concat([{unit:'nginx.service',load:'loaded',active:'active',sub:'running',boot:'enabled',actions:['start','stop','restart','enable','disable']}]),catalog:[{package:'nginx',unit:'nginx.service',installed:'1.0',candidate:'1.0',job:['inactive','success']}]});
   if(path.endsWith('/services/logs'))return reply(role==='admin'?200:403,{entries:Array.from({length:50},(_,i)=>({timestamp:'123',message:`Fixture journal entry ${i}`}))});
   if(path.endsWith('/services/action')){assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-token');assert.equal(body().acknowledged,true);return reply(role==='admin'?200:403,{accepted:true});}
@@ -80,5 +85,26 @@ try{
  assert.ok(samples.every(x=>x.intervals===samples[0].intervals),'Component interval leaked on destruction');
  assert.ok(report.p95Ms<1500,'UI navigation/workflow p95 exceeded 1.5s');
  await page.getByRole('button',{name:'Sign out'}).click();role='viewer';await login();await nav('Firewall');await page.getByText(before[0],{exact:true}).waitFor();assert.equal(await page.getByRole('heading',{name:'Firewall Safe Apply'}).count(),0);assert.equal(await page.getByRole('button',{name:'Preview change'}).count(),0);assert.equal(await page.getByRole('button',{name:'Activity',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Services',exact:true}).count(),0);
+ await page.getByRole('button',{name:'Sign out'}).click();role='admin';mode='docker-lab';await login();
+ await page.getByText('Docker lab · read-only',{exact:true}).waitFor();await nav('Services');await page.getByRole('row').filter({hasText:'docker-fixture.service'}).waitFor();
+ // Combined candidate: long real-data contract fixture scrolls inside the fixed lab shell.
+ const labGeometry=()=>page.evaluate(()=>{
+  const main=document.querySelector('main.content');
+  const box=sel=>{const r=document.querySelector(sel).getBoundingClientRect();return [r.x,r.y,r.width,r.height];};
+  return {header:box('.topbar'),nav:box('.sidebar'),main:box('main.content'),scroll:main.scrollTop,documentScroll:window.scrollY,contentHeight:main.scrollHeight,viewport:main.clientHeight};
+ });
+ const labInitial=await labGeometry();assert.ok(labInitial.contentHeight>labInitial.viewport+300);
+ await page.mouse.move(labInitial.main[0]+labInitial.main[2]/2,labInitial.main[1]+labInitial.main[3]/2);await page.mouse.wheel(0,600);
+ await page.waitForFunction(()=>document.querySelector('main.content').scrollTop>350);
+ const labScrolled=await labGeometry();assert.deepEqual(labScrolled.header,labInitial.header);assert.deepEqual(labScrolled.nav,labInitial.nav);assert.equal(labScrolled.documentScroll,0);
+
+ assert.equal(await page.getByRole('button',{name:'Install',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Logs',exact:true}).count(),0);
+ await page.getByLabel('Filter services').fill('does-not-exist');await page.getByText('No services match the filter.',{exact:true}).waitFor();
+ labInventory='unavailable';await page.getByRole('button',{name:'Refresh services'}).click();await page.getByText('Docker lab service inventory unavailable.',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('table').count(),0);await page.getByText('No service information is available. Refresh to retry.',{exact:true}).waitFor();
+ labInventory='empty';await page.getByRole('button',{name:'Refresh services'}).click();await page.getByText('No service units reported by the local manager.',{exact:true}).waitFor();
+ labInventory='ready';await nav('Firewall');await page.getByText('Firewall Safe Apply is unavailable in this read-only environment.',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Preview change'}).count(),0);
+ await nav('Activity');await page.getByText('Persistent firewall audit unavailable in this read-only environment.',{exact:true}).waitFor();
+ console.log('PASS Docker read-only badge, real-data contract, filter, empty/unavailable states and hidden mutation/journal controls');
  await page.close();console.log('PASS production-browser Safe Apply behavior, role boundary, lifecycle memory and latency');
 } finally{await browser.close();await new Promise(r=>server.close(r));}

@@ -28,10 +28,18 @@ for unit,op in [('wallforge-api.service','stop'),('ssh.service','stop'),('ssh.se
 action('nginx','install',409,ack=False);action('nginx','install',400,csrf=False)
 admin.call(service+'logs?unit=wallforge-agent.service',status=409)
 evidence('service inventory, package candidates, role/CSRF, protected services and injection rejection')
-assert package('nginx')['candidate']!='(none)'
+assert package('nginx')['metadataState']=='ready' and package('nginx')['candidate']!='(none)'
 if package('nginx')['installed']=='(none)':
     assert action('nginx','install')['accepted']
-    wait_for(lambda: package('nginx')['installed']!='(none)' and 'activating' not in package('nginx')['job'],timeout=300)
+    def install_finished():
+        row=package('nginx')
+        if row.get('metadataState')=='retryable':
+            assert row['installed']==row['candidate']=='unknown',row
+            evidence('transient APT metadata race explicitly reported; continue bounded install verification')
+            return False
+        assert row.get('metadataState')=='ready',row
+        return row['installed']!='(none)' and not any(state in row['job'] for state in ('active','activating','deactivating','reloading'))
+    wait_for(install_finished,timeout=300)
     assert 'success' in package('nginx')['job'],package('nginx')
 assert system('dpkg-query','-W','-f=${Status}','nginx').stdout=='install ok installed'
 assert action('nginx.service','stop')['accepted'];assert state('nginx.service')['active']=='inactive'
