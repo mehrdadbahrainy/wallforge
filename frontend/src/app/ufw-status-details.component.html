@@ -1,0 +1,34 @@
+<section class="panel ufw-status-details" aria-labelledby="ufw-status-details">
+ <div class="section-toolbar">
+  <div><h2 id="ufw-status-details" tabindex="-1">UFW status details</h2><p class="muted text-small">Configured settings and a separate managed chain presence observation. Read-only; no settings changed.</p></div>
+  <div class="action-group"><span class="state-pill">Read-only</span><button type="button" class="button outline compact" (click)="load()" [disabled]="loading()||cooling()">{{requested()?'Refresh status details':'Read status details'}}</button></div>
+ </div>
+ <p class="muted text-small">Effective policy: not inspected. This is not a reachability, kernel rule correspondence, external exposure or IPv6 connectivity test.</p>
+ @if(cooling()){<p role="status" class="muted text-small">Refresh cooldown: please wait.</p>}
+ @if(loading()){<p role="status" class="state-message">Reading trusted UFW status details…</p>}
+ @else if(error()){<p role="alert" class="alert">{{error()}}</p>}
+ @else if(result();as r){
+  <p class="muted text-small">Snapshot received {{checkedAt()}} UTC · Observed UFW {{r.observedUfwVersion??'unknown'}}. No automatic refresh.</p>
+  @if(stale()){<p role="status" class="notice warning">Snapshot stale: time elapsed or the firewall view changed. Refresh to obtain a new observation.</p>}
+  @if(r.issues.length){<p role="status" class="notice warning">{{labels[r.issues[0]]}}</p>}
+  <dl class="ufw-status-grid">
+   <div><dt>Configured enable</dt><dd>{{r.configuration?r.configuration.enabled?'Enabled':'Disabled':'Unknown'}}</dd></div>
+   <div><dt>Observed managed status</dt><dd>{{r.observedManagedStatus==='active'?'Active':r.observedManagedStatus==='inactive'?'Inactive':'Unknown'}}</dd></div>
+   <div><dt>Configured / observed agreement</dt><dd>{{r.agreement==='matches'?'Matches':r.agreement==='mismatch'?'Mismatch':'Unknown'}}</dd></div>
+  </dl>
+  <p class="muted text-small">Observed source: UFW status numbered header only (managed chain presence). No raw rules or diagnostics returned.</p>
+  <h3>Configured values</h3>
+  @if(r.configuration;as c){
+   <dl class="ufw-status-grid">
+    <div><dt>IPv6 support</dt><dd>{{c.ipv6?'Enabled':'Disabled'}}</dd></div>
+    <div><dt>Logging level</dt><dd>{{c.logging}}</dd></div>
+    <div><dt>Default incoming policy</dt><dd>{{c.incoming}}</dd></div>
+    <div><dt>Default outgoing policy</dt><dd>{{c.outgoing}}</dd></div>
+    <div><dt>Default routed policy</dt><dd>{{c.routed}}</dd></div>
+    <div><dt>Default application policy</dt><dd>{{c.application}}</dd></div>
+    <div><dt>Manage built-in chains</dt><dd>{{c.manageBuiltins?'Yes':'No'}}</dd></div>
+   </dl>
+   <p class="muted text-small">Configured enable and logging: /etc/ufw/ufw.conf. IPv6, default policies and built-in chains: /etc/default/ufw. Trusted fixed local files; configured values are not proof of effective kernel behavior.</p>
+  }@else{<p class="state-message">Configured values unavailable. No defaults inferred.</p>}
+ }@else{<p class="state-message">Read status details on demand. No observation is requested automatically.</p>}
+</section>

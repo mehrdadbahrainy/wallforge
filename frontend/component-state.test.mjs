@@ -12,7 +12,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['ufw-profile-catalogue','ufw-application-profiles.component','header-environment.component','firewall-preview-details.component','session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','workspace-navigation.component','page-heading.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-snapshot-details.component','firewall-port-input','firewall-rule-inventory'];
+const componentFiles=['ufw-status-details','ufw-status-details.component','ufw-profile-catalogue','ufw-application-profiles.component','header-environment.component','firewall-preview-details.component','session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','workspace-navigation.component','page-heading.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-snapshot-details.component','firewall-port-input','firewall-rule-inventory'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -35,6 +35,21 @@ try {
   const {validRuleSnapshot,validCapabilities,previewBindingsMatch}=await import(pathToFileURL(resolve(cache,'firewall-rule-inventory.mjs')).href);
   const {parsePortSelector}=await import(pathToFileURL(resolve(cache,'firewall-port-input.mjs')).href);
   const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
+  const {validStatusDetails,parseStatusDetails}=await import(pathToFileURL(resolve(cache,'ufw-status-details.mjs')).href);
+  const d1=JSON.parse(await readFile('status-details-fixture.json','utf8'));
+  await test('D1 exact reviewed backend typed status details, configured versus observed and no effective policy inference',()=>{
+    for(const [name,value] of Object.entries(d1)){assert.equal(validStatusDetails(value),true,name);assert.deepEqual(parseStatusDetails(JSON.stringify(value)),value);}
+    assert.deepEqual(d1.active.configuration,{enabled:true,ipv6:true,logging:'low',incoming:'deny',outgoing:'allow',routed:'deny',application:'skip',manageBuiltins:false});
+    assert.equal(d1.active.agreement,'matches');assert.equal(d1.inactive.observedManagedStatus,'inactive');assert.equal(d1.mismatch.agreement,'mismatch');
+    assert.equal(d1.pending.observedManagedStatus,'unknown');assert.equal(d1.pending.configurationStatus,'known');assert.equal(d1.pending.effectivePolicy,'not-inspected');
+    assert.equal(d1.changed.configuration,null);assert.equal(d1.changed.observedUfwVersion,null);assert.equal(JSON.stringify(d1).includes('secret diagnostic'),false);
+  });
+  await test('D1 malformed and contradictory status details fail closed',()=>{
+    const a=d1.active;
+    for(const patch of [{readOnly:false},{manageable:true},{effectivePolicy:'allow'},{observationSource:'raw'},{observedUfwVersion:'other'},{observedManagedStatus:'unknown'},{agreement:'mismatch'},{configurationStatus:'unavailable'},{configuration:null},{issues:['managed-status-unavailable']},{issues:['raw']},{raw:'secret'},{configuration:{...a.configuration,enabled:'yes'}},{configuration:{...a.configuration,logging:'debug'}},{configuration:{...a.configuration,incoming:'skip'}},{configuration:{...a.configuration,path:'/etc/shadow'}}])assert.equal(validStatusDetails({...a,...patch}),false,JSON.stringify(patch));
+    for(const bad of [{...d1.pending,issues:[]},{...d1.pending,agreement:'matches'},{...d1.changed,observedUfwVersion:'0.36.2-6'},{...d1.configurationUnavailable,observedUfwVersion:null},{...d1.unknown,issues:['pending-change-observation-deferred','managed-status-unavailable']},null,[]])assert.equal(validStatusDetails(bad),false);
+    assert.equal(parseStatusDetails(' '.repeat(2049)),null);assert.equal(parseStatusDetails('{bad'),null);
+  });
   const {validProfileCatalogue,parseProfileResponse}=await import(pathToFileURL(resolve(cache,'ufw-profile-catalogue.mjs')).href);
   const a1=JSON.parse(await readFile('application-profile-fixture.json','utf8'));
   await test('A1 exact immutable backend catalogue contract remains bounded, read-only and explicit about unavailable/opaque definitions',()=>{
