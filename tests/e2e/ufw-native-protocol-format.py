@@ -157,6 +157,41 @@ def validate(agent_path='/usr/local/libexec/wallforge-agent.py'):
                                 assert UFWCommandRouteRule('insert').parse(list(insert)).data['rule'].position==2
                                 route_count+=1
     print(f'PASS exact installed UFW {version} routed/FORWARD formatter offline variants: {route_count}',flush=True)
+    annotation_count=0
+    for family in (4,6):
+        wildcard='0.0.0.0/0' if family==4 else '::/0'
+        src='198.18.0.2/32' if family==4 else '2001:db8:31::2/128'
+        dst='198.18.0.1/32' if family==4 else '2001:db8:31::1/128'
+        for proto in ('tcp','udp'):
+            for direction,iface in (('in',None),('in','eth0'),('out',None),('out','eth0')):
+                for sport,dport in (([],[[18080,18080]]),([[23000,23000]],[[18080,18080]]),
+                                     ([[23000,23002],[23005,23005]],[[18080,18080],[18082,18084]])):
+                    if direction=='out' and not sport:continue
+                    for source,destination in ((wildcard,wildcard),(src,dst)):
+                        for action in ('allow','deny','reject'):
+                            for logmode in ('none','log','log-all'):
+                                for comment in (None,'Rule 42 - سلام'):
+                                    if logmode=='none' and comment is None:continue
+                                    data=dict(family=family,action=action,protocol=proto,source=source,destination=destination,portStart=None,portEnd=None,
+                                              sourcePorts=sport,destinationPorts=dport,direction=direction,interface=iface,logMode=logmode,comment=comment)
+                                    expected=a.normalized_rule(data,set())
+                                    argv=[action,direction]+(['on',iface] if iface else [])+([logmode] if logmode!='none' else [])+['proto',proto,'from',source]+(['port',a.selector_text(sport)] if sport else [])+['to',destination,'port',a.selector_text(dport)]+(['comment',comment] if comment else [])
+                                    assert a.Backend.commands('create',expected,None)==[argv],(data,argv)
+                                    r=UFWCommandRule(action).parse(list(argv)).data['rule'];r.set_v6(family==6);r.normalize()
+                                    backend=types.SimpleNamespace(dryrun=False,iptables='mock',ip6tables='mock',
+                                        use_ipv6=lambda:True,rules=[r] if family==4 else [],rules6=[r] if family==6 else [])
+                                    with mock.patch.object(ufw_backend,'cmd',return_value=(0,'')):
+                                        line=next(x.strip() for x in ufw_backend.UFWBackendIptables.get_status(
+                                            backend,show_count=True).splitlines() if x.strip().startswith('['))
+                                    prefix='ufw6' if family==6 else 'ufw';chain='input' if direction=='in' else 'output'
+                                    body=ufw_backend.UFWBackendIptables._get_rules_from_formatted(None,f'-A {prefix}-user-{chain} '+r.format_rule()+'\n',prefix,chain)
+                                    entry=' '.join([r.action+('_'+r.logtype if r.logtype else ''),r.protocol,r.dport,r.dst,r.sport,r.src,r.direction+('_'+iface if iface else '')])+(' comment='+r.comment if r.comment else '')
+                                    assert a.tuple_candidate(family,entry,body)==expected,(data,entry,body)
+                                    assert a.projection_matches(line,expected),(data,line)
+                                    assert a.dry_run_matches('### RULES ###\n### tuple ### '+entry+'\n'+''.join(body)+'### END RULES ###\n',expected)
+                                    if comment:assert r.get_comment()==comment and comment not in ''.join(body)
+                                    annotation_count+=1
+    print(f'PASS exact installed UFW {version} host logging/comment offline variants: {annotation_count}',flush=True)
     # In the exact qualified package, generic protocol + multi-port is accepted
     # by its parser but the formatter loses the selector. Never run these commands.
     for port in ('18082:18084','18082,18084'):

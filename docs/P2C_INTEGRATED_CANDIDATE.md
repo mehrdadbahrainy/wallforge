@@ -1,0 +1,23 @@
+# Provisional integrated 0.3.11 — P2C native logging and comments
+
+**Unpublished candidate, not qualified or operationally ready.** This draft must remain distinct from the separate 0.3.9 P2A/session and 0.3.10 P2B candidate stages. No main merge, public release, Windows replacement, production action or P3 work.
+
+Exact source provenance:
+- Prior P2B integration #92: current exact `bcfbe869455992072058f135c3c1eaf623ea740c` (tree `2ec8bfef7877245eddeb3e9dbb4162dfa996f8a2`), whose parents are original P2B `db1a1c4b61444a0ae2a7b30896db00160e931cbe` and #87 `7e7b8a0a5e967ae085a6ab8e46c255eac9b1235d`.
+- Reviewed P2C UI #93: `7b5a46eed02b9f7b7ca153678be34ec747c4d2d0` (includes #92).
+- Reviewed P2C backend #90: `aa8377623440c2c2c7d7ddc22e07e42a1fa112df`.
+- Latest #87 session/P2A reviewed native idle-test successor `7e7b8a0a5e967ae085a6ab8e46c255eac9b1235d` (tree `41e463ab6e728e533ab2dc3bf994c66670a673ee`), parent `fd8affe645b6506efce0133e8db62ac5e112ab9d` (product role-reader source preserved exactly).
+
+The runtime backend annotation source is identical to reviewed #90, and the session role-reader/API correction identical to #87. P2C UI proof logic/image unchanged apart from version metadata. Existing P0/P1/P2A/P2B, session authorization/CSRF/revocation and independent rollback gates are not relaxed. Native qualification of exact combined source is mandatory and preceding staged gates must qualify before expensive combined dispatch.
+
+## New mandatory real native browser phase
+
+After existing routed native peer/browser acceptance completes/restores its exact baseline, the disposable native VM fixture establishes qualified stock host/P2C state and fixture-owned dual-stack UDP echo listeners on the existing native peer topology; existing TCP listeners remain. A second root-only bounded ready/done barrier exposes a temporary source-restricted private guest TLS relay, runner endpoint loopback-only, pinned certificate SPKI, separate disposable PAM admin. Actual installed browser uses explicit canonical IPv4/IPv6 TCP/UDP host tuples, kernel primary/jump selector checks, vendor NEW-only and all-matching log chain/counters, real packet denial/allow, persisted Unicode metadata, exact replacement rollback and delete. The relay is removed only after independent pending watchdog recovery if needed, exact original file hashes checked, root validates no pending/disabled journal, exact live owned host/logging chains, default routes and global forwarding/stock state, and removes only fixture-owned UDP listeners. Full unchanged backend annotation acceptance then runs with fresh PAM authentication; full route, native previous host/P0/P1/P2A, reboot, actual unshortened 20-minute session and rollback, package/service and strict resource gates remain required. Native job coordination time increased solely to accommodate the extra fixture, not product deadlines or resource thresholds.
+
+The existing 300,000-byte hard initial UI gate remains unchanged. Cloud synthetic/browser/test preparation is not proof of actual VM packet/rollback acceptance, strict resource, or Windows install. Native scripts are syntax checked but actual combined native execution remains pending.
+
+## Current qualification status
+
+The prior #87 resource-corrected exact fd8 candidate passed native functional packet/P2A and explicit Continue, but its genuine pending-expiry gate timed out awaiting an exclusive CDP `/api/auth/me` 401 observation. That test limitation is not proof of an application failure or a pass. The exact narrow reviewed test-only successor 7e7 is incorporated into current #92 and this 0.3.11 draft; its full native/strict qualification is ongoing and must qualify before any combined native dispatch. The independent authoritative old-cookie 401, actual UI timeout, one POST/no replay and byte-exact independent timer proof remain mandatory. No time, resource threshold or native gate is relaxed. Full native/strict-resource CI must wait for preceding gates to qualify and explicit approval to dispatch.
+
+Cloud prep: 85/85 Python agent tests, 72/72 component checks, typecheck, production build 299,923 initial bytes (292,788 JS + 7,135 CSS), Release managed build zero warnings/errors. Full managed smoke reached 521 PASS assertions then the existing cloud AF_UNIX socket creation permission denial (not a full smoke pass). Separate response ownership, synthetic allocation and retained-managed checks and authenticated API managed heap gate passed. No native RSS or packet-qualification claim. See actual browser and local evidence separately; the guarded native harness is syntax checked but unrun.

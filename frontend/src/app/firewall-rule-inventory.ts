@@ -1,5 +1,5 @@
 // Loaded only for authoritative inventory reads; pending recovery stays synchronous/eager.
-import { RuleCapabilities, RuleSnapshot, NativeProtocol, nativeProtocols, qualifiedVersion, ipv4Only, selector, validNormalizedRule, editableRule, portless, hasPortSets, selectorText, validInterface, ruleDirection, ruleInterface, LifecycleReview, validBindings, FirewallRule, sameRule, validRouteLink, routeFamily } from './firewall-rules-view';
+import { RuleCapabilities, RuleSnapshot, NativeProtocol, nativeProtocols, qualifiedVersion, ipv4Only, selector, validNormalizedRule, editableRule, portless, hasPortSets, selectorText, validInterface, ruleDirection, ruleInterface, LifecycleReview, validBindings, FirewallRule, sameRule, validRouteLink, routeFamily, hasAnnotations, annotationFields } from './firewall-rules-view';
 export function validCapabilities(v:unknown):v is RuleCapabilities{
   if(!v||typeof v!=='object')return false;
   const c=v as RuleCapabilities;
@@ -7,7 +7,7 @@ export function validCapabilities(v:unknown):v is RuleCapabilities{
      c.expandedAvailable!==(c.observedUfwVersion===qualifiedVersion)||c.direction!=='in'||!Array.isArray(c.actions)||c.actions.length!==3||c.actions[0]!=='allow'||c.actions[1]!=='deny'||c.actions[2]!=='reject'||
      !Array.isArray(c.broadPortlessProtected)||c.broadPortlessProtected.length!==3||c.broadPortlessProtected[0]!=='any'||c.broadPortlessProtected[1]!=='tcp'||c.broadPortlessProtected[2]!=='udp'||typeof c.warning!=='string'||c.warning.length>1024||
      !Array.isArray(c.protocols)||c.protocols.length!==nativeProtocols.length||
-     c.portSelectors!==undefined&&!validPortSelectors(c.portSelectors,c.expandedAvailable)||c.directionSelectors!==undefined&&(!validDirectionSelectors(c.directionSelectors,c.expandedAvailable)||c.directionSelectors.available&&!c.portSelectors?.available)||!validRouteCapability(c))return false;
+     c.portSelectors!==undefined&&!validPortSelectors(c.portSelectors,c.expandedAvailable)||c.directionSelectors!==undefined&&(!validDirectionSelectors(c.directionSelectors,c.expandedAvailable)||c.directionSelectors.available&&!c.portSelectors?.available)||!validRouteCapability(c)||!validAnnotationCapability(c))return false;
   const seen=new Set<NativeProtocol>();
   for(const p of c.protocols){
     if(!p||!nativeProtocols.includes(p.protocol)||seen.has(p.protocol)||!Array.isArray(p.families)||p.families.length!==(ipv4Only(p.protocol)?1:2)||p.families[0]!==4||!ipv4Only(p.protocol)&&p.families[1]!==6||
@@ -15,6 +15,10 @@ export function validCapabilities(v:unknown):v is RuleCapabilities{
     seen.add(p.protocol);
   }
   return true;
+}
+function validAnnotationCapability(c:RuleCapabilities):boolean{
+ const a=c.annotationSelectors;if(a===undefined)return true;
+ return !!a&&typeof a.available==='boolean'&&(!a.available||c.expandedAvailable)&&JSON.stringify(a.logModes)==='["none","log","log-all"]'&&a.commentMaxUtf8Bytes===96&&JSON.stringify(a.protocols)==='["tcp","udp"]'&&JSON.stringify(a.directions)==='["in","out"]'&&a.rateLimitPerMinute===3&&a.rateLimitBurst===10&&a.commentMetadataOnly===true;
 }
 function validDirectionSelectors(v:unknown,available:boolean):boolean{
  if(!v||typeof v!=='object')return false;
@@ -55,7 +59,7 @@ export function validRuleSnapshot(value:unknown):value is RuleSnapshot{
     if(!r||(r.enabled?typeof r.position!=='number'||!Number.isInteger(r.position)||r.position<1||r.position>256||positions.has(r.position):r.position!==null||!s.toggleSupported)||(s.toggleSupported?r.logicalPosition!==logical:r.logicalPosition!==undefined&&r.logicalPosition!==logical)||!digest(r.identity)||seen.has(r.identity)||!['ipv4','ipv6','unknown'].includes(r.family)||![null,'allow','deny','reject'].includes(r.action)||!(r.protocol===null||nativeProtocols.includes(r.protocol))||!text(r.source,128)||!text(r.destination,128)||!text(r.sourcePort,128)||!text(r.destinationPort,128)||typeof r.enabled!=='boolean'||typeof r.manageable!=='boolean'||typeof r.protected!=='boolean'||!text(r.reason)||!text(r.raw))return false;
     if((r.direction!==undefined||r.interface!==undefined)&&(![null,'in','out','route'].includes(r.direction??null)||r.direction===undefined||r.interface===undefined||r.interface!==null&&!validInterface(r.interface)))return false;
     if(r.direction==='route'?(r.interface!==null||!validRouteLink(r.inputInterface)||!validRouteLink(r.outputInterface)||r.inputInterface===r.outputInterface):r.inputInterface!=null||r.outputInterface!=null)return false;
-    if(r.rule!==null&&!validNormalizedRule(r.rule))return false;
+    if(r.rule!==null&&(!validNormalizedRule(r.rule)||annotationFields(r.rule)&&!hasAnnotations(r.rule)))return false;
     if(r.rule){
       const rule=r.rule;
       if((r.direction!==undefined||r.interface!==undefined)&&(r.direction!==ruleDirection(rule)||r.interface!==ruleInterface(rule))||rule.direction!==undefined&&r.direction===undefined||rule.direction==='route'&&(r.inputInterface!==rule.inputInterface||r.outputInterface!==rule.outputInterface))return false;
@@ -74,5 +78,5 @@ export function validRuleSnapshot(value:unknown):value is RuleSnapshot{
 // The already lazy inventory module compares exact preview binding to the UI-observed
 // name/index, including both selected and resulting interfaces after a replacement.
 export function previewBindingsMatch(p:LifecycleReview,cap:RuleCapabilities|undefined,selected?:FirewallRule|null):boolean{
- return (!selected||!selected.direction&&!p.resultRule?.direction||sameRule(selected,p.selectedRule))&&validBindings(p)&&(p.routeBindings??[]).every(b=>cap?.routeSelectors?.liveReloadQualified===true&&b.reloadPolicyDigest===cap.routeSelectors.reloadPolicyDigest&&[b.inputInterface,b.outputInterface].every(n=>routeFamily(cap,b.family)?.eligibleInterfaces.some(i=>i.name===n&&i.index===p.interfaceBindings?.[n])))&&Object.entries(p.interfaceBindings??{}).every(([name,index])=>cap?.directionSelectors?.interfaceAvailable===true&&cap.directionSelectors.interfaces.some(i=>i.name===name&&i.index===index));
+ return (!selected||!selected.direction&&!p.resultRule?.direction&&!hasAnnotations(selected)&&!hasAnnotations(p.resultRule)||sameRule(selected,p.selectedRule))&&validBindings(p)&&(p.routeBindings??[]).every(b=>cap?.routeSelectors?.liveReloadQualified===true&&b.reloadPolicyDigest===cap.routeSelectors.reloadPolicyDigest&&[b.inputInterface,b.outputInterface].every(n=>routeFamily(cap,b.family)?.eligibleInterfaces.some(i=>i.name===n&&i.index===p.interfaceBindings?.[n])))&&Object.entries(p.interfaceBindings??{}).every(([name,index])=>cap?.directionSelectors?.interfaceAvailable===true&&cap.directionSelectors.interfaces.some(i=>i.name===name&&i.index===index));
 }

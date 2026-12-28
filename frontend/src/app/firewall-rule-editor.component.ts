@@ -1,12 +1,12 @@
 import { Component, computed, input, output, signal, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { FirewallRule, RuleCapabilities, NativeProtocol, portless, protocolOptions, protocolLabel, hasPortSets, selectorText, HostDirection, RuleDirection, ruleDirection, ruleInterface, routeFamily, validRouteLink } from './firewall-rules-view';
+import { FirewallRule, RuleCapabilities, NativeProtocol, portless, protocolOptions, protocolLabel, hasPortSets, selectorText, HostDirection, RuleDirection, ruleDirection, ruleInterface, routeFamily, validRouteLink, LogMode, hasAnnotations, annotationScope, validComment } from './firewall-rules-view';
 import { parsePortSelector } from './firewall-port-input';
 
 @Component({styleUrl:'./inventory-presentation.css',selector:'wf-firewall-rule-editor',standalone:true,imports:[FormsModule],styles:['fieldset{border:0;padding:0;min-width:0;margin:0}'],template:`
 <fieldset class="safe-apply-fields" [disabled]="busy()">
   @if(directionAvailable()){
-    <label>Direction<select aria-label="Direction" name="direction" [ngModel]="ruleDirection(rule())" (ngModelChange)="direction($event)"><option value="in">Incoming to this host</option><option value="out">Outgoing from this host</option>@if(routeAvailable()||routed()){<option value="route" [disabled]="!routeAvailable()">Routed through this host (FORWARD)</option>}</select></label>
+    <label>Direction<select aria-label="Direction" name="direction" [ngModel]="ruleDirection(rule())" (ngModelChange)="direction($event)"><option value="in">Incoming to this host</option><option value="out">Outgoing from this host</option>@if(routeAvailable()||routed()){<option value="route" [disabled]="!routeAvailable()||annotated()">Routed through this host (FORWARD)</option>}</select></label>
     @if(routed()){
     <label>Ingress interface<select aria-label="Ingress interface" name="inputInterface" [ngModel]="rule().inputInterface??''" (ngModelChange)="routeInterface('inputInterface',$event)" required><option value="">Choose ingress</option>@for(i of eligible();track i.index){<option [value]="i.name" [disabled]="rule().outputInterface===i.name">{{i.name}} (#{{i.index}})</option>}</select></label>
     <label>Egress interface<select aria-label="Egress interface" name="outputInterface" [ngModel]="rule().outputInterface??''" (ngModelChange)="routeInterface('outputInterface',$event)" required><option value="">Choose egress</option>@for(i of eligible();track i.index){<option [value]="i.name" [disabled]="rule().inputInterface===i.name">{{i.name}} (#{{i.index}})</option>}</select></label>
@@ -26,6 +26,11 @@ import { parsePortSelector } from './firewall-port-input';
     @else{<label>First port<input name="portStart" type="number" min="1" max="65535" [ngModel]="rule().portStart" (ngModelChange)="change({portStart:$event})" required></label>
           <label>Last port<input name="portEnd" type="number" min="1" max="65535" [ngModel]="rule().portEnd" (ngModelChange)="change({portEnd:$event})" required></label>}
   }
+  @if(annotationScope(rule())&&capabilities()?.annotationSelectors?.available){
+    <label>Per-rule logging<select aria-label="Per-rule logging" name="logMode" [ngModel]="rule().logMode??'none'" (ngModelChange)="annotation($event,rule().comment??null)"><option value="none">None</option><option value="log">Log (NEW only)</option><option value="log-all">Log-all (all matching)</option></select></label>
+    <label>Comment (optional)<input name="comment" aria-label="Comment (optional)" [ngModel]="rule().comment??''" (ngModelChange)="annotation(rule().logMode??'none',$event||null)" maxlength="96" [attr.aria-invalid]="validComment(rule().comment??null)?null:'true'"><small>Plain NFC letters/numbers and spaces . , _ - : ( ); max 96 UTF-8 bytes. No reserved UFW keywords.</small></label>
+    <p class="muted text-small">Comment is UFW metadata only. Log modes can increase kernel log volume and record packet metadata; stock limit 3/minute, burst 10. Only traffic reaching this rule is logged. Clear both fields explicitly before changing to routed or other protocols.</p>
+  }@else if(capabilities()?.annotationSelectors){<p class="muted text-small">Per-rule annotations unavailable: qualified host TCP/UDP and live reload proof required. Routed annotations and LIMIT are not supported.</p>}
 </fieldset>
 @if(advancedAvailable()&&!outbound()){
   <div class="action-row"><button type="button" class="button outline compact" [disabled]="busy()" (click)="toggleAdvanced()">{{advanced()?'Use simple ports (clear selections)':'Use source and destination port lists'}}</button></div>
@@ -44,6 +49,8 @@ import { parsePortSelector } from './firewall-port-input';
 export class FirewallRuleEditorComponent implements OnInit {
  readonly rule=input.required<FirewallRule>();readonly capabilities=input<RuleCapabilities|undefined>();readonly busy=input(false);readonly editing=input(false);
  readonly changed=output<FirewallRule>();
+ readonly annotationScope=annotationScope;readonly validComment=validComment;readonly annotated=computed(()=>hasAnnotations(this.rule()));
+ annotation(logMode:LogMode,comment:string|null):void{if(this.busy()||!this.capabilities()?.annotationSelectors?.available||!annotationScope(this.rule()))return;this.change({logMode,comment});}
  readonly portless=portless;readonly protocolLabel=protocolLabel;readonly ruleDirection=ruleDirection;readonly ruleInterface=ruleInterface;
  readonly directionAvailable=computed(()=>this.capabilities()?.directionSelectors?.available===true);
  readonly routed=computed(()=>ruleDirection(this.rule())==='route');
@@ -73,12 +80,12 @@ export class FirewallRuleEditorComponent implements OnInit {
      else this.changed.emit({...rule,portStart:null,portEnd:null,sourcePorts:source,destinationPorts:destination});
    }else this.changed.emit({...rule,portStart:null,portEnd:null,sourcePorts:[],destinationPorts:[]});
  }
- readonly options=computed(()=>protocolOptions(this.capabilities(),this.rule().family).filter(p=>!this.outbound()||p.protocol==='tcp'||p.protocol==='udp'));
+ readonly options=computed(()=>protocolOptions(this.capabilities(),this.rule().family).filter(p=>!this.outbound()&&!this.annotated()||p.protocol==='tcp'||p.protocol==='udp'));
  private scoped(r:FirewallRule,direction:HostDirection,iface:string|null):FirewallRule{
    const {direction:oldDirection,interface:oldInterface,inputInterface,outputInterface,...base}=r;return direction==='in'&&iface===null?base:{...base,direction,interface:iface};
  }
  direction(value:RuleDirection):void{
-   if(this.busy()||!this.directionAvailable()||!['in','out','route'].includes(value)||value===ruleDirection(this.rule())||value==='route'&&!this.routeAvailable())return;
+   if(this.busy()||!this.directionAvailable()||!['in','out','route'].includes(value)||value===ruleDirection(this.rule())||value==='route'&&(!this.routeAvailable()||this.annotated()))return;
    const r=this.rule(),iface=ruleInterface(r);
    if(value==='in'){this.changed.emit(this.scoped(r,value,iface));return;}
    if(value==='route'){

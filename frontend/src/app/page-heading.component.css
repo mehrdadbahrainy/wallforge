@@ -1,2 +1,12 @@
-.eyebrow{color:var(--accent);font-size:.75rem;font-weight:700;letter-spacing:.1em}
-p{max-width:76ch;margin-bottom:0}
+[wfPageHeading] .eyebrow{color:var(--accent);font-size:.75rem;font-weight:700;letter-spacing:.1em}
+[wfPageHeading] p{max-width:76ch;margin-bottom:0}
+
+.page-heading{margin-bottom:20px}
+.page-heading>div{min-width:0}
+.page-heading h1{margin:6px 0 8px;font-size:clamp(1.65rem,2.1vw,2rem);font-weight:750;letter-spacing:-.02em}
+.page-heading>.button{flex-shrink:0}
+@media(max-width:700px){.page-heading{gap:12px;margin-bottom:20px}}
+@media(max-width:700px){.page-heading h1{font-size:1.7rem}}
+@media(max-width:700px){.page-heading>.button{min-height:40px;padding:8px 10px}}
+
+.safe-apply .notice .rule{margin-bottom:8px}

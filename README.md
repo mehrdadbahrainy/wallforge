@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: provisional unpublished 0.3.10 P2B integration draft. It preserves the separate 0.3.9 P2A/session candidate; incorporates the latest exact session/resource and reviewed idle-test successor; preceding exact native qualification remains ongoing and combined strict/native qualification is mandatory before finalization. Latest published stable is v0.3.0. No production use, publication, local replacement or readiness claim. [Scope and gates](docs/P2B_INTEGRATED_CANDIDATE.md).
+> Current source: provisional unpublished 0.3.11 P2C integration draft, after separate 0.3.9 P2A/session and provisional 0.3.10 P2B candidates. Includes latest session resource correction and reviewed exact idle-test successor, independently reviewed P2C backend/UI and mandatory native peer browser gates. Preceding exact native qualification remains ongoing; exact combined native, strict-resource and Windows qualification remain pending. Latest published stable is v0.3.0. No production use, publication or local replacement. [Scope and gates](docs/P2C_INTEGRATED_CANDIDATE.md).
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -15,6 +15,8 @@ WallForge is an early-stage, open-source web application for **safe Ubuntu firew
 > Not independently security audited. Use a recoverable Ubuntu host and trusted access only. The API listens on loopback HTTPS; never expose it directly on the Internet.
 
 ## Unreleased UFW development
+P2C [per-rule native logging and comments](docs/P2C_UI_CANDIDATE.md) (#89) is provisionally combined in experimental 0.3.11: stock-qualified host TCP/UDP only, typed none/log/log-all, bounded NFC comment metadata, explicit selected/result and independent rollback. Log NEW-only and log-all matching traffic reaching this rule, vendor rate 3/minute burst 10. Routed annotations, LIMIT, global logging or routing/NAT changes are not supported. Exact combined native/resource/Windows gates pending.
+
 P2B [typed routed/FORWARD selectors](docs/UFW_P2B_UI.md) (#78) is a provisional combined experimental 0.3.10 draft after the independent P2A/session phase. Two distinct existing forwarding-enabled interfaces, explicit non-overlapping networks, bounded TCP/UDP both sides excluding management, and qualified existing stock reload/live FORWARD policy are required. No application sysctl/route/default/bridge/NAT changes. Combined actual native/Windows/resource gates pending; not production-ready or published.
 
 
