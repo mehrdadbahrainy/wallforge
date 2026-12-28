@@ -1,0 +1,13 @@
+/* WallForge visual system: approved brand, semantic surfaces, controls and scale.
+   Keep the approved logo artifacts unchanged. See docs/UI_DESIGN_SYSTEM.md. */
+:root {
+  color-scheme: dark;
+  --brand-navy: #041c32; --brand-orange: #ff5800; --brand-light: #edf3fa;
+  --bg: #081522; --shell: #0c1c2c; --panel: #112335; --raised: #172d41; --hover: #1b344a; --field: #0a1928;
+  --text: #edf3fa; --muted: #b0c2d4; --subtle: #93a9bd; --border: #354f67; --control: #648099;
+  --accent: #ff9a68; --focus: #ffad7c; --ok: #a4e7bc; --ok-bg: #16392f; --warn: #ffd399; --warn-bg: #38291c; --danger: #ffc0c5; --danger-bg: #42232c;
+  --r-sm: 7px; --r-md: 11px; --r-lg: 15px; --nav: 220px; --gap: 12px; --pad: 20px; --inventory-toolbar: 122px;
+  --font: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: ui-monospace, Consolas, monospace;
+  font: 15px/1.5 var(--font); font-synthesis: none; color: var(--text); background: var(--bg);
+}

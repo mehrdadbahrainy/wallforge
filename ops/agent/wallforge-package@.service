@@ -1,0 +1,11 @@
+[Unit]
+Description=WallForge explicitly reviewed package transaction (%i)
+After=network-online.target
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/wallforge-agent.py --package-job %i
+TimeoutStartSec=20min
+LimitCORE=0
