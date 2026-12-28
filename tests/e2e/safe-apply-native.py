@@ -44,6 +44,7 @@ def wait_for(test,timeout=125):
 
 
 class Client:
+    login_posts=0  # Fixture-only counter, all root clients share the API IP bucket.
     def __init__(self):
         context=ssl.create_default_context(cafile=CERT)
         self.opener=urllib.request.build_opener(urllib.request.HTTPSHandler(context=context),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -52,6 +53,7 @@ class Client:
         headers={}
         if body is not None:headers['Content-Type']='application/json'
         if csrf and self.token:headers['X-WallForge-CSRF']=self.token
+        if path=='/api/auth/login' and body is not None:Client.login_posts+=1
         req=urllib.request.Request(BASE+path,data=json.dumps(body).encode() if body is not None else None,headers=headers)
         try:
             with self.opener.open(req,timeout=55) as resp:code=resp.status;raw=resp.read()
@@ -156,6 +158,7 @@ def application_profiles_acceptance(admin,viewer,baseline):
     # ship db files; exercise that honest unavailable state and a temporary
     # files-only disposable fixture, restoring the exact original bytes.
     nss=pathlib.Path('/etc/nsswitch.conf');original_nss=nss.read_bytes()
+    original_services=pathlib.Path('/etc/services').read_bytes()
     def nss_config(value):
         raw,count=re.subn(rb'(?m)^[ \t]*services[ \t]*:[^\r\n]*',b'services: '+value,original_nss)
         assert count==1
@@ -178,11 +181,28 @@ def application_profiles_acceptance(admin,viewer,baseline):
     paths=[directory/name for name in files]
     hostile=directory/'wf-a1-hostile-link'
     malformed=directory/'wf-a1-malformed'
+    browser_gate_enabled=os.environ.get('WALLFORGE_A1_BROWSER_GATE')=='1'
+    root_login_count=Client.login_posts
+    browser_phases=[]
+    def fresh_login_window(label,verify):
+        # Same loopback IP for root Client and the scoped browser relay.
+        # Root fixture is synchronous and the runner has no relay-ready marker
+        # yet (or has already removed it). No product rate/rollback deadline
+        # changes. Wait a complete fixed minute plus monotonic safety margin.
+        assert Client.login_posts==root_login_count and not JOURNAL.exists() and not DISABLED.exists()
+        verify();start=time.monotonic();deadline=start+61
+        while time.monotonic()<deadline:time.sleep(max(0,deadline-time.monotonic()))
+        assert time.monotonic()-start>=61
+        assert Client.login_posts==root_login_count and not JOURNAL.exists() and not DISABLED.exists()
+        verify();evidence('A1 '+label+' login window elapsed with exact idle preimage and no root login')
+    if browser_gate_enabled:assert root_login_count==3
+
     def profile_browser_gate(phase):
         """Root-only disposable rendezvous. UI reads; only this fixture may
         create the optional ordinary pending test transaction. The runner
         never edits its relay while a pending transaction exists."""
-        if os.environ.get('WALLFORGE_A1_BROWSER_GATE')!='1':return
+        if not browser_gate_enabled:return
+        assert Client.login_posts==root_login_count
         import stat
         assert phase in ('db-nss','qualified','untrusted','pending')
         gate=pathlib.Path('/var/tmp/wf-a1-browser-gate-'+phase)
@@ -198,7 +218,15 @@ def application_profiles_acceptance(admin,viewer,baseline):
         profiles_before={path:path.read_bytes() for path in paths}
         malformed_before=malformed.read_bytes() if malformed.exists() else None
         hostile_before=os.readlink(hostile) if hostile.is_symlink() else None
+        def verify_idle():
+            assert snapshot()==baseline and live()==original_live and config()==original_config
+            assert not JOURNAL.exists() and not DISABLED.exists()
+            assert nss.read_bytes()==nss_before and pathlib.Path('/etc/services').read_bytes()==services_before
+            assert all(p.read_bytes()==raw for p,raw in profiles_before.items())
+            assert (malformed.read_bytes() if malformed.exists() else None)==malformed_before
+            assert (os.readlink(hostile) if hostile.is_symlink() else None)==hostile_before
         try:
+            if phase=='db-nss':fresh_login_window('before browser phases',verify_idle)
             if phase!='pending':
                 send('ready','READY')
                 assert receive('done',600)=='PASS',f'Installed native A1 {phase} browser did not pass'
@@ -227,6 +255,8 @@ def application_profiles_acceptance(admin,viewer,baseline):
             assert all(p.read_bytes()==raw for p,raw in profiles_before.items())
             assert (malformed.read_bytes() if malformed.exists() else None)==malformed_before
             assert (os.readlink(hostile) if hostile.is_symlink() else None)==hostile_before
+            assert Client.login_posts==root_login_count
+            browser_phases.append(phase)
             evidence('mandatory installed A1 browser '+phase+' phase passed with exact native no-write proof')
         finally:
             for marker in ('ready','relay-ready','browser-done','no-pending','done'):
@@ -311,6 +341,17 @@ def application_profiles_acceptance(admin,viewer,baseline):
         nss.write_bytes(original_nss)  # Fixture-only; product never writes NSS.
     assert nss.read_bytes()==original_nss and admin.call(route)==initial
     assert snapshot()==baseline and live()==original_live and config()==original_config and not JOURNAL.exists() and not DISABLED.exists()
+    if browser_gate_enabled:
+        assert browser_phases==['db-nss','qualified','untrusted','pending'] and Client.login_posts==root_login_count
+        # All five browser login POSTs are asserted inside the four phase scripts.
+        # This second full window is AFTER pending rollback, relay cleanup and
+        # original profile/NSS restoration, before later native phase logins.
+        def verify_restored_idle():
+            assert snapshot()==baseline and live()==original_live and config()==original_config
+            assert not JOURNAL.exists() and not DISABLED.exists() and nss.read_bytes()==original_nss
+            assert pathlib.Path('/etc/services').read_bytes()==original_services
+            assert all(not x.exists() and not x.is_symlink() for x in paths+[hostile,malformed])
+        fresh_login_window('after browser phases and cleanup',verify_restored_idle)
 
 
 def expanded_protocol_acceptance(admin,baseline):
