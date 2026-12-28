@@ -1,5 +1,9 @@
 """D1 status summary. Synthetic files/processes; no actual UFW commands."""
+import errno
+import json
 import os
+import select
+import signal
 import pathlib
 import sys
 import subprocess
@@ -60,24 +64,115 @@ class StatusDetailsTests(unittest.TestCase):
             with self.assertRaises(a.Rejected):a.d1_capture(('/usr/sbin/ufw','show','raw'))
 
     def test_rejected_exited_leader_kills_silent_child_not_unrelated_group(self):
+        def proc_text(pid,name):
+            try:return pathlib.Path(f'/proc/{pid}/{name}').read_text()
+            except OSError as error:
+                if error.errno in (errno.ENOENT,errno.ESRCH):return None
+                raise
+
+        def proc_stat(pid):
+            raw=proc_text(pid,'stat')
+            if raw is None:return None
+            fields=raw.rsplit(')',1)[1].split()
+            return dict(pid=int(raw.split('(',1)[0]),pgid=int(fields[2]),starttime=int(fields[19]),state=fields[0])
+
+        def original_state(identity):
+            current=proc_stat(identity['pid'])
+            if current is None:return 'gone',None
+            if (current['pid'],current['starttime'])!=(identity['pid'],identity['starttime']):return 'reused',None
+            # A change in the original process's group is not evidence that it exited.
+            if current['pgid']!=identity['pgid']:return 'group-changed',current
+            return ('exited' if current['state'] in ('Z','X','x') else 'live'),current
+
+        def original_diagnostic(identity):
+            outcome,current=original_state(identity)
+            result=dict(observation=outcome,stat=current)
+            if current is None:return result
+            # Never collect another process's data after PID reuse. These are
+            # bounded kernel fields of the known disposable child only.
+            start=proc_stat(identity['pid'])
+            if start is None or start['starttime']!=identity['starttime']:return dict(observation='gone-or-reused-during-diagnostic')
+            status=proc_text(identity['pid'],'status')
+            wchan=proc_text(identity['pid'],'wchan')
+            finish=proc_stat(identity['pid'])
+            if finish is None or finish['starttime']!=identity['starttime']:return dict(observation='gone-or-reused-during-diagnostic')
+            result['stat']=finish
+            result['wchan']=None if wchan is None else wchan.strip()[:128]
+            result['status']=None if status is None else {key:value.strip()[:128] for line in status.splitlines() if ':' in line for key,value in [line.split(':',1)] if key in ('State','SigPnd','ShdPnd')}
+            return result
+
+        real_killpg=os.killpg
         with tempfile.TemporaryDirectory() as d:
             unrelated=subprocess.Popen((sys.executable,'-c','import time;time.sleep(30)'),start_new_session=True)
             try:
-                for n,ending in enumerate(('sys.exit(2)', 'sys.stderr.write("secret")', 'sys.stdout.buffer.write(bytes([255]))')):
+                for n,(ending,expected_error) in enumerate((('sys.exit(2)',a.Rejected), ('sys.stderr.write("secret")',a.Rejected), ('sys.stdout.buffer.write(bytes([255]))',UnicodeError))):
                     with self.subTest(ending=ending):
                         pidfile=pathlib.Path(d)/str(n)
-                        # Spawn in the helper's private group but close inherited
-                        # pipes; rejection must kill child even after leader exited.
-                        code=f"import pathlib,subprocess,sys,os;p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);pathlib.Path({str(pidfile)!r}).write_text(str(p.pid)+' '+str(os.getpgrp()));{ending}"
-                        with self.assertRaises((a.Rejected,UnicodeError)):a._d1_capture_process((sys.executable,'-c',code),32,2)
-                        pid,group=map(int,pidfile.read_text().split());self.assertNotEqual(group,unrelated.pid)
-                        def alive():
-                            try:fields=pathlib.Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()
-                            except FileNotFoundError:return False
-                            return int(fields[2])==group and fields[0]!='Z'
-                        end=time.monotonic()+2
-                        while alive() and time.monotonic()<end:time.sleep(.01)
-                        self.assertFalse(alive());self.assertIsNone(unrelated.poll())
+                        # Record the child's original kernel identity while the
+                        # private leader is still present. Child closes pipes.
+                        code=f"import pathlib,subprocess,sys,os,json;p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);fields=pathlib.Path('/proc/'+str(p.pid)+'/stat').read_text().rsplit(')',1)[1].split();pathlib.Path({str(pidfile)!r}).write_text(json.dumps(dict(pid=p.pid,pgid=int(fields[2]),starttime=int(fields[19]),leader=os.getpid(),leaderGroup=os.getpgrp())));{ending}"
+                        identity=None;pidfd=None;method='stat';kill_result=None;kill_at=None
+                        def checked_killpg(group,sig):
+                            nonlocal identity,pidfd,method,kill_result,kill_at
+                            identity=json.loads(pidfile.read_text())
+                            self.assertEqual(identity['leader'],identity['leaderGroup'])
+                            self.assertEqual(group,identity['leaderGroup'])
+                            self.assertEqual(group,identity['pgid'])
+                            self.assertNotEqual(group,unrelated.pid)
+                            self.assertNotEqual(group,os.getpgrp())
+                            self.assertEqual(sig,signal.SIGKILL)
+                            self.assertIsNone(unrelated.poll())
+                            self.assertEqual(original_state(identity)[0],'live')
+                            # Pin the original child before the real signal. Only
+                            # kernel lack of pidfd support permits stat fallback.
+                            if hasattr(os,'pidfd_open'):
+                                try:pidfd=os.pidfd_open(identity['pid'],0);method='pidfd'
+                                except OSError as error:
+                                    if error.errno not in (errno.ENOSYS,errno.EOPNOTSUPP):raise
+                            self.assertEqual(original_state(identity)[0],'live')
+                            kill_at=time.monotonic()
+                            try:
+                                real_killpg(group,sig)
+                                kill_result='sent'
+                            except ProcessLookupError:
+                                kill_result='ESRCH'
+                                raise
+                        try:
+                            with mock.patch.object(a.os,'killpg',side_effect=checked_killpg) as kill:
+                                with self.assertRaises(expected_error):a._d1_capture_process((sys.executable,'-c',code),32,2)
+                            # Preserve the original two-second post-rejection
+                            # observation window; no retries or extra grace.
+                            deadline=time.monotonic()+2
+                            self.assertIsNotNone(identity)
+                            kill.assert_called_once_with(identity['pgid'],signal.SIGKILL)
+                            self.assertIn(kill_result,('sent','ESRCH'))
+                            if pidfd is not None:
+                                poller=select.poll();poller.register(pidfd,select.POLLIN)
+                                ready=False
+                                while True:
+                                    remaining=deadline-time.monotonic()
+                                    events=poller.poll(max(0,int(remaining*1000)))
+                                    if events:
+                                        self.assertTrue(all(fd==pidfd and mask&(select.POLLIN|select.POLLHUP) and not mask&(select.POLLERR|select.POLLNVAL) for fd,mask in events),events)
+                                        ready=True;break
+                                    if time.monotonic()>=deadline:break
+                                state,_=original_state(identity)
+                                exited=ready and state in ('gone','reused','exited')
+                            else:
+                                while True:
+                                    state,_=original_state(identity)
+                                    if state in ('gone','reused','exited'):break
+                                    remaining=deadline-time.monotonic()
+                                    if remaining<=0:break
+                                    time.sleep(min(.01,remaining))
+                                exited=state in ('gone','reused','exited')
+                            evidence=dict(variant=n,identity=identity,method=method,kill=kill_result,elapsedSinceKillMs=round((time.monotonic()-kill_at)*1000,3),exited=exited,diagnostic=original_diagnostic(identity))
+                            if not exited or os.environ.get('WF_D1_CLEANUP_DIAGNOSTICS')=='1':print('D1 cleanup evidence '+json.dumps(evidence,sort_keys=True),flush=True)
+                            self.assertTrue(exited,evidence)
+                            self.assertIsNone(unrelated.poll())
+                        finally:
+                            if pidfd is not None:
+                                os.close(pidfd)
             finally:unrelated.terminate();unrelated.wait(timeout=2)
 
     def test_pending_defers_status_command(self):
