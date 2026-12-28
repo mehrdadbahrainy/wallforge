@@ -694,6 +694,26 @@ class SafeApplyTests(unittest.TestCase):
         self.backend.restore=real_restore;self.backend.live_extra=False
         self.agent.recover(force=True);self.assertIsNone(self.agent.pending())
 
+    def test_unqualified_comment_only_drift_is_sticky_until_read_only_live_proof(self):
+        initial=copy.deepcopy(self.backend.list)
+        cid,_=self.apply(rule(18090))
+        external=dict(rule(18091),logMode='none',comment='external')
+        self.backend.list.append(external)
+        with mock.patch.object(self.backend,'restore',wraps=self.backend.restore) as restore:
+            with self.assertRaisesRegex(a.Rejected,'Unexpected annotation drift'):self.change('rollback',cid)
+            self.assertTrue(self.agent.pending()['unexpectedAnnotationDrift'])
+            self.assertEqual(self.backend.restored_files['rules'],initial)
+            # Simulate the external durable metadata being gone after restore
+            # while the original mutation's live body still remains.
+            self.backend.list.remove(external)
+            self.assertFalse(self.backend.has_annotations(self.backend.snapshot()))
+            with self.assertRaisesRegex(a.Rejected,'Unexpected annotation drift'):self.change('rollback',cid)
+            self.assertTrue(self.agent.pending()['unexpectedAnnotationDrift'])
+            restore.assert_not_called()
+            self.backend.list=copy.deepcopy(initial) # explicit local-console restore
+            self.assertTrue(self.agent.recover(force=True))
+            self.assertIsNone(self.agent.pending());restore.assert_not_called()
+
     def test_actual_reload_rechecks_empty_owned_forward_after_command(self):
         backend=a.Backend();snapshot={}
         with mock.patch.object(backend,'snapshot',return_value=snapshot),mock.patch.object(backend,'status',return_value=[]),mock.patch.object(backend,'has_live_routed_rules',side_effect=[False,True]),mock.patch.object(a,'run_fixed',return_value='') as run:

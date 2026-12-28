@@ -970,6 +970,18 @@ class Backend:
             raise LiveRouteUnverified('Unable to verify live UFW user-forward or logging chains; use local console.') from exc
         if present:raise LiveRouteUnverified('Unverified live UFW user-forward or per-rule logging entries; resolve via local console before mutation.')
 
+    def require_inactive_owned_chains_empty(self):
+        for family,binary in ((4,'/usr/sbin/iptables'),(6,'/usr/sbin/ip6tables')):
+            output=run_fixed(binary,['-S'],timeout=5)
+            require(not has_live_owned_route_entries(output) and not owned_logging_chains(family,output),
+                    'Inactive firewall still has owned routed or logging entries.')
+            names={('ufw' if family==4 else 'ufw6')+'-user-'+d for d in ('input','output','forward','logging-input','logging-output','logging-forward')}
+            for line in output.splitlines():
+                tokens=shlex.split(line,comments=False)
+                if tokens and tokens[0] in ('-A','--append'):
+                    require(len(tokens)>1 and tokens[1] not in names and not any(tokens[i] in ('-j','-g','--jump','--goto') and tokens[i+1] in names for i in range(2,len(tokens)-1)),
+                            'Inactive firewall still has owned host chain references.')
+
     def restore_toggle_files(self, snapshot):
         require(set(snapshot)==set(FILES)|{'ufw.conf'}, 'Invalid toggle preimage.')
         self.restore_files({name:snapshot[name] for name in FILES})
@@ -1715,11 +1727,57 @@ class SafeApply:
         data.update(rules=rows,toggleSupported=True)
         return data
 
+    def mark_unqualified_annotation_drift(self,pending):
+        """A comment-only external insertion may have an ordinary live body,
+        so logging-chain inspection alone cannot detect it. Before overwriting
+        durable preimages, retain a sticky journal marker if annotations were
+        never qualified for this exact pending mutation."""
+        if pending.get('unexpectedAnnotationDrift'):return True
+        guard=pending.get('routeGuard')
+        if isinstance(guard,dict) and 'hostChains' in guard:return False
+        # Older already-annotated journals also lack the required proof.
+        try:
+            changed=self.backend.has_annotations(self.backend.snapshot())
+        except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):
+            changed=True
+        if changed:
+            pending['unexpectedAnnotationDrift']=True
+            self.save(pending)
+        return changed
+
+    def recover_unqualified_annotation_drift(self,pending):
+        """Never execute a reload after an unexpected annotation appeared.
+        A console/operator or boot may restore the effective preimage; only a
+        fresh exact read-only proof can then clear the sticky journal."""
+        try:
+            if pending.get('kind')=='toggle':
+                self.backend.restore_toggle_files(pending['snapshot'])
+                require(self.backend.state()==pending['before'][0] and self.backend.toggle_snapshot()==pending['snapshot'],
+                        'Global preimage is not restored.')
+                if pending['before'][0]=='active':
+                    snapshot=self.backend.snapshot();lines=self.backend.status()
+                    self.reload_guard(snapshot,lines,True)
+                else:
+                    self.backend.require_inactive_owned_chains_empty()
+            else:
+                self.backend.restore_files(pending['snapshot'])
+                if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
+                require(self.backend.status()==pending['before'],'Original numbered rules not restored.')
+                proved=self.reload_guard(pending['snapshot'],pending['before'],True)
+                old=pending.get('routeGuard')
+                if old is not None:
+                    require(proved['reloadPolicyDigest']==old['reloadPolicyDigest'] and proved['chains']==old['chains'],
+                            'Original routed reload preimage not restored.')
+        except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
+            raise Rejected('Unexpected annotation drift: durable preimage restored, no live reload attempted. Use local console; journal retained until exact live preimage returns.') from exc
+
     def recover(self, force=False):
         pending = self.pending()
         if pending and (force or pending['boot'] != self.boot() or pending['deadline'] <= self.clock()):
             try:
-                if pending.get('kind')=='toggle':
+                if self.mark_unqualified_annotation_drift(pending):
+                    self.recover_unqualified_annotation_drift(pending)
+                elif pending.get('kind')=='toggle':
                     try:self.backend.require_no_live_routed_rules()
                     except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
                         self.backend.restore_toggle_files(pending['snapshot'])
@@ -2406,6 +2464,7 @@ def main():
         if options.restore_before_ufw:
             pending=agent.pending()
             if pending and pending['boot']!=agent.boot():
+                agent.mark_unqualified_annotation_drift(pending)
                 if pending.get('kind')=='toggle':
                     agent.backend.restore_toggle_files(pending['snapshot'])
                 else:

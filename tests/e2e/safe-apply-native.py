@@ -1110,6 +1110,21 @@ def annotation_acceptance(admin,baseline):
     finally:system(bare[0],'-D',*bare[2:])
     admin.change('rollback',cid)
     assert snapshot()==baseline and owned()==original and not JOURNAL.exists()
+    cid=begin(admin,rule(18081))
+    external=['iptables','-C','ufw-user-input','-p','tcp','-s','198.18.0.2/32','--dport','18398','-j','ACCEPT']
+    system('ufw','allow','in','proto','tcp','from','198.18.0.2/32','to','0.0.0.0/0','port','18398','comment','external only!')
+    assert system(*external,check=False).returncode==0
+    admin.change('rollback',cid,status=409)
+    assert snapshot()==baseline and JOURNAL.exists() and json.loads(JOURNAL.read_text())['unexpectedAnnotationDrift']
+    # The durable snapshot no longer contains the comment, but the sticky
+    # journal prevents even a retry from erasing unqualified live rules.
+    admin.change('rollback',cid,status=409)
+    assert snapshot()==baseline and JOURNAL.exists() and system(*external,check=False).returncode==0
+    system('ufw','reload')  # Explicit disposable fixture local-console recovery.
+    assert snapshot()==baseline and owned()==original and system(*external,check=False).returncode==1
+    admin.change('rollback',cid)
+    assert not JOURNAL.exists() and snapshot()==baseline and owned()==original
+    evidence('ordinary pending external comment-only drift retains sticky journal across retry; no live reload until fixture console restores exact owned preimage')
     # Pre-existing loglevel change (disk only) fails closed; no global policy write.
     config=pathlib.Path('/etc/ufw/ufw.conf');config_bytes=config.read_bytes();assert b'LOGLEVEL=low' in config_bytes
     try:
