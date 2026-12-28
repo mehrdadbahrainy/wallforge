@@ -1345,7 +1345,26 @@ def setup_and_validate():
     processes=network_setup();retain_boot_route=False
     try:
         before=snapshot();assert not probe() and not probe(6);evidence('real IPv4 and IPv6 ingress blocked initially')
-        admin=Client();admin.login('wf-safe-admin','admin');viewer=Client();viewer.login('wf-safe-view','viewer')
+        admin=Client();login_start=time.monotonic();admin_password=admin.login('wf-safe-admin','admin');login_end=time.monotonic()
+        viewer=Client();viewer.login('wf-safe-view','viewer')
+        def fresh_admin_at_boundary(label):
+            # This isolated legacy baseline has a fixed non-sliding 20-minute
+            # cookie. Long cumulative native fixtures must not replay a failed
+            # mutation after expiry: take a fresh session only at proven idle
+            # phase boundaries, checking the old cookie's expected lifetime.
+            nonlocal admin,login_start,login_end
+            assert not JOURNAL.exists(),'Do not reauthenticate a pending transaction.'
+            durable=snapshot();desired=DISABLED.read_bytes() if DISABLED.exists() else None
+            old_now=time.monotonic()
+            assert old_now-login_start<1198 or old_now-login_end>1202,'Fixture boundary too close to legacy absolute expiry for deterministic assertion.'
+            expected=200 if old_now-login_start<1198 else 401
+            old=admin.call('/api/auth/me',status=expected)
+            if expected==200:assert old['role']=='admin'
+            fresh=Client();login_start=time.monotonic();fresh.login('wf-safe-admin','admin',password=admin_password);login_end=time.monotonic()
+            assert fresh.call('/api/auth/me')['role']=='admin' and snapshot()==durable and not JOURNAL.exists()
+            assert (DISABLED.read_bytes() if DISABLED.exists() else None)==desired
+            admin=fresh
+            evidence('legacy fixed-cookie boundary '+label+': old auth '+str(expected)+', fresh fixture admin, no pending or durable state change')
         Client().call(PREFIX+'pending',status=401)
         viewer.call(PREFIX+'pending',status=403)
         viewer.call(PREFIX+'history',status=403)
@@ -1373,6 +1392,7 @@ def setup_and_validate():
         evidence('protected ports, protected rule and invalid input rejected without mutation')
         application_profiles_acceptance(admin,viewer,before)
         single_profile_rule_acceptance(admin,before)
+        fresh_admin_at_boundary('after A2')
         # External UFW edits deliberately use fixed benign disposable test ports.
         # This explicit-source IPv6 projection may omit (v6) beside its port.
         system('ufw','allow','in','proto','tcp','from','2001:db8:31::2','to','::/0','port','18092')
@@ -1421,7 +1441,9 @@ def setup_and_validate():
         expanded_protocol_acceptance(admin,before)
         typed_ports_acceptance(admin,before)
         host_direction_acceptance(admin,before)
+        fresh_admin_at_boundary('after P2A')
         routed_forwarding_acceptance(admin,before)
+        fresh_admin_at_boundary('after P2B')
         # Exact two-part state and actual reachability for independent IPv4/IPv6 rules.
         for f in (4,6):
             for port in (18080,18081):
