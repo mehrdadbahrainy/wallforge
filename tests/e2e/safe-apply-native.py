@@ -337,6 +337,34 @@ def single_profile_rule_acceptance(admin,baseline):
         profile.write_bytes(raw);admin.change('confirm',cid,status=409);admin.change('rollback',cid)
         assert snapshot()==base_with_profile and live()==guarded_live;kernel(r)
         cid=edit(r,'delete');admin.change('apply',cid);admin.change('confirm',cid)
+        # Initially unguarded ordinary pending: external persisted app insertion
+        # and a separate live-only tag may not trigger a destructive reload.
+        # Only disposable operator fixture actions below mutate the external
+        # record and perform explicit console remediation; product never does.
+        for persisted in (True,False):
+            cid=begin(admin,rule(18081));old_after_files=[p.read_bytes() for p in RULEFILES];old_after_live=live()
+            tag="'dapp_WF%20A2%20Native%20TCP'"
+            args=['ufw-user-input','-p','tcp','-s','198.18.0.2/32','-d','198.18.0.1/32','--dport','18080','-m','comment','--comment',tag,'-j','ACCEPT']
+            if persisted:system('ufw','allow','in','from','198.18.0.2/32','to','198.18.0.1/32','app','WF A2 Native TCP')
+            else:system('iptables','-A',*args)
+            drift=live();assert drift!=old_after_live
+            for attempt in (1,2):
+                admin.change('rollback',cid,status=409)
+                marker=json.loads(JOURNAL.read_text());assert marker['unexpectedProfileDrift'] and marker['profileRecoveryOnly']
+                assert snapshot()==baseline and live()==drift
+            # Return the exact pending afterimage, but sticky recovery-only
+            # must prohibit confirm within the original deadline.
+            system('iptables','-D',*args)
+            assert live()==old_after_live
+            for path,data in zip(RULEFILES,old_after_files):path.write_bytes(data)
+            assert [p.read_bytes() for p in RULEFILES]==old_after_files
+            admin.change('confirm',cid,status=409);assert JOURNAL.exists()
+            admin.change('rollback',cid,status=409);assert snapshot()==baseline and live()==old_after_live
+            # Console-only exact canonical durable rule-derived remediation;
+            # no claim about arbitrary external earlier/live-only chains.
+            system('ufw','reload');assert live()==original_live and snapshot()==baseline
+            admin.change('rollback',cid);assert not JOURNAL.exists() and not DISABLED.exists()
+        evidence('unexpected persisted and direct live-only app drift during ordinary pending: repeat durable-only recovery, sticky old-afterimage confirm refused, exact console canonical preimage required')
         # Independent timer must restore exact live and durable profile image.
         cid=begin(admin,r);kernel(r);packet(4,'tcp')
         try:
