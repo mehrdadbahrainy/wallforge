@@ -78,8 +78,8 @@ if (args is ["--session-expiry", var baseUrl, var keys, var certificatePath, var
         using var request = new HttpRequestMessage(HttpMethod.Get, "/api/auth/me");
         request.Headers.Add("Cookie", "__Host-wallforge-session=" + ticket);
         using var response = await client.SendAsync(request);
-        if ((int)response.StatusCode != (expired ? 401 : 200)) throw new Exception("Unexpected ticket expiration result");
-        Console.WriteLine(expired ? "PASS expired protected ticket returns 401" : "PASS unexpired protected ticket returns 200");
+        if ((int)response.StatusCode != 401) throw new Exception("Unregistered cookie accepted");
+        Console.WriteLine(expired ? "PASS expired protected ticket returns 401" : "PASS unregistered unexpired protected ticket returns 401");
     }
     return;
 }

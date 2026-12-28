@@ -1,4 +1,4 @@
-import { fixtureSession, refreshFixtureClock } from './session-test-fixture.mjs';
+import { fixtureSession, refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 let authenticationFixture;
 // Sanctioned synthetic visual/contrast acceptance: no production credentials,
 // host services, or mutations. The HTTP contracts below are fixtures only.
@@ -35,7 +35,7 @@ try {
   if(p.endsWith('/login')){if(deny)return reply(401,{});signed=true;authenticationFixture=fixtureSession('review-admin',role,mode);return reply(200,authenticationFixture);}
   if(p.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(p.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
+  if(p.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));if(p.endsWith('/renew'))return reply(200,authenticationFixture=renewFixtureSession(authenticationFixture));
   if(p.endsWith('/firewall/rules'))return reply(200,ruleSnapshot([ruleRow(1,{port:22,protectedRule:true}),ruleRow(2),ruleRow(3,{action:'deny',port:18080,source:'192.0.2.0/24'}),ruleRow(4,{family:6,port:22,protectedRule:true})]));
   if(p.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules,error:null});
   if(p.endsWith('/users'))return reply(200,{users,groups});

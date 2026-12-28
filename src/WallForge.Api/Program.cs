@@ -27,6 +27,9 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 });
 builder.Services.AddSingleton<LocalAccountStore>();
 builder.Services.AddSingleton<PamAuthenticator>();
+builder.Services.AddSingleton<IAccountStatusVerifier>(services => services.GetRequiredService<PamAuthenticator>());
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<SessionRegistry>();
 builder.Services.AddSingleton<UfwInspector>();
 builder.Services.AddSingleton<HostOverviewInspector>();
 builder.Services.AddSingleton(DeploymentMode.Detect(builder.Configuration["WALLFORGE_DOCKER_LAB_READONLY"], builder.Configuration["WALLFORGE_DOCKER_LAB_WRITABLE"]));
@@ -51,7 +54,13 @@ builder.Services.AddAuthentication("WallForgeCookie").AddCookie("WallForgeCookie
     options.Cookie.SameSite = SameSiteMode.Strict;
     options.Cookie.Path = "/";
     options.SlidingExpiration = false;
-    options.ExpireTimeSpan = SessionMetadata.Lifetime;
+    options.ExpireTimeSpan = SessionRegistry.AbsoluteLifetime;
+    options.Events.OnValidatePrincipal = context =>
+    {
+        var registry = context.HttpContext.RequestServices.GetRequiredService<SessionRegistry>();
+        if (registry.Read(context.Principal, context.Properties) is null) context.RejectPrincipal();
+        return Task.CompletedTask;
+    };
     options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = 401; return Task.CompletedTask; };
     options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = 403; return Task.CompletedTask; };
 });
@@ -111,7 +120,7 @@ app.MapGet("/api/auth/csrf", (HttpContext context, IAntiforgery antiforgery) =>
 
 app.MapPost("/api/auth/login", async (
     HttpContext context, LoginRequest input, IAntiforgery antiforgery,
-    PamAuthenticator pam, LocalAccountStore accounts, AuditStore audit, DeploymentMode mode) =>
+    PamAuthenticator pam, LocalAccountStore accounts, AuditStore audit, DeploymentMode mode, SessionRegistry registry, TimeProvider clock) =>
 {
     if (!await CsrfGuard.ValidAsync(context, antiforgery))
         return Results.BadRequest(new { error = "Invalid request token." });
@@ -123,32 +132,48 @@ app.MapPost("/api/auth/login", async (
         audit.Record("login-denied", "anonymous");
         return Results.Unauthorized();
     }
-    var principal = new ClaimsPrincipal(new ClaimsIdentity(
-        new[] { new Claim(ClaimTypes.Name, input.UserName) }, "WallForgeCookie"));
-    // Cookie ticket timestamps are serialized at whole-second precision.
-    var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-    var properties = new AuthenticationProperties { IssuedUtc = now, ExpiresUtc = now + SessionMetadata.Lifetime, AllowRefresh = false };
-    await context.SignInAsync("WallForgeCookie", principal, properties);
+    // No stale authenticated cookie survives a successful fresh PAM login.
+    var old = await context.AuthenticateAsync("WallForgeCookie");
+    registry.Revoke(old.Principal, old.Properties);
+    role = accounts.GetRole(input.UserName);
+    if (role is null) return Results.Unauthorized();
+    var lease = registry.Create(input.UserName);
+    if (lease is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    await context.SignInAsync("WallForgeCookie", lease.Principal(), lease.Ticket());
     audit.Record("login", input.UserName);
     context.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(new UserSession(input.UserName, role, mode.Name, now, now + SessionMetadata.Lifetime, DateTimeOffset.UtcNow));
+    return Results.Ok(lease.Public(role, mode.Name, clock.GetUtcNow()));
 }).RequireRateLimiting("login");
 
 var session = app.MapGroup("/api").RequireAuthorization();
 session.AddEndpointFilter(SessionRoleFilter.InvokeAsync);
 
-session.MapGet("/auth/me", async (HttpContext context, DeploymentMode mode) =>
+session.MapGet("/auth/me", async (HttpContext context, DeploymentMode mode, SessionRegistry registry, TimeProvider clock) =>
 {
     context.Response.Headers.CacheControl = "no-store";
     var ticket = await context.AuthenticateAsync("WallForgeCookie");
-    var metadata = SessionMetadata.FromTicket(context.User.Identity!.Name!, (string)context.Items["wallforge-role"]!, mode.Name, ticket.Properties, DateTimeOffset.UtcNow);
-    return metadata is null ? Results.Unauthorized() : Results.Ok(metadata);
+    var lease = registry.Read(context.User, ticket.Properties);
+    return lease is null ? Results.Unauthorized() : Results.Ok(lease.Public((string)context.Items["wallforge-role"]!, mode.Name, clock.GetUtcNow()));
 });
 
-session.MapPost("/auth/logout", async (HttpContext context, IAntiforgery antiforgery, AuditStore audit) =>
+session.MapPost("/auth/renew", async (HttpContext context, IAntiforgery antiforgery, DeploymentMode mode, SessionRegistry registry, TimeProvider clock) =>
 {
     if (!await CsrfGuard.ValidAsync(context, antiforgery))
         return Results.BadRequest(new { error = "Invalid request token." });
+    var ticket = await context.AuthenticateAsync("WallForgeCookie");
+    var lease = registry.Renew(context.User, ticket.Properties);
+    if (lease is null) return Results.Unauthorized();
+    // Cookie stays bound to its original handle and absolute ticket lifetime.
+    await context.SignInAsync("WallForgeCookie", lease.Principal(), lease.Ticket());
+    return Results.Ok(lease.Public((string)context.Items["wallforge-role"]!, mode.Name, clock.GetUtcNow()));
+});
+
+session.MapPost("/auth/logout", async (HttpContext context, IAntiforgery antiforgery, AuditStore audit, SessionRegistry registry) =>
+{
+    if (!await CsrfGuard.ValidAsync(context, antiforgery))
+        return Results.BadRequest(new { error = "Invalid request token." });
+    var ticket = await context.AuthenticateAsync("WallForgeCookie");
+    registry.Revoke(context.User, ticket.Properties);
     audit.Record("logout", context.User.Identity!.Name!);
     await context.SignOutAsync("WallForgeCookie");
     return Results.NoContent();
@@ -186,5 +211,5 @@ app.MapFallbackToFile("index.html");
 app.Run();
 
 public sealed record LoginRequest(string UserName, string Password);
-public sealed record UserSession(string UserName, string Role, string Mode, DateTimeOffset IssuedAtUtc, DateTimeOffset ExpiresAtUtc, DateTimeOffset ServerTimeUtc);
+public sealed record UserSession(string UserName, string Role, string Mode, DateTimeOffset IssuedAtUtc, DateTimeOffset ExpiresAtUtc, DateTimeOffset AbsoluteExpiresAtUtc, DateTimeOffset ServerTimeUtc, string Instance);
 public partial class Program { }

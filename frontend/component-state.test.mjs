@@ -1,5 +1,5 @@
 import '@angular/compiler';
-import {fixtureSession,refreshFixtureClock} from './session-test-fixture.mjs';
+import {fixtureSession,refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 import ts from 'typescript';
 import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
@@ -12,7 +12,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-port-input','firewall-rule-inventory'];
+const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-port-input','firewall-rule-inventory'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -342,13 +342,36 @@ try {
     const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
     await app.logout(); assert.equal(app.session(),null); assert.equal(app.inventory(),null); assert.match(app.error(),/trusted HTTPS/);
   });
-  await test('session terminal deadline is absolute; no renewal or stale restoration',async()=>{
+  await test('local idle deadline locks and authoritative rejection ends session',async()=>{
     const lifecycle=new SessionLifecycle(); const user=fixtureSession('fixture','admin','native',50);
     assert.equal(lifecycle.accept(user,performance.now()),true);
-    lifecycle.start(async()=>refreshFixtureClock(user)); await lifecycle.verify();
+    lifecycle.start(async()=>{if(Date.now()>=Date.parse(user.expiresAtUtc))throw new HttpErrorResponse({status:401});return refreshFixtureClock(user);}); await lifecycle.verify();
     assert.equal(lifecycle.session()?.expiresAtUtc,user.expiresAtUtc);
-    await new Promise(r=>setTimeout(r,60)); assert.equal(lifecycle.expireIfDue(),true); assert.equal(lifecycle.session(),null);
+    await new Promise(r=>setTimeout(r,60)); assert.equal(lifecycle.expireIfDue(),true); await new Promise(r=>setTimeout(r,0)); assert.equal(lifecycle.session(),null);
     lifecycle.stop();
+  });
+  await test('warning opens native top layer, ignores duplicate and missing dialog, then closes',()=>{
+    const app=fixture(null);let opened=0,closed=0;
+    app.lifecycle.changes.next('warning');app.dismissWarning();
+    const dialog={open:false,showModal(){this.open=true;opened++;},close(){this.open=false;closed++;}};
+    app.sessionWarning={nativeElement:dialog};
+    app.lifecycle.changes.next('warning');
+    app.lifecycle.changes.next('warning');
+    assert.equal(opened,1);assert.equal(dialog.open,true);
+    app.lifecycle.changes.next('warning-cleared');
+    assert.equal(closed,1);assert.equal(dialog.open,false);
+    app.sessionWarning=undefined;app.lifecycle.changes.next('warning-cleared');app.ngOnDestroy();
+  });
+  await test('registered explicit renewal is a CSRF POST, keeps verified view and original instance',async()=>{
+    const app=fixture(null);const user=fixtureSession();let sent;
+    app.http.get=path=>of(path.endsWith('csrf')?{token:'bound'}:path.endsWith('/me')?user:path.endsWith('audit')?[]:{});
+    app.http.post=(...args)=>{sent=args;return of(renewFixtureSession(user));};
+    await app.ngOnInit();app.go('firewall');
+    await app.lifecycle.renew();
+    assert.equal(sent[0],'/api/auth/renew');assert.deepEqual(sent[1],{});assert.equal(sent[2].headers['X-WallForge-CSRF'],'bound');
+    assert.equal(sent[2].withCredentials,true);assert.equal(app.currentView(),'firewall');
+    assert.equal(app.lifecycle.verified(),true);assert.equal(app.session().instance,user.instance);
+    app.ngOnDestroy();
   });
   await test('session verification locks on network failure then restores only same identity',async()=>{
     const app=fixture(null); const session=app.session(); let response=async()=>{throw new Error('offline');};

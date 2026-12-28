@@ -172,3 +172,6 @@ footer{margin-top:16px;padding:16px 0;color:var(--subtle);font-size:.8rem;border
 }
 @media(max-width:360px){.metrics{grid-template-columns:1fr}.brand-logo{width:116px}.account-name{max-width:66px}.environment{padding:5px 8px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important}}
+
+.session-dialog{color:var(--text);max-height:90dvh}
+.session-dialog::backdrop{background:#07111bc9}

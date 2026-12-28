@@ -7,7 +7,7 @@ import { SafeApplyComponent } from './safe-apply.component';
 import { SafeApplyHistoryComponent } from './safe-apply-history.component';
 import { ServiceManagementComponent } from './service-management.component';
 import { LocalInventoryComponent } from './local-inventory.component';
-import { HostOverviewComponent } from './host-overview.component';
+import { HostSummaryComponent } from './host-summary.component';
 import { RecentActivityComponent } from './recent-activity.component';
 
 interface Firewall { available: boolean; status: string; rules: string[]; error: string | null; }
@@ -20,7 +20,7 @@ type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services';
 @Component({
   selector: 'wf-root',
   standalone: true,
-  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostOverviewComponent],
+  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostSummaryComponent],
   templateUrl: './app.component.html'
 })
 export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
@@ -36,11 +36,18 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
   readonly loginPassword = signal('');
   protected csrf = '';
   @ViewChild('mainContent') private mainContent?: ElementRef<HTMLElement>;
+  @ViewChild('sessionWarning', {static:true}) private sessionWarning?: ElementRef<HTMLDialogElement>;
   private resetMainScroll = false;
 
   private readonly subscription: Subscription;
   constructor(private readonly http: HttpClient, protected readonly lifecycle: SessionLifecycle) {
     this.subscription = lifecycle.changes.subscribe(event => {
+      if (event === 'warning' || event === 'warning-cleared') {
+        const dialog = this.sessionWarning?.nativeElement;
+        if (event === 'warning' && dialog && !dialog.open) dialog.showModal();
+        else if (event === 'warning-cleared') this.dismissWarning();
+        return;
+      }
       if (event === 'restored') { void this.refresh(); return; }
       this.clearHostState();
       if (event === 'ended') {
@@ -55,8 +62,12 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
     return firstValueFrom(this.http.get<Session>('/api/auth/me', { withCredentials: true }).pipe(timeout({first:5000})));
   }
 
+  private renewSession(): Promise<Session> {
+    return firstValueFrom(this.http.post<Session>('/api/auth/renew', {},
+      {headers: {'X-WallForge-CSRF': this.csrf}, withCredentials:true}).pipe(timeout({first:5000})));
+  }
   async ngOnInit(): Promise<void> {
-    this.lifecycle.start(() => this.readSession());
+    this.lifecycle.start(() => this.readSession(), () => this.renewSession());
     await this.ensureCsrf();
     await this.checkSession();
     this.loading.set(false);
@@ -154,6 +165,7 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
     this.resetMainScroll = true;
     this.currentView.set(view);
   }
+  dismissWarning(): void { this.sessionWarning?.nativeElement.close(); }
   ngAfterViewChecked(): void {
     // Reset after Angular has replaced the selected view, not against stale content.
     if (!this.resetMainScroll) return;

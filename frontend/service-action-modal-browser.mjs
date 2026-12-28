@@ -1,5 +1,5 @@
 // Built Chromium, deterministic HTTP fixtures only; no real service or package mutations.
-import {fixtureSession,refreshFixtureClock} from './session-test-fixture.mjs';
+import {fixtureSession,refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -21,7 +21,7 @@ try{
   if(path.endsWith('/login')){signed=true;auth=fixtureSession('fixture',role,mode);return reply(200,auth);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(auth));
+  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(auth));if(path.endsWith('/renew'))return reply(200,auth=renewFixtureSession(auth));
   if(path.endsWith('/services/inventory'))return reply(200,{units:mode==='native'?units:units.map(u=>({...u,actions:[]})),catalog,readOnly:mode!=='native'});
   if(path.endsWith('/packages/job'))return reply(200,{jobId:null,state:'none',changes:[],startedAtUtc:null,finishedAtUtc:null,error:null});
   if(path.endsWith('/services/action')){

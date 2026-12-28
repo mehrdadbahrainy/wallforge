@@ -16,6 +16,16 @@ This page retains the actual v0.1 read-only model. v0.2 adds a separate root-own
 5. UFW inspector: another fixed, no-shell subprocess `sudo -n /usr/bin/timeout --signal=TERM --kill-after=1s 6s /usr/sbin/ufw status numbered`, controlled by exact argument-matched sudoers policy. The role cannot run any other sudo command. The command accepts no browser-provided arguments.
 6. Journald: receives structured audit event names/actors, not passwords. Bounded UI audit buffer is ephemeral.
 
+## Unpublished 0.3.9 session-only successor (#81)
+The [session candidate](SESSION_IDLE_CANDIDATE.md) adds server-authoritative
+bounded idle renewal with an unchanged 8-hour cap and no background extension.
+The fixed argument-exact PAM helper checks active account/lock status on
+protected requests without exposing hashes or adding sudo privileges. Observed
+account lock or unauthorized role revokes the active lease; unavailable status
+fails closed without falsely asserting lock. No browser-stored credentials,
+refresh-token flow or public/production qualification is introduced. The
+historical fixed-expiry notes below describe prior versions, not this draft.
+
 ## Historical v0.1 authentication/session invariants
 
 - No independently stored passwords. PAM is authoritative on login.

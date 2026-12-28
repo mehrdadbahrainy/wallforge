@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: unpublished local v0.3.7 experimental UFW P1 selector candidate, integrated qualification pending; prior v0.3.6 locally verified in isolated Windows; prior v0.3.5 verified in isolated Windows and native Ubuntu; prior v0.3.4 accepted in a fresh isolated Windows lab; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
+> Current source: unpublished local 0.3.9 session-only draft (#81) based on accepted local 0.3.7 P1, full qualification pending. Separate 0.3.8 P2A development is not integrated in this branch. Latest published stable remains v0.3.0. No production use, publication or current local replacement. [Session scope and gates](docs/SESSION_IDLE_CANDIDATE.md).
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -15,7 +15,7 @@ WallForge is an early-stage, open-source web application for **safe Ubuntu firew
 > Not independently security audited. Use a recoverable Ubuntu host and trusted access only. The API listens on loopback HTTPS; never expose it directly on the Internet.
 
 ## Unreleased UFW development
-P1 [typed source/destination numeric TCP/UDP selector sets](docs/UFW_CAPABILITIES.md) (#70) is paired in the 0.3.7 local candidate after P0. Existing public release and deployed candidates are unchanged. Expanded selectors require the qualified UFW package, preserve management/SSH protection and Safe Apply recovery; combined P1 UI and installed Windows qualification is pending. No arbitrary rule strings, named services, interface/route or framework mutation.
+P1 [typed source/destination numeric TCP/UDP selector sets](docs/UFW_CAPABILITIES.md) (#70) is paired in the 0.3.7 local candidate after P0. Existing public release and deployed candidates are unchanged. Expanded selectors require the qualified UFW package, preserve management/SSH protection and Safe Apply recovery; combined P1 was accepted in the isolated local Windows lab; new session draft qualification remains pending. No arbitrary rule strings, named services, interface/route or framework mutation.
 
 ## Architecture
 

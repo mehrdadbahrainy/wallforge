@@ -1,4 +1,4 @@
-import { fixtureSession, refreshFixtureClock } from './session-test-fixture.mjs';
+import { fixtureSession, refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 let authenticationFixture;
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -24,7 +24,7 @@ try{
   if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
+  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));if(path.endsWith('/renew'))return reply(200,authenticationFixture=renewFixtureSession(authenticationFixture));
   if(path.endsWith('/firewall/rules'))return reply(200,ruleSnapshot([ruleRow(1,{port:22,protectedRule:true}),ruleRow(2,{port:8080})]));
   if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:pending?after:before,error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});

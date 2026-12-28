@@ -1,5 +1,5 @@
 // Built Chromium with deterministic read-only broker responses; no actual mutations.
-import {fixtureSession,refreshFixtureClock} from './session-test-fixture.mjs';
+import {fixtureSession,refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -24,7 +24,7 @@ try{
   if(path.endsWith('/login')){signed=true;auth=fixtureSession('fixture','admin','native');return reply(200,auth);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(auth));
+  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(auth));if(path.endsWith('/renew'))return reply(200,auth=renewFixtureSession(auth));
   if(route.request().method()!=='GET'){nonAuthPosts++;return reply(403,{});}
   if(path.endsWith('/firewall/changes/history')){reads++;
     if(mode==='unknown')return reply(409,{error:'Unrelated conflict'});

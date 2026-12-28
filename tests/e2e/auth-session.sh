@@ -37,6 +37,7 @@ api_pid=$!
 cleanup() {
   kill "$api_pid" 2>/dev/null || true
   rm -f "$admin_jar" "$viewer_jar" /tmp/wallforge-ci.key /tmp/wallforge-ci.crt
+  if [[ -n "${old_cookie:-}" ]]; then rm -f "$old_cookie"; fi
   sudo rm -f /tmp/wallforge-ci.pfx
 }
 trap cleanup EXIT
@@ -91,11 +92,52 @@ test "$(http_code -b "$admin_jar" -X POST "$base/api/auth/logout" \
   -H "X-WallForge-CSRF: $csrf" -H 'Content-Type: application/json' --data '{}')" = "400"
 echo "PASS sensitive responses are not cached and pre-login CSRF is rejected"
 echo "PASS admin HTTPS authentication and read-only host views; mutations blocked"
+# Genuine PAM session; passive GETs do not extend, CSRF POST does, old handle
+# remains valid only until server-side revocation, with the original 8h cap.
+admin_live_csrf="$(csrf_token "$admin_jar")"
+old_cookie="$(mktemp)"
+cp "$admin_jar" "$old_cookie"
+test "$(http_code -b "$admin_jar" -X POST "$base/api/auth/renew" -H 'Content-Type: application/json' --data '{}')" = "400"
+test "$(http_code -b "$admin_jar" -X POST "$base/api/auth/renew" -H "X-WallForge-CSRF: $admin_live_csrf" -H 'Origin: https://wrong.invalid' --data '{}')" = "400"
+sleep 16
+passive_me="$(curl -fsSk -b "$admin_jar" "$base/api/auth/me")"
+renewed_me="$(curl -fsSk -b "$admin_jar" -c "$admin_jar" -X POST "$base/api/auth/renew" -H 'Content-Type: application/json' -H "X-WallForge-CSRF: $admin_live_csrf" --data '{}')"
+other_me="$(curl -fsSk -b "$old_cookie" "$base/api/auth/me")"
+python3 - "$admin_me" "$passive_me" "$renewed_me" "$other_me" <<'PYSESSION'
+import json,sys,datetime
+a,p,r,o=map(json.loads,sys.argv[1:])
+assert a['expiresAtUtc']==p['expiresAtUtc']
+assert r['expiresAtUtc']>p['expiresAtUtc'] and r['expiresAtUtc']==o['expiresAtUtc']
+assert r['absoluteExpiresAtUtc']==a['absoluteExpiresAtUtc'] and r['instance']==a['instance']==o['instance']
+dt=datetime.datetime.fromisoformat
+assert (dt(a['absoluteExpiresAtUtc'])-dt(a['issuedAtUtc'])).total_seconds()==8*3600
+PYSESSION
+echo "PASS genuine PAM session idle renewal, CSRF, same-lease other tab and unchanged absolute cap"
+
 
 sudo gpasswd -d wf-ci-admin wallforge-admin >/dev/null
 test "$(http_code -b "$admin_jar" "$base/api/auth/me")" = "401"
 sudo usermod -aG wallforge-admin wf-ci-admin
 echo "PASS mid-session group revocation"
+test "$(http_code -b "$old_cookie" "$base/api/auth/me")" = "401"
+rm -f "$old_cookie"
+login_admin() {
+  local csrf="$(csrf_token "$admin_jar")"
+  test "$(http_code -b "$admin_jar" -c "$admin_jar" -X POST "$base/api/auth/login" -H 'Content-Type: application/json' -H "X-WallForge-CSRF: $csrf" --data "{\"userName\":\"wf-ci-admin\",\"password\":\"$password\"}")" = "200"
+}
+login_admin
+sudo usermod --lock wf-ci-admin
+test "$(http_code -b "$admin_jar" "$base/api/auth/me")" = "401"
+sudo usermod --unlock wf-ci-admin
+test "$(http_code -b "$admin_jar" "$base/api/auth/me")" = "401"
+echo "PASS active password lock revokes cookie permanently, unlock does not revive it"
+login_admin
+sudo usermod --expiredate 1 wf-ci-admin
+test "$(http_code -b "$admin_jar" "$base/api/auth/me")" = "401"
+sudo usermod --expiredate -1 wf-ci-admin
+test "$(http_code -b "$admin_jar" "$base/api/auth/me")" = "401"
+echo "PASS active account expiry revokes cookie permanently"
+
 
 viewer_csrf="$(csrf_token "$viewer_jar")"
 status="$(http_code -b "$viewer_jar" -c "$viewer_jar" \

@@ -1,7 +1,9 @@
 /*
  * WallForge PAM verifier — fixed-purpose root helper for Ubuntu.
  * Input on stdin: uint16 BE username length, uint16 BE password length,
- * then exact username/password UTF-8 byte sequences. Output: ASCII '1' or '0'.
+ * then exact username/password UTF-8 byte sequences. A zero password length
+ * requests only account status (no authentication performed); the API's login
+ * path rejects empty passwords. Output: ASCII '1' or '0' only.
  *
  * Must be root-owned and invoked only through the argument-exact sudoers rule.
  * Never grant a shell or a wildcard sudo privilege to wallforge-api.
@@ -12,6 +14,7 @@
 #include <sys/resource.h>
 #include <sys/types.h>
 #include <pwd.h>
+#include <shadow.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -81,6 +84,18 @@ fail:
     return PAM_CONV_ERR;
 }
 
+/* Status checks never answer a PAM authentication prompt. */
+static int account_conversation(int n, const struct pam_message **messages,
+                                struct pam_response **responses, void *context) {
+    (void)context;
+    if (n <= 0 || n > 8 || !messages || !responses) return PAM_CONV_ERR;
+    for (int i = 0; i < n; ++i)
+        if (!messages[i] || (messages[i]->msg_style != PAM_TEXT_INFO &&
+                            messages[i]->msg_style != PAM_ERROR_MSG)) return PAM_CONV_ERR;
+    *responses = calloc((size_t)n, sizeof(**responses));
+    return *responses ? PAM_SUCCESS : PAM_BUF_ERR;
+}
+
 int main(void) {
     char username[USER_MAX + 1] = {0};
     char password[PASS_MAX + 1] = {0};
@@ -99,15 +114,33 @@ int main(void) {
     if (read_exact(STDIN_FILENO, header, sizeof(header)) != 0) goto end;
     size_t user_length = (size_t)header[0] * 256U + header[1];
     size_t pass_length = (size_t)header[2] * 256U + header[3];
-    if (user_length == 0 || user_length > USER_MAX || pass_length == 0 || pass_length > PASS_MAX) goto end;
+    if (user_length == 0 || user_length > USER_MAX || pass_length > PASS_MAX) goto end;
     if (read_exact(STDIN_FILENO, username, user_length) != 0 ||
         read_exact(STDIN_FILENO, password, pass_length) != 0) goto end;
+    unsigned char trailing;
+    ssize_t extra;
+    do { extra = read(STDIN_FILENO, &trailing, 1); } while (extra < 0 && errno == EINTR);
+    if (extra != 0) goto end;
     username[user_length] = '\0';
     password[pass_length] = '\0';
     if (strlen(username) != user_length || strlen(password) != pass_length) goto end;
     if (!valid_user(username, user_length)) goto end;
     struct passwd *entry = getpwnam(username);
     if (!entry || entry->pw_uid < 1000 || entry->pw_uid == 65534) goto end;
+
+    /* pam_acct_mgmt alone can accept a password-locked account. Explicitly
+       deny absent, empty or locked local shadow entries, exposing no hash. */
+    if (pass_length == 0) {
+        struct spwd *shadow = getspnam(username);
+        if (!shadow || !shadow->sp_pwdp || !shadow->sp_pwdp[0] ||
+            shadow->sp_pwdp[0] == '!' || shadow->sp_pwdp[0] == '*') goto end;
+        struct pam_conv account_conv = {account_conversation, NULL};
+        pam_status = pam_start("wallforge", username, &account_conv, &handle);
+        if (pam_status != PAM_SUCCESS || !handle) goto end;
+        pam_status = pam_acct_mgmt(handle, PAM_SILENT);
+        if (pam_status == PAM_SUCCESS) result = '1';
+        goto end;
+    }
 
     struct pam_conv conv = {conversation, password};
     pam_status = pam_start("wallforge", username, &conv, &handle);
