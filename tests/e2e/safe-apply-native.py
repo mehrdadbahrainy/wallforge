@@ -253,6 +253,181 @@ def application_profiles_acceptance(admin,viewer,baseline):
     assert snapshot()==baseline and live()==original_live and config()==original_config and not JOURNAL.exists() and not DISABLED.exists()
 
 
+def application_profile_write_native_probe(admin,baseline):
+    """Test-only exact vendor semantics. Never an API/profile write feature.
+    This runs solely in the disposable native VM; restores all fixture state."""
+    assert os.geteuid()==0 and os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1'
+    assert system('hostname').stdout.strip()=='wf-native'
+    assert system('systemd-detect-virt').stdout.strip() in ('kvm','qemu')
+    assert system('dpkg-query','-W','-f=${Version}','ufw').stdout.strip()=='0.36.2-6'
+    import ipaddress,select,shlex
+    directory=pathlib.Path('/etc/ufw/applications.d')
+    fixture=directory/'wf-a2-native-probe'
+    assert not fixture.exists() and not fixture.is_symlink() and not JOURNAL.exists() and not DISABLED.exists()
+    nss=pathlib.Path('/etc/nsswitch.conf');original_nss=nss.read_bytes()
+    qualified_nss,count=re.subn(rb'(?m)^[ \t]*services[ \t]*:[^\r\n]*',b'services: files',original_nss)
+    assert count==1
+    def profile_bytes(tcp=18080,udp=18080):
+        return f'[WF A2 Probe TCP]\ntitle=Native TCP probe\ndescription=Disposable fixture only\nports={tcp}/tcp\n[WF A2 Probe UDP]\ntitle=Native UDP probe\ndescription=Disposable fixture only\nports={udp}/udp\n'.encode()
+    original_files={p:p.read_bytes() for p in RULEFILES}
+    original_live=[system('iptables','-S').stdout,system('ip6tables','-S').stdout]
+    original_routes=[system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]
+    original_config=[pathlib.Path(p).read_bytes() for p in ('/etc/default/ufw','/etc/ufw/ufw.conf','/etc/ufw/sysctl.conf')]
+    original_stock=observe_route_stock_live()
+    assert original_stock==ROUTE_STOCK_LIVE
+    udp_server="""import socket,sys
+s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM)
+s.bind((sys.argv[2],int(sys.argv[3])))
+print('ready',flush=True)
+while True:
+ data,address=s.recvfrom(1024)
+ s.sendto(data,address)
+"""
+    udp_client="""import socket,sys
+s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM)
+s.settimeout(1.5)
+s.sendto(b'wf-a2-probe',(sys.argv[2],int(sys.argv[3])))
+assert s.recvfrom(1024)[0]==b'wf-a2-probe'
+"""
+    procs=[];observations=[]
+    def live():return [system('iptables','-S').stdout,system('ip6tables','-S').stdout]
+    def locate(name,host):
+        return [(i,line) for i,line in enumerate(admin.rules(),1) if name in line and host in line]
+    def packet(f,af,host,proto,port):
+        if proto=='tcp':return probe(f,port)
+        x=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(af),host,str(port),check=False)
+        assert x.returncode==0 or ('TimeoutError' in x.stderr or 'ConnectionRefusedError' in x.stderr),x.stderr
+        return x.returncode==0
+    def app_tuple(text,name):
+        tag=name.replace(' ','%20')
+        entries=[l[len('### tuple ### '):].split() for l in text.splitlines() if l.startswith('### tuple ### ') and (' '+tag+' - ') in l]
+        return entries
+    def verify_tuple(f,src,dst,name,proto,action,text=None):
+        data=RULEFILES[0 if f==4 else 1].read_text() if text is None else text
+        entries=app_tuple(data,name)
+        assert len(entries)==1,(f,name,entries)
+        t=entries[0]
+        assert len(t)==9 and t[:3]==[action,proto,'18080'] and t[4]=='any' and t[6:]==[name.replace(' ','%20'),'-','in'],t
+        assert ipaddress.ip_network(t[3],strict=False)==ipaddress.ip_network(dst,strict=False) and ipaddress.ip_network(t[5],strict=False)==ipaddress.ip_network(src,strict=False),t
+        return t
+    def verify_kernel(f,src,dst,name,proto,action):
+        binary='iptables' if f==4 else 'ip6tables';chain=('ufw' if f==4 else 'ufw6')+'-user-input'
+        expected='dapp_'+name.replace(' ','%20')
+        lines=[l for l in system(binary,'-S',chain).stdout.splitlines() if expected in l]
+        assert len(lines)==1,lines
+        tokens=shlex.split(lines[0])
+        assert tokens[:2]==['-A',chain] and tokens.count('--comment')==1
+        tag=tokens[tokens.index('--comment')+1]
+        assert tag in (expected,"'"+expected+"'"),(tag,lines)
+        target={'allow':'ACCEPT','deny':'DROP','reject':'REJECT'}[action]
+        base=[binary,'-C',chain,'-p',proto,'-d',dst,'--dport','18080','-s',src,'-j',target]
+        if action=='reject' and proto=='tcp':base+=['--reject-with','tcp-reset']
+        # Known exact vendor candidate tag forms only; no raw output execution.
+        checks={t:system(*base,'-m','comment','--comment',t,check=False).returncode for t in (expected,"'"+expected+"'")}
+        assert checks[tag]==0 and all(v==1 for t,v in checks.items() if t!=tag),(checks,lines)
+        return dict(tag=tag,kernel=lines[0],checks=checks)
+    try:
+        nss.write_bytes(qualified_nss);fixture.write_bytes(profile_bytes());fixture.chmod(0o644)
+        catalogue=admin.call('/api/host/firewall/application-profiles')
+        assert catalogue['available']
+        for name in ('WF A2 Probe TCP','WF A2 Probe UDP'):
+            row=next(x for x in catalogue['items'] if x['name']==name)
+            assert row['available'] and not row['manageable'] and len(row['numericExpansion'])==1 and row['definitionSha256']
+        for f,af,src,dst,host in ((4,socket.AF_INET,'198.18.0.2/32','198.18.0.1/32','198.18.0.1'),
+                                   (6,socket.AF_INET6,'2001:db8:31::2/128','2001:db8:31::1/128','2001:db8:31::1')):
+            for port in (18080,18081,18082):
+                proc=subprocess.Popen(['python3','-u','-c',udp_server,str(af),host,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);procs.append(proc)
+                ready,_,_=select.select([proc.stdout],[],[],5)
+                assert ready and proc.stdout.readline().strip()=='ready'
+            for proto in ('tcp','udp'):
+                name='WF A2 Probe '+proto.upper()
+                assert not packet(f,af,host,proto,18080) and not packet(f,af,host,proto,18081)
+                argv=['allow','in','from',src,'to',dst,'app',name]
+                dry=system('ufw','--dry-run',*argv).stdout
+                verify_tuple(f,src,dst,name,proto,'allow',dry)
+                system('ufw',*argv)
+                assert len(locate(name,host))==1
+                verify_tuple(f,src,dst,name,proto,'allow')
+                assert not app_tuple(RULEFILES[1 if f==4 else 0].read_text(),name)
+                incremental=verify_kernel(f,src,dst,name,proto,'allow')
+                assert packet(f,af,host,proto,18080) and not packet(f,af,host,proto,18081)
+                saved=snapshot()
+                system('ufw','reload')
+                assert snapshot()==saved
+                reloaded=verify_kernel(f,src,dst,name,proto,'allow')
+                assert packet(f,af,host,proto,18080) and not packet(f,af,host,proto,18081)
+                observations.append(dict(family=f,protocol=proto,action='allow',incremental=incremental,reloaded=reloaded,
+                                         sameTag=incremental['tag']==reloaded['tag'],sameKernel=incremental['kernel']==reloaded['kernel']))
+                print(json.dumps(dict(applicationProfileTagObservation=observations[-1])),flush=True)
+                # Definition drift without app update must not change the
+                # persisted numerical selector or implicitly update traffic.
+                fixture.write_bytes(profile_bytes(tcp=18081 if proto=='tcp' else 18080,udp=18081 if proto=='udp' else 18080))
+                drift=admin.call('/api/host/firewall/application-profiles')
+                assert next(x for x in drift['items'] if x['name']==name)['definitionSha256']!=next(x for x in catalogue['items'] if x['name']==name)['definitionSha256']
+                assert snapshot()==saved and packet(f,af,host,proto,18080) and not packet(f,af,host,proto,18081)
+                drift_reload=system('ufw','reload',check=False)
+                print(json.dumps(dict(applicationProfileDriftReload=dict(family=f,protocol=proto,returncode=drift_reload.returncode,output=drift_reload.stdout,stderr=drift_reload.stderr))),flush=True)
+                assert drift_reload.returncode==0,(drift_reload.stdout,drift_reload.stderr)
+                verify_tuple(f,src,dst,name,proto,'allow')
+                after_definition_drift=verify_kernel(f,src,dst,name,proto,'allow')
+                assert snapshot()==saved and packet(f,af,host,proto,18080) and not packet(f,af,host,proto,18081)
+                fixture.unlink()
+                missing=admin.call('/api/host/firewall/application-profiles')
+                assert not any(x['name']==name for x in missing['items'])
+                missing_reload=system('ufw','reload',check=False)
+                print(json.dumps(dict(applicationProfileMissingReload=dict(family=f,protocol=proto,returncode=missing_reload.returncode,output=missing_reload.stdout,stderr=missing_reload.stderr))),flush=True)
+                assert missing_reload.returncode==0,(missing_reload.stdout,missing_reload.stderr)
+                verify_tuple(f,src,dst,name,proto,'allow')
+                after_missing=verify_kernel(f,src,dst,name,proto,'allow')
+                assert snapshot()==saved and packet(f,af,host,proto,18080)
+                fixture.write_bytes(profile_bytes());fixture.chmod(0o644)
+                observations[-1].update(definitionDriftReload=after_definition_drift,missingDefinitionReload=after_missing)
+                # Prove non-tail numbered delete/insert order does not affect
+                # distinct plain sibling or another family in this narrow case.
+                tail=['allow','in','proto',proto,'from',src,'to',dst,'port','18082']
+                system('ufw',*tail);assert packet(f,af,host,proto,18082)
+                app_index=locate(name,host)[0][0]
+                tail_index=next(i for i,line in enumerate(admin.rules(),1) if '18082/'+proto in line and host in line)
+                assert app_index<tail_index
+                for action in ('deny','reject'):
+                    system('ufw','--force','delete',str(app_index))
+                    assert not locate(name,host) and packet(f,af,host,proto,18082)
+                    system('ufw','insert',str(app_index),action,'in','from',src,'to',dst,'app',name)
+                    assert locate(name,host)[0][0]==app_index and len(locate(name,host))==1
+                    verify_tuple(f,src,dst,name,proto,action)
+                    inserted=verify_kernel(f,src,dst,name,proto,action)
+                    assert not packet(f,af,host,proto,18080) and packet(f,af,host,proto,18082)
+                    saved_action=snapshot();system('ufw','reload');assert snapshot()==saved_action
+                    after_reload=verify_kernel(f,src,dst,name,proto,action)
+                    assert not packet(f,af,host,proto,18080) and packet(f,af,host,proto,18082)
+                    observations.append(dict(family=f,protocol=proto,action=action,inserted=inserted,reloaded=after_reload,
+                                             sameTag=inserted['tag']==after_reload['tag'],sameKernel=inserted['kernel']==after_reload['kernel']))
+                    print(json.dumps(dict(applicationProfileTagObservation=observations[-1])),flush=True)
+                system('ufw','--force','delete',str(app_index))
+                tail_index=next(i for i,line in enumerate(admin.rules(),1) if '18082/'+proto in line and host in line)
+                system('ufw','--force','delete',str(tail_index))
+                assert snapshot()==baseline and live()==original_live and not packet(f,af,host,proto,18080)
+        print(json.dumps(dict(applicationProfileNativeProbe=observations)),flush=True)
+        assert len(observations)==12
+        evidence('test-only native single-component destination application profile actual both-family TCP/UDP allow/deny/reject, exact one-row/tuple, incremental/insert/reload kernel tag observations, definition drift/missing, packet/order and baseline restoration (no product write feature)')
+    finally:
+        try:
+            if snapshot()!=baseline or live()!=original_live:
+                # Restore only this disposable fixture's known original rule
+                # files after any failed assertion, preserving SSH baseline.
+                if not fixture.exists():fixture.write_bytes(profile_bytes());fixture.chmod(0o644)
+                for path,raw in original_files.items():path.write_bytes(raw)
+                system('ufw','reload')
+        finally:
+            fixture.unlink(missing_ok=True)
+            nss.write_bytes(original_nss)
+            for proc in procs:proc.terminate();proc.wait(timeout=10)
+    assert snapshot()==baseline and live()==original_live and nss.read_bytes()==original_nss
+    assert [system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]==original_routes
+    assert [pathlib.Path(p).read_bytes() for p in ('/etc/default/ufw','/etc/ufw/ufw.conf','/etc/ufw/sysctl.conf')]==original_config
+    assert observe_route_stock_live()==original_stock and not JOURNAL.exists() and not DISABLED.exists()
+
+
 def expanded_protocol_acceptance(admin,baseline):
     # Only disposable isolated native fixture. No framework/profile/global policy changes.
     caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
@@ -1209,7 +1384,7 @@ def setup_and_validate():
     processes=network_setup();retain_boot_route=False
     try:
         before=snapshot();assert not probe() and not probe(6);evidence('real IPv4 and IPv6 ingress blocked initially')
-        admin=Client();admin.login('wf-safe-admin','admin');viewer=Client();viewer.login('wf-safe-view','viewer')
+        admin=Client();admin_password=admin.login('wf-safe-admin','admin');viewer=Client();viewer.login('wf-safe-view','viewer')
         Client().call(PREFIX+'pending',status=401)
         viewer.call(PREFIX+'pending',status=403)
         viewer.call(PREFIX+'history',status=403)
@@ -1236,6 +1411,10 @@ def setup_and_validate():
         admin.preview(None,'delete',1,status=409);assert snapshot()==before
         evidence('protected ports, protected rule and invalid input rejected without mutation')
         application_profiles_acceptance(admin,viewer,before)
+        application_profile_write_native_probe(admin,before)
+        # Preserve the product's existing 20-minute session policy: fresh PAM
+        # login for the remaining long native regression, no timeout bypass.
+        admin=Client();admin.login('wf-safe-admin','admin',password=admin_password)
         # External UFW edits deliberately use fixed benign disposable test ports.
         # This explicit-source IPv6 projection may omit (v6) beside its port.
         system('ufw','allow','in','proto','tcp','from','2001:db8:31::2','to','::/0','port','18092')
