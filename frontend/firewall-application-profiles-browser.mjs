@@ -6,6 +6,8 @@ import {resolve,extname,sep} from 'node:path';
 import {fixtureSession,refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 import {ruleSnapshot,ruleRow} from './firewall-fixture.mjs';
 const fixture=JSON.parse(await readFile('application-profile-fixture.json','utf8'));
+const detailsFixture=JSON.parse(await readFile('status-details-fixture.json','utf8'));
+let detailsReads=0,holdDetails=false,releaseDetails;
 const root=resolve('dist/wallforge/browser'),types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'};
 const server=createServer(async(req,res)=>{try{
  const p=resolve(root,'.'+new URL(req.url,'http://localhost').pathname);if(p!==root&&!p.startsWith(root+sep))throw Error('outside');
@@ -24,6 +26,7 @@ try{
   if(path.endsWith('/logout')){auth=false;return route.fulfill({status:204});}
   if(!auth)return reply(401,{});if(path.endsWith('/me'))return reply(200,refreshFixtureClock(session));
   if(path.endsWith('/renew'))return reply(200,session=renewFixtureSession(session));
+  if(path.endsWith('/firewall/status-details')){assert.equal(method,'GET');assert.equal(url.search,'');assert.equal(req.postData(),null);detailsReads++;if(holdDetails)await new Promise(r=>releaseDetails=r);return reply(200,detailsFixture.active);}
   if(path.endsWith('/firewall/application-profiles')){
    assert.equal(role,'admin');assert.ok(['native','docker-writable-lab'].includes(mode));assert.equal(method,'GET');assert.equal(url.search,'');assert.equal(req.postData(),null);calls.push({kind,path,method});
    if(kind==='busy')return reply(409,{error:'Another firewall request is in progress.'});
@@ -35,7 +38,7 @@ try{
    if(kind==='contradictoryProtection')return reply(200,{...fixture.protectionUnavailable,protectedPorts:[22,5443]});
    if(kind==='dockerFalse'){const d=fixture.dockerQualified;return reply(200,{...d,protectedPorts:[22,5443],items:d.items.map(r=>r.name==='WF Docker Management'?{...r,reasons:[],available:true}:r)});}
 
-   if(kind==='delayed'){await new Promise(r=>releaseRead=r);try{return await reply(200,fixture.qualified);}catch{return;}}
+   if(kind==='delayed'){await new Promise(r=>releaseRead=r);try{return await reply(200,mode==='docker-writable-lab'?fixture.dockerQualified:fixture.qualified);}catch{return;}}
    return reply(200,fixture[kind]);
   }
   if(path.endsWith('/firewall/rules')){ruleReads++;if(delayRules)await new Promise(r=>releaseRules=r);return reply(200,ruleSnapshot([ruleRow(1,{port:22,protectedRule:true})]));}
@@ -92,6 +95,12 @@ try{
  kind='qualified';await button('Browse installed profiles').click();await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);
  await refresh('dockerFalse');await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);
  await refresh('dockerQualified');await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();await search.fill('WF Docker Management');await region.getByText('Contains SSH/management port',{exact:true}).waitFor();await region.getByText('Unavailable',{exact:true}).waitFor();assert.equal(calls.length,beforeRole+3);
- assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
+ // Two explicit sibling reads, both directions, no overlap or replay.
+ const detailsPanel=page.locator('.ufw-status-details'),detailsButton=()=>detailsPanel.getByRole('button',{name:/^(Read|Refresh) status details$/});
+ const refreshProfiles=()=>button('Refresh installed profiles');
+ const peerBlocked=async(control)=>{await control.waitFor();assert.equal(await control.isDisabled(),true);await control.evaluate(e=>e.dispatchEvent(new MouseEvent('click',{bubbles:true})));};
+ let a1Before=calls.length,d1Before=detailsReads;holdDetails=true;releaseDetails=undefined;await detailsButton().click();await detailsPanel.getByText('Reading trusted UFW status details…',{exact:true}).waitFor();await peerBlocked(refreshProfiles());assert.equal(calls.length,a1Before);assert.equal(detailsReads,d1Before+1);assert.ok(releaseDetails);holdDetails=false;releaseDetails();await detailsPanel.getByText(/Snapshot received/).waitFor();kind='dockerQualified';await refreshProfiles().click();await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();assert.equal(calls.length,a1Before+1);assert.equal(detailsReads,d1Before+1);
+ await detailsPanel.getByText('Refresh cooldown: please wait.').waitFor({state:'hidden',timeout:6000});a1Before=calls.length;d1Before=detailsReads;kind='delayed';releaseRead=undefined;await refreshProfiles().click();await panel.getByText('Reading trusted local application profile definitions…',{exact:true}).waitFor();await peerBlocked(detailsButton());assert.equal(detailsReads,d1Before);assert.equal(calls.length,a1Before+1);assert.ok(releaseRead);releaseRead();await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();await detailsButton().click();await detailsPanel.getByText(/Snapshot received/).waitFor();assert.equal(detailsReads,d1Before+1);assert.equal(calls.length,a1Before+1);
+ assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);console.log('PASS sibling A1/D1 simultaneous demand guard, both directions, disabled event dispatch zero GET plus manual valid click');
  console.log('PASS actual built Chromium A1 bounded read-only catalogue: exact backend rows, numeric expansions, family not inspected, duplicate/protection/opaque flags, unqualified and malformed views, local pagination/filter, XSS-safe text, role/mode and cancelled late reads; fixed no-query GET only, zero mutation.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

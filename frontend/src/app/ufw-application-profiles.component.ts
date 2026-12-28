@@ -13,7 +13,7 @@ const isAgentBusy=(e:unknown):boolean=>{
 
 @Component({selector:'wf-ufw-application-profiles',standalone:true,imports:[FormsModule],styleUrls:['./inventory-presentation.css','./ufw-application-profiles.component.css'],templateUrl:'./ufw-application-profiles.component.html'})
 export class UfwApplicationProfilesComponent implements OnDestroy {
- readonly agentBusy=input(false);
+ readonly agentBusy=input(false);readonly peerBusy=input<()=>boolean>(()=>false);
  readonly result=signal<ProfileCatalogue|null>(null);
  readonly loading=signal(false);readonly error=signal('');readonly requested=signal(false);
  readonly query=signal('');readonly state=signal('');readonly page=signal(0);
@@ -28,7 +28,7 @@ export class UfwApplicationProfilesComponent implements OnDestroy {
  ngOnDestroy():void{this.destroyed=true;this.request?.unsubscribe();this.result.set(null);this.query.set('');this.state.set('');}
  load():void{
   const session=this.lifecycle.session();
-  if(this.agentBusy()||this.loading()||this.destroyed||!this.lifecycle.verified()||session?.role!=='admin'||session.mode!=='native'&&session.mode!=='docker-writable-lab')return;
+  if(this.agentBusy()||this.peerBusy()()||this.loading()||this.destroyed||!this.lifecycle.verified()||session?.role!=='admin'||session.mode!=='native'&&session.mode!=='docker-writable-lab')return;
   const mode=session.mode;
   this.loading.set(true);this.error.set('');this.result.set(null);this.requested.set(true);this.page.set(0);
   // Fixed endpoint and no query/body/automatic refresh; no raw values cached or shown.

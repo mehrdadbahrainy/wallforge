@@ -1,10 +1,10 @@
 <section class="panel ufw-status-details" aria-labelledby="ufw-status-details">
  <div class="section-toolbar">
   <div><h2 id="ufw-status-details" tabindex="-1">UFW status details</h2><p class="muted text-small">Configured settings and a separate managed chain presence observation. Read-only; no settings changed.</p></div>
-  <div class="action-group"><span class="state-pill">Read-only</span><button type="button" class="button outline compact" (click)="load()" [disabled]="agentBusy()||loading()||cooling()">{{requested()?'Refresh status details':'Read status details'}}</button></div>
+  <div class="action-group"><span class="state-pill">Read-only</span><button type="button" class="button outline compact" (click)="load()" [disabled]="agentBusy()||peerBusy()()||loading()||cooling()">{{requested()?'Refresh status details':'Read status details'}}</button></div>
  </div>
  <p class="muted text-small">Effective policy: not inspected. This is not a reachability, kernel rule correspondence, external exposure or IPv6 connectivity test.</p>
- @if(agentBusy()&&!loading()){<p role="status" class="state-message">Wait for the current firewall request to finish.</p>}
+ @if((agentBusy()||peerBusy()())&&!loading()){<p role="status" class="state-message">Wait for the current firewall request to finish.</p>}
  @if(cooling()){<p role="status" class="muted text-small">Refresh cooldown: please wait.</p>}
  @if(loading()){<p role="status" class="state-message">Reading trusted UFW status details…</p>}
  @else if(error()){<p role="alert" class="alert">{{error()}}</p>}

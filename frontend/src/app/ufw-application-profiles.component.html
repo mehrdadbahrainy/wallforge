@@ -1,10 +1,10 @@
 <section class="panel profile-catalogue" aria-labelledby="ufw-application-profiles">
   <div class="section-toolbar">
     <div><h2 id="ufw-application-profiles" tabindex="-1">Installed UFW application profiles</h2><p class="muted text-small">Read-only definitions from the server’s trusted installed profile catalogue. No profile is selected for a firewall rule.</p></div>
-    <div class="action-group"><span class="state-pill">Read-only</span><button type="button" class="button outline compact" (click)="load()" [disabled]="loading()||agentBusy()">{{requested()?'Refresh installed profiles':'Browse installed profiles'}}</button></div>
+    <div class="action-group"><span class="state-pill">Read-only</span><button type="button" class="button outline compact" (click)="load()" [disabled]="loading()||agentBusy()||peerBusy()()">{{requested()?'Refresh installed profiles':'Browse installed profiles'}}</button></div>
   </div>
   <p class="muted text-small">IP family is unspecified for a profile definition; IPv4/IPv6 rule scope and active rule status are not inspected. No application update, default change or firewall operation.</p>
-  @if(agentBusy()&&!loading()){<p role="status" class="state-message">Wait for the current firewall request to finish.</p>}
+  @if((agentBusy()||peerBusy()())&&!loading()){<p role="status" class="state-message">Wait for the current firewall request to finish.</p>}
   @if(loading()){<p role="status" class="state-message">Reading trusted local application profile definitions…</p>}
   @else if(error()){<p role="alert" class="alert">{{error()}}</p>}
   @else if(result();as c){
