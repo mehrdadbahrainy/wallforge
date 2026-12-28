@@ -513,9 +513,10 @@ assert s.recv(64)==b'wf-direction'
                 cid=begin(admin,wrong);kernel(wrong,True)
                 assert not packet(f,proto,'in',25101,18080)
                 admin.change('confirm',cid)
+                prior_chain=live_forward_listing(f)
                 cid=row_change(wrong,'update',False,right);kernel(right,True);kernel(wrong,False)
                 assert packet(f,proto,'in',25102,18080)
-                admin.change('rollback',cid);kernel(wrong,True)
+                admin.change('rollback',cid);kernel(wrong,True);assert live_forward_listing(f)==prior_chain
                 assert not packet(f,proto,'in',25103,18080)
                 row_change(wrong,'update',True,right)
                 inv,row=locate(right);assert row['direction']=='in' and row['interface']=='wf-veth' and row['manageable']
@@ -588,6 +589,36 @@ assert s.recv(64)==b'wf-direction'
         system('ip','link','del','wf-other',check=False)
 
 
+
+# Independent exact active Ubuntu UFW 0.36.2-6 sysctl policy fixture.
+# These helpers are called only in the positively attested disposable native VM.
+ROUTE_STOCK_LIVE={
+    'net.ipv4.conf.all.accept_redirects':'0','net.ipv4.conf.default.accept_redirects':'0',
+    'net.ipv6.conf.all.accept_redirects':'0','net.ipv6.conf.default.accept_redirects':'0',
+    'net.ipv4.icmp_echo_ignore_broadcasts':'1','net.ipv4.icmp_ignore_bogus_error_responses':'1',
+    'net.ipv4.icmp_echo_ignore_all':'0','net.ipv4.conf.all.log_martians':'0',
+    'net.ipv4.conf.default.log_martians':'0',
+}
+
+
+def observe_route_stock_live():
+    return {key:system('sysctl','-n',key).stdout.strip() for key in ROUTE_STOCK_LIVE}
+
+
+def fixture_set_route_live(values):
+    # ip_forward host/router transition can reset other network defaults.
+    # The disposable CI fixture owns these temporary changes, never product.
+    for key,value in values.items():
+        if system('sysctl','-n',key).stdout.strip()!=value:system('sysctl','-w',f'{key}={value}')
+    assert observe_route_stock_live()==values
+
+
+def live_forward_listing(family):
+    binary='iptables' if family==4 else 'ip6tables'
+    chain=('ufw' if family==4 else 'ufw6')+'-user-forward'
+    return system(binary,'-S',chain).stdout
+
+
 def routed_forwarding_acceptance(admin,baseline):
     # This fixture runs ONLY inside the disposable native VM. The product
     # never writes forwarding sysctls or route tables. Save/restore explicit
@@ -606,6 +637,8 @@ def routed_forwarding_acceptance(admin,baseline):
     # Preserve preexisting per-interface forwarding values as well, because
     # Linux global forwarding switch can update interface defaults.
     preserved={}
+    preserved_stock=observe_route_stock_live()
+    assert preserved_stock==ROUTE_STOCK_LIVE,dict(stockLive=preserved_stock)
     for f in (4,6):
         preserved[syskey(f)]=readkey(syskey(f))
         for path in pathlib.Path(f'/proc/sys/net/ipv{f}/conf').iterdir():
@@ -693,6 +726,7 @@ assert s.recv(64)==b'wf-route'
             assert readkey(syskey(f,ing))=='0' and snapshot()==baseline and not JOURNAL.exists()
             writekey(syskey(f),1)
             writekey(syskey(f,ing),1);writekey(syskey(f,eg),1)
+            fixture_set_route_live(ROUTE_STOCK_LIVE)
             for port in (18200,18201,18202):
                 proc=subprocess.Popen(['ip','netns','exec',dstns,'python3','-m','http.server',str(port),'--bind',destination],
                                       stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True);servers.append(proc)
@@ -713,10 +747,44 @@ assert s.recv(64)==b'wf-route'
             info=path.stat()
             assert not path.is_symlink() and info.st_uid==0 and not info.st_mode&0o133 and path.read_bytes()==template.read_bytes()
             hooks[name]=dict(mode=oct(info.st_mode&0o777),stock=True)
-        print(json.dumps(dict(routeDiscovery=caps['routeSelectors'],stockHooks=hooks)),flush=True)
+        print(json.dumps(dict(routeDiscovery=caps['routeSelectors'],stockHooks=hooks,stockLive=observe_route_stock_live(),
+                              filterPolicies={str(f):[l for l in system('iptables' if f==4 else 'ip6tables','-S').stdout.splitlines() if l.startswith('-P ')] for f in (4,6)})),flush=True)
         assert caps['routeSelectors']['available'] and caps['directionSelectors']['routeAvailable'],caps['routeSelectors']
         assert all(x['forwarding']=='enabled' and x['available'] for x in caps['routeSelectors']['families'])
-        assert caps['routeSelectors']['reloadPolicyQualified'] and caps['routeSelectors']['configuredDefaultPolicy']=='drop'
+        assert caps['routeSelectors']['reloadPolicyQualified'] and caps['routeSelectors']['liveReloadQualified'] and caps['routeSelectors']['configuredDefaultPolicy']=='drop'
+        # Actual global forwarding and interface names are insufficient: one
+        # forwarding-enabled non-loopback interface cannot form a safe pair.
+        names=[i['name'] for i in caps['directionSelectors']['interfaces'] if i['name'] not in ('all','default')]
+        links={name:readkey(syskey(4,name)) for name in names}
+        try:
+            for name in names:writekey(syskey(4,name),1 if name==eg else 0)
+            available=admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']
+            v4=next(f for f in available['families'] if f['family']==4)
+            assert v4['forwarding']=='enabled' and not v4['available'] and [i['name'] for i in v4['eligibleInterfaces']]==[eg],v4
+            admin.preview(routed(4,'tcp'),status=409)
+            assert snapshot()==baseline and not JOURNAL.exists()
+        finally:
+            for name,value in links.items():writekey(syskey(4,name),value)
+        fixture_set_route_live(ROUTE_STOCK_LIVE)
+        # Disk policy is still stock but live values/policies drifted. Preview
+        # must not mutate or silently reapply the disk configuration.
+        live_key='net.ipv4.icmp_echo_ignore_all'
+        try:
+            writekey(live_key,1)
+            observed=admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']
+            assert observed['reloadPolicyQualified'] and not observed['liveReloadQualified'] and not observed['available']
+            admin.preview(routed(4,'tcp'),status=409)
+            assert readkey(live_key)=='1' and snapshot()==baseline and not JOURNAL.exists()
+        finally:writekey(live_key,0)
+        try:
+            system('iptables','-P','FORWARD','ACCEPT')
+            observed=admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']
+            assert observed['reloadPolicyQualified'] and not observed['liveReloadQualified'] and not observed['available']
+            admin.preview(routed(4,'tcp'),status=409)
+            assert system('iptables','-S','FORWARD').stdout.splitlines()[0]=='-P FORWARD ACCEPT' and snapshot()==baseline and not JOURNAL.exists()
+        finally:system('iptables','-P','FORWARD','DROP')
+        assert admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']['liveReloadQualified']
+        evidence('live stock settings and effective built-in policies required; one-link forwarding and preexisting live sysctl/policy drift refused without writes')
         # Root fixture temporarily changes config bytes, not live settings.
         # Preview must fail before any UFW reload or forwarding write.
         sysctl_path=pathlib.Path('/etc/ufw/sysctl.conf')
@@ -732,6 +800,21 @@ assert s.recv(64)==b'wf-route'
                 assert not observed['available'] and not observed['reloadPolicyQualified']
                 admin.preview(routed(4,'tcp'),status=409)
                 assert snapshot()==baseline and not JOURNAL.exists() and readkey(syskey(4))=='1'
+            finally:path.write_bytes(original)
+        for name,old_token,new_token in (('/etc/default/ufw',b'IPV6=yes',b'IPV6=no'),
+                                        ('/etc/ufw/ufw.conf',b'ENABLED=yes',b'ENABLED=no'),
+                                        ('/etc/ufw/ufw.conf',b'LOGLEVEL=low',b'LOGLEVEL=high')):
+            path=pathlib.Path(name);original=path.read_bytes()
+            assert old_token in original
+            try:
+                path.write_bytes(original.replace(old_token,new_token,1))
+                code,data=admin.call('/api/host/firewall/rules',status=(200,409))
+                if code==200:
+                    observed=data['ruleCapabilities']['routeSelectors']
+                    assert not observed['available'] and not observed['reloadPolicyQualified']
+                else:assert data.get('error')
+                admin.preview(routed(4,'tcp'),status=409)
+                assert snapshot()==baseline and not JOURNAL.exists()
             finally:path.write_bytes(original)
         # Harmless whole-line comments/blank lines do not disqualify stock
         # active semantics. Their raw bytes remain bound to the policy digest.
@@ -797,10 +880,78 @@ assert s.recv(64)==b'wf-route'
         finally:policy_path.write_bytes(policy_bytes)
         admin.change('rollback',cid);kernel(r,False);assert snapshot()==baseline and not JOURNAL.exists()
         evidence('routed preview/apply/confirm require existing global+both link forwarding, qualified stock reload/framework and known scope; external policy drift preserves journal and does not claim live rollback; exact recovery after policy restore')
+        # Live sysctl and built-in drift during pending do not get reapplied by
+        # UFW rollback. Restore durable files, retain journal and prove the
+        # actual live pending body still exists until operator restores policy.
+        for change_live,restore_live,observe,expected in (
+                (lambda:writekey(live_key,1),lambda:writekey(live_key,0),lambda:readkey(live_key),'1'),
+                (lambda:system('iptables','-P','FORWARD','ACCEPT'),lambda:system('iptables','-P','FORWARD','DROP'),
+                 lambda:system('iptables','-S','FORWARD').stdout.splitlines()[0],'-P FORWARD ACCEPT')):
+            original_chain=live_forward_listing(4);cid=begin(admin,r);kernel(r,True)
+            pending_chain=live_forward_listing(4)
+            try:
+                change_live()
+                error=admin.change('rollback',cid,status=409)
+                assert 'live rollback unverified' in error['error'] and snapshot()==baseline and JOURNAL.exists()
+                assert observe()==expected and live_forward_listing(4)==pending_chain
+            finally:restore_live()
+            admin.change('rollback',cid);assert live_forward_listing(4)==original_chain and not JOURNAL.exists();kernel(r,False)
+        # A completed pending Apply also binds the exact live postimage.
+        # External live route edits are not silently erased by a full reload.
+        original_chain=live_forward_listing(4);cid=begin(admin,r);pending_chain=live_forward_listing(4)
+        cmd=['iptables','-A','ufw-user-forward','-i',ing,'-o',eg,'-p','tcp','--dport','18201','-j','DROP']
+        system(*cmd)
+        try:
+            changed=live_forward_listing(4)
+            assert changed!=pending_chain
+            error=admin.change('rollback',cid,status=409)
+            assert 'live rollback unverified' in error['error'] and snapshot()==baseline and JOURNAL.exists()
+            assert live_forward_listing(4)==changed
+        finally:system('iptables','-D',*cmd[2:])
+        admin.change('rollback',cid);assert live_forward_listing(4)==original_chain and not JOURNAL.exists()
+        # Host-only changes with an existing routed snapshot must also bind
+        # the reload configuration and exact live route preimage. Capture a
+        # genuinely active route, then introduce external live/opaque drift.
+        cid=begin(admin,r);admin.change('confirm',cid)
+        initial=snapshot();initial_chain=live_forward_listing(4);kernel(r,True)
+        cmd=['iptables','-A','ufw-user-forward','-i',ing,'-o',eg,'-p','tcp','--dport','18201','-j','DROP']
+        system(*cmd)
+        try:
+            observed=admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']
+            assert not observed['liveReloadQualified'] and not observed['available']
+            admin.preview(rule(18090,4),status=409);assert snapshot()==initial and not JOURNAL.exists()
+        finally:system('iptables','-D',*cmd[2:])
+        assert live_forward_listing(4)==initial_chain
+        config=pathlib.Path('/etc/ufw/ufw.conf');hook=pathlib.Path('/etc/ufw/before.init')
+        for path,extra in ((config,b'\n# pending config digest drift\n'),(hook,b'\n# pending custom hook\n')):
+            cid=begin(admin,rule(18090,4));original=path.read_bytes()
+            pending=admin.pending();assert not pending['routeBindings']
+            try:
+                path.write_bytes(original+extra)
+                error=admin.change('rollback',cid,status=409)
+                assert 'live rollback unverified' in error['error'] and snapshot()==initial and JOURNAL.exists()
+                assert live_forward_listing(4)==initial_chain
+                assert system('iptables','-C','ufw-user-input','-p','tcp','-s','198.18.0.2/32','-d','198.18.0.1/32','--dport','18090','-j','ACCEPT',check=False).returncode==0
+            finally:path.write_bytes(original)
+            admin.change('rollback',cid)
+            assert snapshot()==initial and live_forward_listing(4)==initial_chain and not JOURNAL.exists()
+            assert system('iptables','-C','ufw-user-input','-p','tcp','-s','198.18.0.2/32','-d','198.18.0.1/32','--dport','18090','-j','ACCEPT',check=False).returncode==1
+        row_change(r,'delete');assert snapshot()==baseline
+        system('ufw','route','deny','in','on',ing,'out','on',eg,'proto','tcp','from','198.18.40.2','port','30040','to','198.18.41.2','port','18200','comment','fixture-route-opaque')
+        try:
+            observed=admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']
+            assert not observed['available'] and not observed['liveReloadQualified']
+            admin.preview(rule(18090,4),status=409);assert not JOURNAL.exists()
+        finally:
+            index=next(i for i,line in enumerate(admin.rules(),1) if 'fixture-route-opaque' in line)
+            system('ufw','--force','delete',str(index))
+        assert snapshot()==baseline and not JOURNAL.exists()
+        evidence('pending live policy drift retains journal and exact actual chain; host-only pending with existing route guards ufw.conf/hooks, live chain drift and opaque routed records; exact reload restores original ordered kernel chain')
         for f,af,source,destination,*_ in peers:
             for proto in ('tcp','udp'):
                 assert not packet(f,proto,30000,18200)
                 wrong=routed(f,proto,eg,ing);right=routed(f,proto)
+                original_chain=live_forward_listing(f)
                 cid=begin(admin,wrong);kernel(wrong,True)
                 assert not packet(f,proto,30001,18200)
                 admin.change('confirm',cid)
@@ -855,7 +1006,7 @@ assert s.recv(64)==b'wf-route'
                 row_change(right,'rule-enable');kernel(right,True)
                 assert locate(right)[1]['position']<locate(tail)[1]['position']
                 row_change(right,'rule-disable');row_change(right,'rule-discard')
-                row_change(tail,'delete');assert snapshot()==baseline and not DISABLED.exists()
+                row_change(tail,'delete');assert snapshot()==baseline and not DISABLED.exists() and live_forward_listing(f)==original_chain
         evidence('actual IPv4/IPv6 TCP/UDP FORWARD transit wrong-link/positive and adjacent negatives; protected/unknown/overlap, actual allow/deny/reject replacement, exact route kernel/non-tail/order/dual rollback/discard and no host default-route change')
     finally:
         for proc in servers:proc.terminate();proc.wait(timeout=10)
@@ -867,6 +1018,7 @@ assert s.recv(64)==b'wf-route'
         for key,value in preserved.items():
             if key not in (syskey(4),syskey(6)):writekey(key,value)
         assert all(readkey(k)==v for k,v in preserved.items()),'Fixture forwarding restore differs'
+        fixture_set_route_live(preserved_stock)
         assert [system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]==default_routes
     assert snapshot()==baseline and not DISABLED.exists()
 
@@ -881,7 +1033,8 @@ def prepare_boot_route_fixture():
     for path in pathlib.Path('/proc/sys/net/ipv4/conf').iterdir():
         key=f'net.ipv4.conf.{path.name}.forwarding'
         previous[key]=system('sysctl','-n',key).stdout.strip()
-    BOOT_ROUTE_FORWARD.write_text(json.dumps(previous))
+    stock=observe_route_stock_live();assert stock==ROUTE_STOCK_LIVE
+    BOOT_ROUTE_FORWARD.write_text(json.dumps(dict(forwarding=previous,stock=stock)))
     enable_boot_route_fixture()
 
 
@@ -891,11 +1044,12 @@ def enable_boot_route_fixture():
         system('ip','link','set',name,'up');system('ip','link','set',peer,'up')
     system('sysctl','-w','net.ipv4.ip_forward=1')
     for name,_ in BOOT_ROUTE_LINKS:system('sysctl','-w',f'net.ipv4.conf.{name}.forwarding=1')
+    fixture_set_route_live(ROUTE_STOCK_LIVE)
 
 
 def restore_boot_route_fixture():
     for name,_ in BOOT_ROUTE_LINKS:system('ip','link','del',name,check=False)
-    previous=json.loads(BOOT_ROUTE_FORWARD.read_text())
+    saved=json.loads(BOOT_ROUTE_FORWARD.read_text());previous=saved['forwarding']
     system('sysctl','-w','net.ipv4.ip_forward='+previous['net.ipv4.ip_forward'])
     for key,value in previous.items():
         if key=='net.ipv4.ip_forward':continue
@@ -906,6 +1060,7 @@ def restore_boot_route_fixture():
             if not (pathlib.Path('/proc/sys/net/ipv4/conf')/name).exists():continue
         system('sysctl','-w',key+'='+value)
     assert system('sysctl','-n','net.ipv4.ip_forward').stdout.strip()==previous['net.ipv4.ip_forward']
+    fixture_set_route_live(saved['stock'])
 
 
 

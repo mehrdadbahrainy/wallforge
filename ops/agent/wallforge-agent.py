@@ -201,26 +201,35 @@ STOCK_ROUTE_SYSCTLS={
 }
 
 
-def route_reload_policy(default_text,sysctl_text):
-    """Only stock fixed-path reload policy with exact active sysctl assignments.
-    UFW reload re-applies IPT_SYSCTL. Do not select routed management if
-    UFW itself can change forwarding or has unreviewed global policy.
-    """
-    known={'IPV6','DEFAULT_INPUT_POLICY','DEFAULT_OUTPUT_POLICY','DEFAULT_FORWARD_POLICY',
-           'DEFAULT_APPLICATION_POLICY','MANAGE_BUILTINS','IPT_SYSCTL','IPT_MODULES'}
-    assignments={}
-    for line in default_text.splitlines():
-        stripped=line.strip()
-        if not stripped or stripped.startswith('#'):continue
-        match=re.fullmatch(r"""([A-Z0-9_]+)\s*=\s*(?:"([A-Za-z0-9_./ -]*)"|'([A-Za-z0-9_./ -]*)'|([A-Za-z0-9_./-]+))""",stripped)
-        require(match is not None and match[1] in known and match[1] not in assignments,
-                'Unrecognized UFW default policy syntax.')
-        assignments[match[1]]=next(v for v in match.groups()[1:] if v is not None)
-    require(assignments.get('MANAGE_BUILTINS')=='no','UFW global built-in chain management is not qualified for routed changes.')
-    require(assignments.get('IPT_SYSCTL')=='/etc/ufw/sysctl.conf','Custom UFW reload sysctl policy is not qualified for routed changes.')
-    require(assignments.get('IPT_MODULES')=='','Custom UFW module policy is not qualified for routed changes.')
-    require(assignments.get('IPV6') in ('yes','no') and assignments.get('DEFAULT_FORWARD_POLICY') in ('DROP','ACCEPT','REJECT'),
-            'UFW route family or default policy is unrecognized.')
+# The first routed phase only qualifies the stock, active dual-stack
+# reload configuration. Alternate defaults/IPv6/logging need their own
+# preview and recovery contract in the later global-policy phase.
+STOCK_ROUTE_DEFAULTS={
+    'IPV6':'yes','DEFAULT_INPUT_POLICY':'DROP','DEFAULT_OUTPUT_POLICY':'ACCEPT',
+    'DEFAULT_FORWARD_POLICY':'DROP','DEFAULT_APPLICATION_POLICY':'SKIP',
+    'MANAGE_BUILTINS':'no','IPT_SYSCTL':'/etc/ufw/sysctl.conf','IPT_MODULES':'',
+}
+STOCK_ROUTE_CONF={'ENABLED':'yes','LOGLEVEL':'low'}
+
+
+def stock_shell_assignments(text,expected):
+    require('\x00' not in text,'Unrecognized UFW reload configuration.')
+    values={}
+    for line in text.split('\n'):
+        if not line.strip(' \t\r') or line.lstrip(' \t').startswith('#'):continue
+        # These files are sourced as shell configuration by ufw-init.
+        # Do not reinterpret whitespace-around-equals or arbitrary shell syntax.
+        match=re.fullmatch(r"""([A-Z0-9_]+)=(?:"([A-Za-z0-9_./-]*)"|'([A-Za-z0-9_./-]*)'|([A-Za-z0-9_./-]+))""",line)
+        require(match is not None and match[1] in expected and match[1] not in values,
+                'Unrecognized UFW reload configuration syntax.')
+        values[match[1]]=next(v for v in match.groups()[1:] if v is not None)
+    require(values==expected,'Non-stock or incomplete UFW reload configuration. Use local console.')
+
+
+def route_reload_policy(default_text,sysctl_text,ufw_conf_text):
+    """Only stock active dual-stack configuration and exact active sysctl assignments."""
+    stock_shell_assignments(default_text,STOCK_ROUTE_DEFAULTS)
+    stock_shell_assignments(ufw_conf_text,STOCK_ROUTE_CONF)
     settings={}
     require('\x00' not in sysctl_text,'Unrecognized UFW reload sysctl policy.')
     for line in sysctl_text.split('\n'):
@@ -238,19 +247,19 @@ def route_reload_policy(default_text,sysctl_text):
                 'Non-stock UFW reload sysctl policy; routed changes require the exact stock active settings.')
         settings[key]=match[2]
     require(settings==STOCK_ROUTE_SYSCTLS,'Incomplete stock UFW reload sysctl policy.')
-    return dict(digest=hashlib.sha256(json.dumps([default_text,sysctl_text],separators=(',',':')).encode()).hexdigest(),
-                ipv6=assignments['IPV6']=='yes',configuredDefaultPolicy=assignments['DEFAULT_FORWARD_POLICY'].lower())
+    return dict(digest=hashlib.sha256(json.dumps([default_text,sysctl_text,ufw_conf_text],separators=(',',':')).encode()).hexdigest(),
+                ipv6=True,configuredDefaultPolicy='drop')
 
 
-def rule_capabilities(version,interfaces=None,forwarding=None,reload_policy=None):
+def rule_capabilities(version,interfaces=None,forwarding=None,reload_policy=None,eligible=None,live_qualified=False):
     enabled=version==QUALIFIED_UFW_VERSION
-    forwarding=forwarding or {}
-    def family_ready(f):return enabled and reload_policy is not None and (f==4 or reload_policy['ipv6']) and forwarding.get(f) is True
-    route_available=len([n for n in (interfaces or {}) if n not in ('all','default')])>=2 and any(family_ready(f) for f in (4,6))
+    forwarding=forwarding or {};eligible=eligible or {}
+    def family_ready(f):return enabled and reload_policy is not None and live_qualified and forwarding.get(f) is True and len(eligible.get(f,{}))>=2
+    route_available=any(family_ready(f) for f in (4,6))
     def forwarding_status(f):
         return 'enabled' if forwarding.get(f) is True else 'disabled' if forwarding.get(f) is False else 'unavailable'
     return dict(qualifiedUfwVersion=QUALIFIED_UFW_VERSION,observedUfwVersion=version,
-        expandedAvailable=enabled,directionSelectors=dict(available=enabled,directions=['in','out'],outboundRequiresBothPorts=True,routeAvailable=route_available,interfaceAvailable=enabled and interfaces is not None,interfaces=[dict(name=n,index=i) for n,i in sorted((interfaces or {}).items())]),routeSelectors=dict(available=route_available,protocols=['tcp','udp'],requiresDistinctInterfaces=True,requiresBothPorts=True,requiresExplicitNetworks=True,forwardingReadOnly=True,reloadPolicyQualified=reload_policy is not None,reloadPolicyDigest=reload_policy['digest'] if reload_policy else None,configuredDefaultPolicy=reload_policy['configuredDefaultPolicy'] if reload_policy else None,families=[dict(family=f,forwarding=forwarding_status(f),available=family_ready(f)) for f in (4,6)]),portSelectors=dict(available=enabled,protocols=['tcp','udp'],maxUnitsPerSelector=15,rangeUnits=2,sourceOptional=True,destinationRequired=True,numericOnly=True),actions=['allow','deny','reject'],direction='in',
+        expandedAvailable=enabled,directionSelectors=dict(available=enabled,directions=['in','out'],outboundRequiresBothPorts=True,routeAvailable=route_available,interfaceAvailable=enabled and interfaces is not None,interfaces=[dict(name=n,index=i) for n,i in sorted((interfaces or {}).items())]),routeSelectors=dict(available=route_available,protocols=['tcp','udp'],requiresDistinctInterfaces=True,requiresBothPorts=True,requiresExplicitNetworks=True,forwardingReadOnly=True,reloadPolicyQualified=reload_policy is not None,liveReloadQualified=live_qualified,reloadPolicyDigest=reload_policy['digest'] if reload_policy else None,configuredDefaultPolicy=reload_policy['configuredDefaultPolicy'] if reload_policy else None,families=[dict(family=f,forwarding=forwarding_status(f),available=family_ready(f),eligibleInterfaces=[dict(name=n,index=i) for n,i in sorted(eligible.get(f,{}).items())]) for f in (4,6)]),portSelectors=dict(available=enabled,protocols=['tcp','udp'],maxUnitsPerSelector=15,rangeUnits=2,sourceOptional=True,destinationRequired=True,numericOnly=True),actions=['allow','deny','reject'],direction='in',
         protocols=[dict(protocol=proto,families=[4,6],selector='destination-single-or-range',available=True)
                    for proto in ('tcp','udp')]+
                   [dict(protocol='any',families=[4,6],selector='destination-single-tcp-udp',available=enabled)]+
@@ -538,6 +547,114 @@ def tuple_rows(snapshot, lines):
     return result
 
 
+
+def route_references(snapshot):
+    """Recognize native and opaque routed tuple/body references anywhere in the
+    persisted family files. Only a bare chain declaration is not a rule.
+    This intentionally does not depend on column-zero or short -A spelling.
+    """
+    refs={}
+    for family,name in ((4,'user.rules'),(6,'user6.rules')):
+        raw=base64.b64decode(snapshot[name]['data'],validate=True).decode('utf-8','strict')
+        require('\x00' not in raw,'Unsupported UFW rule file record.')
+        tuples=[];bodies=[]
+        for line in raw.split('\n'):
+            line=line.strip(' \t\r')
+            if match:=re.match(r'^###\s+tuple\s+###\s+(route\s*:.*)$',line):
+                tuples.append(match[1]);continue
+            if not line or line.startswith('#'):continue
+            if re.fullmatch(r':ufw6?-user-forward - \[\d+:\d+\]',line):continue
+            if re.search(r'(?<![A-Za-z0-9_-])(?:ufw6?-user-forward|FORWARD)(?![A-Za-z0-9_-])',line):
+                bodies.append(line.split())
+        refs[family]=(tuples,bodies)
+    return refs
+
+
+def route_snapshot_rules(snapshot,entries):
+    """Correlate every routed reference (including opaque forms) to a fully
+    verified tuple, generated body and numbered projection, in family order.
+    Unrecognized routed records are preserved but cannot be safely reloaded.
+    """
+    refs=route_references(snapshot);result={4:[],6:[]}
+    for family in (4,6):
+        rows=[(r,record) for f,r,record in entries if f==family and route_rule(r)]
+        tuples=[record[0] for _,record in rows]
+        bodies=[line.split() for _,record in rows for line in record[1]]
+        require(refs[family]==(tuples,bodies),'Opaque or unverified routed rule file; use local console.')
+        result[family]=[r for r,_ in rows]
+    return result
+
+
+def live_route_rule(family,line):
+    """Parse only the canonical kernel listing of our bounded FORWARD rules.
+    Compare semantic tuple and order, not the persistence argv order.
+    Reject unknown matches/options rather than inferring safety.
+    """
+    tokens=line.split()
+    chain=('ufw' if family==4 else 'ufw6')+'-user-forward'
+    require(tokens[:2]==['-A',chain],'Unrecognized live routed body.')
+    options={};modules=[]
+    known={'-s','-d','-i','-o','-p','--sport','--dport','--sports','--dports','-j','--reject-with'}
+    for index in range(2,len(tokens),2):
+        require(index+1<len(tokens),'Truncated live routed body.')
+        key,value=tokens[index:index+2]
+        if key=='-m':modules.append(value);continue
+        require(key in known and key not in options,'Unknown or duplicate live routed option.')
+        options[key]=value
+    require(all(key in options for key in ('-s','-d','-i','-o','-p','-j')),'Incomplete live routed body.')
+    protocol=options['-p'];action={'ACCEPT':'allow','DROP':'deny','REJECT':'reject'}.get(options['-j'])
+    require(protocol in ('tcp','udp') and action is not None,'Unsupported live routed protocol/action.')
+    multi='--sports' in options or '--dports' in options
+    source_key,dest_key=('--sports','--dports') if multi else ('--sport','--dport')
+    require(source_key in options and dest_key in options and
+            not any(key in options for key in (('--sport','--dport') if multi else ('--sports','--dports'))),
+            'Invalid live routed port selectors.')
+    require(all(m in ('multiport',protocol) for m in modules) and modules.count(protocol)<=1 and
+            modules.count('multiport')==(2 if multi else 0),'Unexpected live routed match module.')
+    reject=options.get('--reject-with')
+    default_reject='icmp-port-unreachable' if family==4 else 'icmp6-port-unreachable'
+    require((action!='reject' and reject is None) or (action=='reject' and
+            (reject=='tcp-reset' if protocol=='tcp' else reject in (None,default_reject))),
+            'Unexpected live routed reject target.')
+    def ports(value):
+        require(re.fullmatch(r'[0-9]+(?::[0-9]+)?(?:,[0-9]+(?::[0-9]+)?)*',value) is not None and len(value)<=180,
+                'Invalid live routed port tuple.')
+        intervals=[[int(p.split(':')[0]),int(p.split(':')[-1])] for p in value.split(',')]
+        normalized=normalized_ports(intervals)
+        require(selector_text(normalized)==value,'Noncanonical live routed port tuple.')
+        return normalized
+    src,dst=ports(options[source_key]),ports(options[dest_key])
+    require(multi==any(len(p)>1 or any(a!=b for a,b in p) for p in (src,dst)),
+            'Unexpected live routed selector module.')
+    return normalized_rule(dict(family=family,action=action,protocol=protocol,source=options['-s'],destination=options['-d'],
+        portStart=None,portEnd=None,sourcePorts=src,destinationPorts=dst,direction='route',interface=None,
+        inputInterface=options['-i'],outputInterface=options['-o']),set())
+
+
+def stock_live_filter(family,output):
+    """Read-only stock built-in policies + the generated default-policy
+    chains, and return the exact ordered live user-forward body listing.
+    An arbitrary external earlier chain is not certified by this check.
+    """
+    lines=output.splitlines();prefix='ufw' if family==4 else 'ufw6'
+    policies=['-P INPUT DROP','-P OUTPUT ACCEPT','-P FORWARD DROP']
+    require(sorted(l for l in lines if l.startswith('-P '))==sorted(policies),
+            'Live firewall default policies differ from stock UFW configuration.')
+    def chain(name,expected=None):
+        require(lines.count('-N '+name)==1,'Required live UFW chain unavailable.')
+        result=[l for l in lines if l.startswith('-A '+name+' ')]
+        require(len(result)<=MAX_RULES and all(len(l)<=1024 for l in result),'Oversized live UFW policy chain.')
+        if expected is not None:require(result==expected,'Live UFW default-policy chain differs from stock configuration.')
+        return result
+    for direction,target in (('input','DROP'),('output','ACCEPT'),('forward','DROP')):
+        chain(prefix+'-reject-'+direction,[])
+        name=prefix+'-track-'+direction
+        chain(name,[] if target=='DROP' else ['-A '+name+' -p '+p+' -m conntrack --ctstate NEW -j ACCEPT' for p in ('tcp','udp')])
+        name=prefix+'-skip-to-policy-'+direction
+        chain(name,['-A '+name+' -j '+target])
+    return chain(prefix+'-user-forward')
+
+
 def structured_rows(snapshot,lines,protected,entries):
     digest=fingerprint(snapshot,lines)
     output=[]
@@ -664,13 +781,10 @@ class Backend:
 
     @staticmethod
     def has_routed_rules(snapshot):
-        # Do not let the existing global switch bypass explicit route
-        # readiness/protection. Include opaque native routed entries too.
-        for name in FILES:
-            raw=base64.b64decode(snapshot[name]['data'],validate=True).decode('utf-8',errors='strict')
-            if re.search(r'^### tuple ### route:|^-A ufw6?-user-forward(?:\s|$)',raw,re.M):
-                return True
-        return False
+        # Robustly include opaque native route markers and direct/alternate
+        # FORWARD chain body spellings; an undecodable snapshot fails closed.
+        try:return any(tuples or bodies for tuples,bodies in route_references(snapshot).values())
+        except (Rejected,ValueError,TypeError,KeyError,UnicodeError):return True
 
     def restore_toggle_files(self, snapshot):
         require(set(snapshot)==set(FILES)|{'ufw.conf'}, 'Invalid toggle preimage.')
@@ -761,7 +875,7 @@ class Backend:
                 require(actual==read('/usr/share/ufw/'+name,inactive_hook=True),
                         'Custom UFW init hook is not qualified for routed changes.')
                 hooks[name]=actual
-            policy=route_reload_policy(read('/etc/default/ufw'),read('/etc/ufw/sysctl.conf'))
+            policy=route_reload_policy(read('/etc/default/ufw'),read('/etc/ufw/sysctl.conf'),read('/etc/ufw/ufw.conf'))
             # A user-forward match alone cannot qualify an arbitrary earlier
             # before/after framework or NAT rule. This initial route phase
             # requires the exact installed distro stock framework files.
@@ -773,6 +887,36 @@ class Backend:
             policy['digest']=hashlib.sha256(json.dumps([policy['digest'],framework,hooks],sort_keys=True,separators=(',',':')).encode()).hexdigest()
             return policy
         except (OSError,Rejected,UnicodeError):return None
+
+    def route_live_snapshot(self,policy):
+        require(policy is not None and self.rule_version()==QUALIFIED_UFW_VERSION,
+                'Qualified UFW reload configuration unavailable.')
+        # Fixed, bounded read-only procfs and filter-table inspection.
+        # UFW's reload reapplies these values; refuse drift rather than write
+        # it back to stock without previewing an independent global change.
+        for key,value in STOCK_ROUTE_SYSCTLS.items():
+            try:
+                with (pathlib.Path('/proc/sys')/key).open('rb') as f:actual=f.read(8).strip()
+            except OSError as exc:raise Rejected('Live UFW reload sysctl setting unavailable.') from exc
+            require(actual==value.encode('ascii'),'Live UFW reload sysctl differs from stock configuration.')
+        return {str(f):stock_live_filter(f,run_fixed(binary,['-S'],timeout=5))
+                for f,binary in ((4,'/usr/sbin/iptables'),(6,'/usr/sbin/ip6tables'))}
+
+    def route_guard(self,snapshot,lines):
+        policy=self.route_reload_policy()
+        live=self.route_live_snapshot(policy)
+        expected=route_snapshot_rules(snapshot,self.entries(snapshot,lines))
+        for family in (4,6):
+            require([live_route_rule(family,line) for line in live[str(family)]]==expected[family],
+                    'Live routed FORWARD chain/order differs from verified UFW rule preimage.')
+        return dict(reloadPolicyDigest=policy['digest'],chains=live)
+
+    def verify_route_reload_guard(self,guard):
+        policy=self.route_reload_policy()
+        require(isinstance(guard,dict) and policy is not None and
+                guard.get('reloadPolicyDigest')==policy['digest'],
+                'UFW reload configuration changed or is unqualified.')
+        return self.route_live_snapshot(policy)
 
     def forwarding_state(self,family,interface=None):
         require(family in (4,6),'Invalid forwarding family.')
@@ -887,12 +1031,27 @@ class Backend:
             write_atomic(self.path/name,data,mode,gid)
         require(self.snapshot()==snapshot,'Restored rule files differ from original snapshot.')
 
-    def restore(self, snapshot):
-        # Files are individually atomic and the journal remains until BOTH and the live reload verify.
-        self.restore_files(snapshot)
+    def reload_restored(self,snapshot,guard=None,after_guard=None):
+        # Guarded callers have already restored durable preimages. Verify the
+        # stock and live reload preconditions again immediately before invoking
+        # UFW; no sysctl/default-policy write is issued directly by WallForge.
+        if guard is not None:
+            current=self.verify_route_reload_guard(guard)
+            # If Apply completed, do not overwrite an external live route
+            # change outside either exact observed image. Permit a retry after
+            # a successful prior reload whose durable journal was retained.
+            if after_guard is not None:
+                require(after_guard.get('reloadPolicyDigest')==guard['reloadPolicyDigest'] and
+                        current in (guard['chains'],after_guard['chains']),
+                        'Live routed chain changed after Apply; local recovery required.')
         run_fixed('/usr/sbin/ufw', ['reload'])
         require(self.snapshot() == snapshot, 'Restored rule files differ from original snapshot.')
         self.status()
+
+    def restore(self, snapshot):
+        # Files are individually atomic and the journal remains until BOTH and the live reload verify.
+        self.restore_files(snapshot)
+        self.reload_restored(snapshot)
 
 
 LAB_MARKER = pathlib.Path('/etc/wallforge/docker-writable-lab')
@@ -1278,7 +1437,13 @@ class SafeApply:
         data=structured_rows(snapshot,lines,protected,entries)
         version=self.backend.rule_version()
         interfaces=self.backend.rule_interfaces();forwarding=self.backend.global_forwarding();reload_policy=self.backend.route_reload_policy()
-        data['ruleCapabilities']=rule_capabilities(version,interfaces,forwarding,reload_policy)
+        eligible={f:{n:i for n,i in (interfaces or {}).items() if n not in ('all','default') and
+                      self.backend.forwarding_state(f,n) is True} if forwarding.get(f) is True else {} for f in (4,6)}
+        has_routes=self.backend.has_routed_rules(snapshot);live_qualified=False
+        if version==QUALIFIED_UFW_VERSION and reload_policy is not None and (has_routes or any(len(v)>=2 for v in eligible.values())):
+            try:live_qualified=self.backend.route_guard(snapshot,lines)['reloadPolicyDigest']==reload_policy['digest']
+            except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):pass
+        data['ruleCapabilities']=rule_capabilities(version,interfaces,forwarding,reload_policy,eligible,live_qualified)
         data['snapshot']=self.state_fingerprint(snapshot,lines,raw)
         # Named profiles can collapse tuple count. Preserve explicit read-only
         # inventory, but not toggle controls, when no existing state depends on mapping.
@@ -1290,13 +1455,8 @@ class SafeApply:
         names=sorted({name for item in logical for name in rule_link_names(item['rule'])})
         route_pairs=sorted({(r['family'],r['inputInterface'],r['outputInterface']) for item in logical
                             if route_rule(r:=item['rule'])})
-        route_readiness={}
-        link_states={}
-        for family,ingress,egress in route_pairs:
-            for name in (ingress,egress):
-                if (family,name) not in link_states:
-                    link_states[family,name]=self.backend.forwarding_state(family,name) if name in (interfaces or {}) else None
-            route_readiness[family,ingress,egress]=reload_policy is not None and (family==4 or reload_policy['ipv6']) and forwarding.get(family) is True and all(link_states[family,name] is True for name in (ingress,egress))
+        route_readiness={(family,ingress,egress):live_qualified and reload_policy is not None and forwarding.get(family) is True and
+                         all(name in eligible.get(family,{}) for name in (ingress,egress)) for family,ingress,egress in route_pairs}
         if names:
             relevant={name:(interfaces or {}).get(name) for name in names}
             snapshot_parts=[data['snapshot'],relevant]
@@ -1326,7 +1486,9 @@ class SafeApply:
             if route_rule(row['rule']):
                 r=row['rule']
                 if not route_readiness[r['family'],r['inputInterface'],r['outputInterface']]:
-                    row.update(manageable=False,reason='Existing forwarding or qualified UFW reload policy unavailable. Use local console.')
+                    row.update(manageable=False,reason='Existing forwarding or qualified live UFW reload policy unavailable. Use local console.')
+            if has_routes and not live_qualified:
+                row.update(manageable=False,reason='Routed rules present but live reload preimage is unqualified. Use local console.')
             row['logicalPosition']=pos
             rows.append(row)
         data.update(rules=rows,toggleSupported=True)
@@ -1339,21 +1501,28 @@ class SafeApply:
                 if pending.get('kind')=='toggle':
                     self.backend.restore_toggle(pending['snapshot'],pending['before'][0])
                 else:
-                    routes=pending.get('routeBindings',[])
-                    if routes:
-                        policy=self.backend.route_reload_policy()
-                        if policy is None or any(item['reloadPolicyDigest']!=policy['digest'] for item in routes):
-                            # External root-managed reload policy changed.
-                            # Restore durable preimages, but never execute an
-                            # unqualified hook/sysctl policy and claim live
-                            # rollback. Retain journal for local recovery or
-                            # exact policy restoration and watchdog retry.
-                            self.backend.restore_files(pending['snapshot'])
-                            if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
-                            raise Rejected('Routed recovery restored files but refuses changed UFW reload policy. Use local console; live rollback unverified.')
-                    self.backend.restore(pending['snapshot'])
-                    require(self.backend.status() == pending['before'], 'Rollback rule inventory differs from original.')
-                    if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
+                    guard=pending.get('routeGuard')
+                    guarded=guard is not None or bool(pending.get('routeBindings')) or self.backend.has_routed_rules(pending['snapshot'])
+                    if guarded:
+                        # Even a host-only edit can require reloading an existing
+                        # routed preimage. Restore both durable portions first;
+                        # never execute changed/unqualified live reload settings.
+                        # Legacy routed journals without this new proof also
+                        # require local recovery rather than fabricating one.
+                        self.backend.restore_files(pending['snapshot'])
+                        if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
+                        try:
+                            require(guard is not None,'No qualified live routed preimage in journal.')
+                            self.backend.reload_restored(pending['snapshot'],guard,pending.get('routeAfter'))
+                            require(self.backend.status()==pending['before'] and
+                                    self.backend.route_guard(pending['snapshot'],pending['before'])==guard,
+                                    'Restored live routed chain differs from original preimage.')
+                        except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
+                            raise Rejected('Routed recovery restored durable files but live rollback unverified. Use local console; journal retained.') from exc
+                    else:
+                        self.backend.restore(pending['snapshot'])
+                        require(self.backend.status()==pending['before'], 'Rollback rule inventory differs from original.')
+                        if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
             except Exception:
                 self.record('rollback-failed',pending['actor'],pending['changeId'],required=False)
                 raise
@@ -1440,8 +1609,15 @@ class SafeApply:
                             'Unverified same-family rule may overlap or have an unsafe generic selector. Use local console.')
                 else:
                     require(not overlaps(rule,existing['rule']),'Overlapping supported rule detected. Resolve conflict manually.')
-        bindings=self.backend.interface_bindings(rule,selected['rule'] if selected else None)
-        routes=self.backend.route_bindings(rule,selected['rule'] if selected else None)
+        selected_rule=selected['rule'] if selected else None
+        bindings=self.backend.interface_bindings(rule,selected_rule)
+        routes=self.backend.route_bindings(rule,selected_rule)
+        guarded=bool(routes) or self.backend.has_routed_rules(snapshot)
+        guard=self.backend.route_guard(snapshot,lines) if guarded else None
+        if guard is not None:
+            reported_policy=inventory['ruleCapabilities']['routeSelectors']
+            require(reported_policy['liveReloadQualified'] and reported_policy['reloadPolicyDigest']==guard['reloadPolicyDigest'],
+                    'Live routed reload preimage changed or is unsupported. Use local console.')
         observed={item['name']:item['index'] for item in inventory['ruleCapabilities']['directionSelectors']['interfaces']}
         require(all(observed.get(name)==index for name,index in bindings.items()),
                 'Network interface changed since inventory. Preview again.')
@@ -1449,7 +1625,8 @@ class SafeApply:
         require(all(reported.get(item['family']) is True and item['reloadPolicyDigest']==inventory['ruleCapabilities']['routeSelectors']['reloadPolicyDigest'] for item in routes),'Forwarding or UFW reload policy changed since inventory. Preview again.')
         if backend_op is not None:self.backend.validate_syntax(backend_op,rule,backend_index,lines)
         require(self.backend.interface_bindings(rule,selected['rule'] if selected else None)==bindings,'Network interface changed during preflight. Preview again.')
-        require(self.backend.route_bindings(rule,selected['rule'] if selected else None)==routes,'Forwarding changed during preflight. Preview again.')
+        require(self.backend.route_bindings(rule,selected_rule)==routes,'Forwarding changed during preflight. Preview again.')
+        if guarded:require(self.backend.route_guard(snapshot,lines)==guard,'Live routed reload preimage changed during preflight.')
         require(self.backend.snapshot()==snapshot and self.backend.status()==lines and self.disabled_preimage()==raw,
                 'Firewall changed during preflight. Preview again.')
         now=self.clock();self.plans={k:v for k,v in self.plans.items() if v['expires']>now}
@@ -1460,7 +1637,7 @@ class SafeApply:
         transition=dict(before=desired[0],after=desired[1])
         self.plans[change_id]=dict(actor=actor,operation=operation,index=backend_index,rule=rule,backendOp=backend_op,desiredTransition=transition,
              originalRule=selected['rule'] if selected else None,logicalPosition=(pos+1) if pos is not None else None,expected=[r['rule'] for r in logical if r['enabled']],
-             expectedFamilies=[r['family'] for r in logical if r['enabled']],disabled=self.disabled_records(logical),interfaceBindings=bindings,routeBindings=routes,
+             expectedFamilies=[r['family'] for r in logical if r['enabled']],disabled=self.disabled_records(logical),interfaceBindings=bindings,routeBindings=routes,routeGuard=guard,
              expires=now+PREVIEW_SECONDS,fingerprint=self.state_fingerprint(snapshot,lines,raw))
         before=lines[index-1] if index else ('Disabled rule (not enforced by UFW)' if selected else None)
         return dict(changeId=change_id,operation=operation,before=before,after=rule,
@@ -1521,22 +1698,27 @@ class SafeApply:
         require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
                 'Network interface changed since preview. Preview again.')
         require(self.backend.route_bindings(rule,plan['originalRule'])==plan['routeBindings'],'Forwarding changed since preview. Preview again.')
+        guard=plan.get('routeGuard');guarded=guard is not None or bool(plan['routeBindings']) or self.backend.has_routed_rules(snapshot)
+        if guarded:require(guard is not None and self.backend.route_guard(snapshot,before)==guard,'Live routed reload preimage changed since preview.')
         require(self.backend.snapshot()==snapshot and self.backend.status()==before and self.disabled_preimage()==raw,
                 'Firewall changed immediately before apply. Preview again.')
         pending=dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
              deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,disabledBefore=raw,before=before,after=None,protectedPorts=sorted(protected),
-             operation=operation,selectedRule=plan['originalRule'],resultRule=rule,logicalPosition=plan['logicalPosition'],desiredTransition=plan['desiredTransition'],interfaceBindings=plan['interfaceBindings'],routeBindings=plan['routeBindings'])
+             operation=operation,selectedRule=plan['originalRule'],resultRule=rule,logicalPosition=plan['logicalPosition'],desiredTransition=plan['desiredTransition'],interfaceBindings=plan['interfaceBindings'],routeBindings=plan['routeBindings'],routeGuard=guard)
         self.save(pending)
         try:
             self.record('apply-start',actor,change_id,operation=operation,index=index,rule=rule,originalRule=plan['originalRule'],logicalPosition=plan['logicalPosition'],before=before)
             require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
                     'Network interface changed before mutation; rolling back.')
             require(self.backend.route_bindings(rule,plan['originalRule'])==plan['routeBindings'],'Forwarding changed before mutation; rolling back.')
+            if guarded:require(self.backend.route_guard(snapshot,before)==guard,'Live routed reload preimage changed before mutation; rolling back.')
             if plan['backendOp'] is not None:self.backend.apply(plan['backendOp'],rule,index,before)
             require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
                     'Network interface changed during mutation; rolling back.')
             require(self.backend.route_bindings(rule,plan['originalRule'])==plan['routeBindings'],'Forwarding changed during mutation; rolling back.')
             after=self.backend.status();after_snapshot=self.backend.snapshot()
+            after_guard=self.backend.route_guard(after_snapshot,after) if guarded else None
+            if guarded:require(after_guard['reloadPolicyDigest']==guard['reloadPolicyDigest'],'Live routed reload policy changed during mutation; rolling back.')
             after_entries=self.backend.entries(after_snapshot,after)
             require([e[0] for e in after_entries]==plan['expectedFamilies'] and [e[1] for e in after_entries]==plan['expected'],
                     'Unexpected resulting rule order or contents; rolling back.')
@@ -1549,7 +1731,8 @@ class SafeApply:
             self.logical_rows(after_snapshot,after,after_entries,after_raw)
             require(self.backend.snapshot()==after_snapshot and self.backend.status()==after and self.disabled_preimage()==after_raw,
                     'Firewall changed during state commit; rolling back.')
-            pending['after']=after;pending['afterFingerprint']=self.state_fingerprint(after_snapshot,after,after_raw)
+            if guarded:require(self.backend.route_guard(after_snapshot,after)==after_guard,'Live routed state changed during commit; rolling back.')
+            pending['after']=after;pending['afterFingerprint']=self.state_fingerprint(after_snapshot,after,after_raw);pending['routeAfter']=after_guard
             self.save(pending)
             require(self.clock()<pending['deadline'],'Apply exceeded confirmation window.')
             self.record('applied-pending',actor,change_id,after=after)
@@ -1581,7 +1764,14 @@ class SafeApply:
                 for r in (selected,result):
                     if r is not None:
                         normalized_rule(r,protected);self.backend.verify_protocol(r)
-            actual = fingerprint(self.backend.toggle_snapshot(),[self.backend.state()]) if pending.get('kind')=='toggle' else self.state_fingerprint(self.backend.snapshot(),self.backend.status(),self.disabled_preimage())
+            if pending.get('kind')=='toggle':
+                actual=fingerprint(self.backend.toggle_snapshot(),[self.backend.state()])
+            else:
+                snapshot=self.backend.snapshot();lines=self.backend.status()
+                if pending.get('routeGuard') is not None or pending.get('routeBindings') or self.backend.has_routed_rules(pending['snapshot']):
+                    require(pending.get('routeGuard') is not None and pending.get('routeAfter') is not None and
+                            self.backend.route_guard(snapshot,lines)==pending['routeAfter'],'Live routed postimage changed; confirmation refused.')
+                actual=self.state_fingerprint(snapshot,lines,self.disabled_preimage())
         except (Rejected,OSError,ValueError):
             self.recover(force=True)
             raise Rejected('Firewall or desired state could not be verified; rolled back.')
