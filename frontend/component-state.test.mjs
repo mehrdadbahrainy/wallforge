@@ -12,7 +12,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['header-environment.component','firewall-preview-details.component','session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','workspace-navigation.component','page-heading.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-snapshot-details.component','firewall-port-input','firewall-rule-inventory'];
+const componentFiles=['ufw-profile-catalogue','ufw-application-profiles.component','header-environment.component','firewall-preview-details.component','session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','workspace-navigation.component','page-heading.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-snapshot-details.component','firewall-port-input','firewall-rule-inventory'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -35,6 +35,40 @@ try {
   const {validRuleSnapshot,validCapabilities,previewBindingsMatch}=await import(pathToFileURL(resolve(cache,'firewall-rule-inventory.mjs')).href);
   const {parsePortSelector}=await import(pathToFileURL(resolve(cache,'firewall-port-input.mjs')).href);
   const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
+  const {validProfileCatalogue,parseProfileResponse}=await import(pathToFileURL(resolve(cache,'ufw-profile-catalogue.mjs')).href);
+  const a1=JSON.parse(await readFile('application-profile-fixture.json','utf8'));
+  await test('A1 exact immutable backend catalogue contract remains bounded, read-only and explicit about unavailable/opaque definitions',()=>{
+    for(const key of ['qualified','empty','dbNss','untrusted','serviceUnavailable','protectionUnavailable','changed','versionMismatch'])assert.equal(validProfileCatalogue(a1[key]),true,key);
+    assert.deepEqual(parseProfileResponse(JSON.stringify(a1.qualified)),a1.qualified);
+    assert.equal(parseProfileResponse('x'.repeat(400001)),null);assert.equal(parseProfileResponse('{invalid'),null);
+    const rows=a1.qualified.items,by=name=>rows.find(r=>r.name===name);
+    assert.deepEqual(by('WF Safe').numericExpansion,[{protocol:'tcp',ports:[[18080,18080]],implicitProtocol:false},{protocol:'udp',ports:[[18082,18084]],implicitProtocol:false}]);
+    assert.equal(by('WF Safe').available,true);assert.equal(by('WF Safe').activeRuleStatus,'not-inspected');assert.equal(by('WF Safe').manageable,false);
+    for(const [name,reason] of [['WF Protected','protected-port'],['WF Broad','broad-ports'],['WF Named','named-or-unsupported-port'],['WF Implicit','implicit-protocol'],['WF Overlap','duplicate-or-overlapping-components'],['WF Inherited','inherited-defaults'],['WF Service','named-service-collision'],['WF Duplicate','duplicate-profile-name'],['WF Case','ambiguous-profile-case'],['WF Control','unverified-profile-text']]){assert.equal(by(name).available,false);assert.ok(by(name).reasons.includes(reason),name);}
+    assert.equal(by('WF Broad').numericExpansion,null);assert.equal(by('WF Named').numericExpansion,null);
+    assert.deepEqual(by('WF Implicit').numericExpansion.map(x=>x.protocol),['tcp','udp']);
+    assert.equal(rows.filter(r=>r.name==='WF Duplicate').length,2);
+    assert.equal(a1.dbNss.available,false);assert.equal(a1.dbNss.catalogSha256,null);assert.ok(a1.dbNss.items.every(r=>!r.available));
+    assert.equal(a1.changed.items.length,0);
+    assert.equal(validProfileCatalogue(a1.dockerQualified,'docker-writable-lab'),true);
+    assert.equal(validProfileCatalogue(a1.qualified,'docker-writable-lab'),false);
+    assert.equal(parseProfileResponse(JSON.stringify(a1.qualified),'docker-writable-lab'),null);
+    const dockerRow=a1.dockerQualified.items.find(r=>r.name==='WF Docker Management');
+    assert.equal(dockerRow.available,false);assert.ok(dockerRow.reasons.includes('protected-port'));
+    assert.equal(validProfileCatalogue({...a1.dockerQualified,protectedPorts:[22,5443],items:a1.dockerQualified.items.map(r=>r===dockerRow?{...r,available:true,reasons:[]}:r)},'docker-writable-lab'),false);
+    assert.equal(validProfileCatalogue({...a1.dockerQualified,items:a1.dockerQualified.items.map(r=>r===dockerRow?{...r,available:true,reasons:[]}:r)},'docker-writable-lab'),false);
+    for(const bad of [{...a1.dbNss,serviceSourceSha256:'a'.repeat(64)},{...a1.serviceUnavailable,serviceSourceSha256:'a'.repeat(64)},{...a1.protectionUnavailable,protectedPorts:[22,5443]}])assert.equal(validProfileCatalogue(bad),false);
+
+  });
+  await test('A1 malformed, contradictory, oversized and invented profile response fails closed',()=>{
+    const c=a1.qualified;const row=c.items.find(r=>r.name==='WF Safe');
+    for(const patch of [{manageable:true},{readOnly:false},{catalogSha256:null},{serviceSourceSha256:null},{available:false},{protectedPorts:[]},{protectedPorts:[22,22,5443]},{items:Array(129).fill(row)},{issues:['unknown-issue']},{unexpected:'raw'}])assert.equal(validProfileCatalogue({...c,...patch}),false,JSON.stringify(patch).slice(0,120));
+    for(const patch of [{manageable:true},{readOnly:false},{activeRuleStatus:'active'},{sourceFile:'../shadow'},{sourceFile:'profile\n'},{sourceSha256:'a'.repeat(65)},{definitionSha256:'no'},{name:'all'},{title:'x'.repeat(129)},{description:'a\u202e'},{declaredPorts:'80/tcp'},{numericExpansion:[{protocol:'tcp',ports:[[22,22]],implicitProtocol:false}]},{numericExpansion:null},{reasons:['protected-port']},{available:false},{unknown:'raw'}])assert.equal(validProfileCatalogue({...c,items:c.items.map(r=>r===row?{...r,...patch}:r)}),false,JSON.stringify(patch));
+    const dupe=c.items.find(r=>r.name==='WF Duplicate');
+    assert.equal(validProfileCatalogue({...c,items:c.items.map(r=>r===dupe?{...r,available:true,reasons:[]}:r)}),false);
+    const conflictingSource={...row,name:'WF Different',sourceSha256:'c'.repeat(64)};assert.equal(validProfileCatalogue({...c,items:[...c.items,conflictingSource]}),false);
+    assert.equal(validProfileCatalogue({...a1.dbNss,items:a1.dbNss.items.map((r,i)=>i===0?{...r,available:true}:r)}),false);
+  });
   const contracts=JSON.parse(await readFile('protocol-capability-fixture.json','utf8'));
   await test('P0 capability discovery is exact, old backend remains TCP/UDP and mismatch disables expansion',()=>{
     for(const c of [contracts.qualified,contracts.mismatch,contracts.missingVersion])assert.equal(validCapabilities(c),true);

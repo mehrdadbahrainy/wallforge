@@ -206,6 +206,70 @@ def validate(agent_path='/usr/local/libexec/wallforge-agent.py'):
         except a.Rejected:pass
         else:raise AssertionError('unsafe generic range accepted')
     print(f'PASS exact installed UFW {version} parser/numbered projection/kernel formatter offline variants: {count}; any range/list caveat safely refused',flush=True)
+    validate_profile_catalogue(a)
+
+
+def validate_profile_catalogue(a):
+    """Exact installed vendor parser/list/info/formatter only; no runtime
+    firewall commands. Temp synthetic fixtures are not installed profiles."""
+    import tempfile
+    from ufw import applications
+    from ufw.backend import UFWBackend
+    from ufw.frontend import UFWFrontend
+    def profile(name,ports):
+        return f'[{name}]\ntitle=Fixture\ndescription=Safe synthetic fixture\nports={ports}\n'.encode()
+    files={'safe':profile('WF Native Safe','18080/tcp|18082:18084/udp'),
+           'implicit':profile('WF Native Implicit','18090'),
+           'broad':profile('WF Native Broad','any'),
+           'named':profile('WF Native Named','http/tcp'),
+           'protected':profile('WF Native Protected','22/tcp'),
+           'duplicate-a':profile('WF Native Duplicate','18091/tcp'),
+           'duplicate-z':profile('WF Native Duplicate','18092/udp'),
+           'source':profile('WF Native Source','23000/udp'),
+           'dest':profile('WF Native Dest','18080/tcp')}
+    with tempfile.TemporaryDirectory() as temp:
+        path=pathlib.Path(temp)
+        for name,raw in files.items():(path/name).write_bytes(raw)
+        vendor=applications.get_profiles(temp)
+    assert vendor['WF Native Duplicate']['ports']=='18092/udp'
+    frontend=types.SimpleNamespace(backend=types.SimpleNamespace(profiles=vendor))
+    listed=UFWFrontend.get_application_list(frontend)
+    assert 'WF Native Safe' in listed and 'WF Native Broad' in listed
+    info=UFWFrontend.get_application_info(frontend,'WF Native Safe')
+    assert '18080/tcp' in info and '18082:18084/udp' in info
+    rows,issues=a.parse_profile_catalogue(files,{22,5443},frozenset({'http','www'}))
+    assert not issues
+    row=next(r for r in rows if r['name']=='WF Native Safe')
+    assert not row['reasons']
+    for name,reason in (('WF Native Implicit','implicit-protocol'),('WF Native Broad','broad-ports'),
+                        ('WF Native Named','named-or-unsupported-port'),('WF Native Protected','protected-port')):
+        assert name in vendor and reason in next(r for r in rows if r['name']==name)['reasons']
+    assert all('duplicate-profile-name' in r['reasons'] for r in rows if r['name']=='WF Native Duplicate')
+    for f,src,dst in ((4,'198.18.0.2/32','198.18.0.1/32'),(6,'2001:db8:31::2/128','2001:db8:31::1/128')):
+        template=UFWCommandRule('allow').parse(['allow','in','from',src,'to',dst,'app','WF Native Safe']).data['rule']
+        expanded=UFWBackend.get_app_rules_from_template(frontend.backend,template)
+        observed=[]
+        for r in expanded:
+            r.set_v6(f==6);r.normalize()
+            observed.append(dict(protocol=r.protocol,ports=[[int(x.split(':')[0]),int(x.split(':')[-1])] for x in r.dport.split(',')],implicitProtocol=False))
+            assert "dapp_WF%20Native%20Safe" in r.format_rule()
+        assert observed==row['numericExpansion'],(observed,row)
+        # Native grouping omits action, despite physically separate members.
+        expanded[1].set_action('deny')
+        plain=UFWCommandRule('allow').parse(['allow','in','proto','tcp','from',src,'to',dst,'port','18081']).data['rule']
+        plain.set_v6(f==6);plain.normalize()
+        physical=[expanded[0],plain,expanded[1]]
+        backend=types.SimpleNamespace(dryrun=False,iptables='mock',ip6tables='mock',use_ipv6=lambda:True,
+                                      rules=physical if f==4 else [],rules6=physical if f==6 else [],get_rules=lambda:physical)
+        with mock.patch.object(ufw_backend,'cmd',return_value=(0,'')):
+            numbered=ufw_backend.UFWBackendIptables.get_status(backend,show_count=True)
+        assert len([l for l in numbered.splitlines() if l.strip().startswith('[')])==2
+        assert 'DENY' not in numbered and UFWBackend.get_rules_count(backend,f==6)==2
+        assert len(ufw_backend.UFWBackendIptables.get_app_rules_from_system(backend,expanded[0],f==6))==2
+    dual=UFWCommandRule('allow').parse(['allow','in','from','198.18.0.2/32','app','WF Native Source','to','198.18.0.1/32','app','WF Native Dest']).data['rule']
+    result=UFWBackend.get_app_rules_from_template(frontend.backend,dual)
+    assert len(result)==1 and result[0].protocol=='udp' and result[0].dport=='18080'
+    print('PASS exact installed UFW application list/info/numeric expansion; broad/named/protected/duplicate unavailable; hidden different-action groups and dual-profile incompatible-protocol caveat observed offline only',flush=True)
 
 
 if __name__=='__main__':validate()

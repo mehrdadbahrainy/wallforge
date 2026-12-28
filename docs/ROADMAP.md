@@ -181,6 +181,10 @@ A version is not complete merely because its UI exists.
 ### Local v0.3.8 P2A typed host direction/existing interface (unpublished; combined locally and natively verified)
 - Pair exact #77 reviewed native-tested backend and #82 Chromium-tested UI; incoming/outgoing host scope, actual existing interface ifindex bound, explicit outgoing TCP/UDP both selectors protect local source and remote destination; preserve old inbound and all exact dual recovery. P2B route/FORWARD separate; no topology/default policy changes. Mandatory P0/P1/P2A native browser and fresh actual isolated Windows packet/recovery passed; exact 21/24 CI with only disclosed hosted cgroup prerequisites and historical baseline comparator red, candidate strict 3/3. [Exact evidence and limits](LOCAL_CANDIDATE_0.3.8.md). P2B route/FORWARD, ICMP/SCTP #80, and session-idle improvement #81 remain separate and not included. Independent #7/#11/#17 remain open.
 
+### Provisional combined A1 0.3.12 scope (#94)
+
+Exact reviewed A1 backend #95 and UI #98 are provisionally combined after P2C. Native installed read-only catalogue only: trusted bounded definitions and explicit numeric expansion, unavailable/opaque/protected/duplicate/source flags and admin role. Mandatory actual installed browser and native backend no-write qualification, all previous gates preserved. A2 profile rule mutation and other later phases remain separate. Combined native, strict resource and Windows acceptance pending.
+
 ### Provisional combined P2C 0.3.11 scope (#89)
 
 Reviewed backend #90 and typed UI #93 are provisionally combined only after the prior P2A/session and P2B candidate sequence, with the latest exact session resource correction. Native bounded host TCP/UDP per-rule logging and comment metadata only. Mandatory real installed browser combined with exact native backend packet/counter/rollback gate; prior route browser+peer, unshortened 20-minute session scenario, strict resource and other native gates unchanged. Combined qualification and fresh Windows acceptance pending; no production/publication. No P3 routing/sysctl/NAT or LIMIT work.

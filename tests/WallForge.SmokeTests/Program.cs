@@ -350,7 +350,7 @@ using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.We
     var health = await client.GetAsync("/api/health");
     Verify(health.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS health endpoint");
     Verify(health.Headers.CacheControl?.NoStore == true, "API health no-store");
-    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/overview", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history", "/api/host/services/inventory", "/api/host/services/logs?unit=ufw.service" })
+    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/overview", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history", "/api/host/firewall/application-profiles", "/api/host/services/inventory", "/api/host/services/logs?unit=ufw.service" })
     {
         var response = await client.GetAsync(route);
         Verify(response.StatusCode == System.Net.HttpStatusCode.Unauthorized, "anonymous rejected: " + route);
@@ -416,6 +416,14 @@ try
         Verify(viewerRules.StatusCode==System.Net.HttpStatusCode.Forbidden,"structured privileged firewall inventory viewer denied");
     using(var restrictedRules=await DockerSend("/api/host/firewall/rules","alex"))
         Verify(restrictedRules.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"read-only Docker structured firewall inventory unavailable");
+    using(var anonymousProfiles=await dockerClient.GetAsync("/api/host/firewall/application-profiles"))
+        Verify(anonymousProfiles.StatusCode==System.Net.HttpStatusCode.Unauthorized,"application profile inventory requires session");
+    using(var viewerProfiles=await DockerSend("/api/host/firewall/application-profiles","bob"))
+        Verify(viewerProfiles.StatusCode==System.Net.HttpStatusCode.Forbidden,"application profile inventory viewer denied");
+    using(var restrictedProfiles=await DockerSend("/api/host/firewall/application-profiles","alex"))
+        Verify(restrictedProfiles.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"restricted Docker application profile inventory unavailable");
+    using(var arbitraryProfile=await DockerSend("/api/host/firewall/application-profiles?name=all&path=/etc/shadow","alex"))
+        Verify(arbitraryProfile.StatusCode==System.Net.HttpStatusCode.BadRequest,"application profiles do not accept arbitrary names or paths");
     foreach(var route in new[]{"/api/host/packages/upgradable","/api/host/packages/job","/api/host/packages/job?jobId="+new string('a',48),"/api/host/packages/upgradable?q=nginx&limit=1&offset=0"})
     {
         using var anonymousPackage=await dockerClient.GetAsync(route);Verify(anonymousPackage.StatusCode==System.Net.HttpStatusCode.Unauthorized,"package endpoint anonymous denied");

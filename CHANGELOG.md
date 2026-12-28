@@ -1,5 +1,9 @@
 # Changelog
 
+## [Development — provisional unpublished experimental 0.3.12 A1 integration]
+
+- Combine reviewed A1 read-only backend #95 and UI #98 with preceding exact #96 P2C candidate and latest reviewed session gate. Admin only, fixed no-query GET, bounded trusted installed profile definition/source verification and explicit numeric ports; no A2/profile/rule writes, own source edits, NSS changes or default changes. UI lazy on-demand, verifies deployment-specific protection including writable Docker5444, fails closed contradictory trust metadata, cancels stale reads. Mandatory actual installed A1 browser under controlled native fixture, qualified and unqualified/malformed and pending journal no-write proof, admin/viewer roles; previous P0/P1/P2A/B/C, session genuine 20-minute, route/annotation peer packet, strict resource and other native gates unchanged. Combined native/Windows qualification pending; no public/production claim. [Scope and gates](docs/UFW_A1_INTEGRATED_CANDIDATE.md).
+
 ## [Development — provisional unpublished experimental 0.3.11 P2C integration]
 
 - Combine exact reviewed P2C backend #90 and UI #93, latest session correction, and prior P2A/P2B candidate. Only bounded native host TCP/UDP per-rule log/none/log-all and validated NFC comment metadata; explicit canonical review, storage-proof marker before annotated dispatch, recovery-only on inconsistent or lost journal proof without replay. Stock active UFW and exact persisted/live owned host/logging chain proof, independent rollback, sticky recovery for comment-only external drift. Full prior native route, session, resource, browser and rollback gates retained; mandatory installed P2C native browser under the actual disposable peer fixture added. Exact combined native/strict-resource/Windows qualification pending; no public/production claim. [Scope and gates](docs/P2C_INTEGRATED_CANDIDATE.md).

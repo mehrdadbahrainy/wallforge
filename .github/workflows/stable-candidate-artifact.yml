@@ -21,7 +21,7 @@ jobs:
       - name: Build candidate once
         run: |
           set -euo pipefail
-          test "$(python3 ops/check-version.py)" = "0.3.11"
+          test "$(python3 ops/check-version.py)" = "0.3.12"
           dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -o preview/api
           (cd frontend && npm ci --no-audit --no-fund && npm run build)
           mkdir -p preview/api/wwwroot
@@ -46,13 +46,13 @@ jobs:
           test -x preview/api/WallForge.Api
           test -f preview/api/wwwroot/index.html
           printf '%s\n' "$GITHUB_SHA" > preview/SOURCE_COMMIT.txt
-          tar -czf wallforge-v0.3.11-linux-x64.tar.gz -C preview .
-          sha256sum wallforge-v0.3.11-linux-x64.tar.gz > SHA256SUMS.txt
+          tar -czf wallforge-v0.3.12-linux-x64.tar.gz -C preview .
+          sha256sum wallforge-v0.3.12-linux-x64.tar.gz > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: wallforge-candidate-unpublished
           path: |
-            wallforge-v0.3.11-linux-x64.tar.gz
+            wallforge-v0.3.12-linux-x64.tar.gz
             SHA256SUMS.txt
           if-no-files-found: error
   validate:
@@ -76,9 +76,9 @@ jobs:
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           mkdir -p unpacked
-          tar -xzf bundle/wallforge-v0.3.11-linux-x64.tar.gz -C unpacked
+          tar -xzf bundle/wallforge-v0.3.12-linux-x64.tar.gz -C unpacked
           test "$(cat unpacked/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
-          test "$(cat unpacked/VERSION.txt)" = "0.3.11"
+          test "$(cat unpacked/VERSION.txt)" = "0.3.12"
           dotnet publish tests/WallForge.LinuxIntegration/WallForge.LinuxIntegration.csproj -c Release -r linux-x64 --self-contained true -o harness
           docker run -d --name wf-ci --cap-add NET_ADMIN -p 127.0.0.1:16444:5443 -v "$PWD/unpacked:/bundle:ro" -v "$PWD/harness:/tmp/wallforge-validation-integration:ro" -v "$PWD/tests/e2e:/tests:ro" ubuntu:24.04 sleep infinity
           trap 'docker rm -f wf-ci' EXIT
@@ -104,7 +104,7 @@ jobs:
           echo "::add-mask::$apt_browser_password"
           printf 'wf-apt-browser-admin:%s\n' "$apt_browser_password" | docker exec -i wf-ci chpasswd
           docker cp wf-ci:/opt/wallforge/tls/localhost.crt /tmp/wf-apt-lab-ca.crt
-          curl --cacert /tmp/wf-apt-lab-ca.crt --fail --silent https://127.0.0.1:16444/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.11" and v["channel"]=="local-candidate"'
+          curl --cacert /tmp/wf-apt-lab-ca.crt --fail --silent https://127.0.0.1:16444/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.12" and v["channel"]=="local-candidate"'
           apt_pin="$(openssl x509 -in /tmp/wf-apt-lab-ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)"
           (cd frontend && npm ci --no-audit --no-fund && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
           (cd frontend && WF_APT_LAB_URL=https://127.0.0.1:16444 WF_APT_LAB_SPKI="$apt_pin" WF_APT_LAB_PASSWORD="$apt_browser_password" node apt-catalogue-installed-browser.mjs) | tee apt-catalogue-docker-browser-results.txt
@@ -192,7 +192,7 @@ jobs:
           echo "::add-mask::$browser_password"
           printf 'wf-docker-browser-admin:%s\n' "$browser_password" | docker exec -i wf-systemd-lab-ci chpasswd
           docker cp wf-systemd-lab-ci:/opt/wallforge/tls/localhost.crt /tmp/wf-lab-ca.crt
-          curl --cacert /tmp/wf-lab-ca.crt --fail --silent https://127.0.0.1:16443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.11" and v["channel"]=="local-candidate"'
+          curl --cacert /tmp/wf-lab-ca.crt --fail --silent https://127.0.0.1:16443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.12" and v["channel"]=="local-candidate"'
           pin="$(openssl x509 -in /tmp/wf-lab-ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)"
           (cd frontend && npm ci --no-audit --no-fund && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
           (cd frontend && WF_LAB_URL=https://127.0.0.1:16443 WF_LAB_SPKI="$pin" WF_LAB_PASSWORD="$browser_password" node docker-lab-browser.mjs) | tee docker-lab-browser-evidence.txt
@@ -225,7 +225,7 @@ jobs:
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           sha=$(cut -d' ' -f1 bundle/SHA256SUMS.txt)
-          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.3.11-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance | tee writable-docker-evidence.txt
+          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.3.12-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance | tee writable-docker-evidence.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -294,8 +294,8 @@ jobs:
     runs-on: ubuntu-24.04
     needs: package
     # Real unshortened 20-minute session scenario plus independent P2B
-    # native packet/browser/watchdog plus independent P2C annotation packet and browser phases. No product gate is extended.
-    timeout-minutes: 105
+    # native packet/browser/watchdog, P2C annotation and A1 read-only browser phases. No product gate is extended.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -324,6 +324,7 @@ jobs:
             if [[ -n "${browser_relay_pid:-}" ]]; then kill "$browser_relay_pid" 2>/dev/null || true; fi
             if [[ -n "${route_gate_pid:-}" ]]; then kill "$route_gate_pid" 2>/dev/null || true; fi
             if [[ -n "${annotation_gate_pid:-}" ]]; then kill "$annotation_gate_pid" 2>/dev/null || true; fi
+            if [[ -n "${a1_gate_pid:-}" ]]; then kill "$a1_gate_pid" 2>/dev/null || true; fi
             if [[ -n "${native_apply_pid:-}" ]]; then kill "$native_apply_pid" 2>/dev/null || true; fi
             if [ "$rc" -ne 0 ]; then
               m sudo journalctl -u wallforge-agent -u wallforge-recovery -u wallforge-boot-recovery --no-pager -n 120 | tee safe-apply-journal.txt || true
@@ -335,9 +336,9 @@ jobs:
           }
           trap collect_failure EXIT
           m cloud-init status --wait
-          sudo multipass transfer bundle/wallforge-v0.3.11-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.11-linux-x64.tar.gz
+          sudo multipass transfer bundle/wallforge-v0.3.12-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.12-linux-x64.tar.gz
           sudo multipass transfer bundle/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
-          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.3.11-linux-x64.tar.gz -C wf-bundle'
+          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.3.12-linux-x64.tar.gz -C wf-bundle'
           test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           # Upgrade from immutable, previously validated stable v0.1.0 on this isolated guest only.
           curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/wallforge-v0.1.0-linux-x64.tar.gz -o old-v0.1.0.tar.gz
@@ -359,7 +360,7 @@ jobs:
           m sudo systemctl is-enabled wallforge-api
           m sudo systemctl show wallforge-api -p User -p ExecMainPID
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
-          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"] == "0.3.11" and v["channel"]=="local-candidate"'
+          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"] == "0.3.12" and v["channel"]=="local-candidate"'
           m sudo apt-get install -y --no-install-recommends python3
           m sudo bash -c 'useradd -m -s /bin/bash wf-native-admin; useradd -m -s /bin/bash wf-native-viewer; usermod -aG wallforge-admin wf-native-admin; usermod -aG wallforge-viewer wf-native-viewer'
           m sudo python3 - <<'PY'
@@ -417,10 +418,137 @@ jobs:
           echo "::add-mask::$p2c_password"
           m sudo useradd -m -s /bin/bash -G wallforge-admin wf-p2c-browser-admin
           printf 'wf-p2c-browser-admin:%s\n' "$p2c_password" | m sudo chpasswd
+          a1_password=$(openssl rand -hex 24)
+          a1_viewer_password=$(openssl rand -hex 24)
+          echo "::add-mask::$a1_password"
+          echo "::add-mask::$a1_viewer_password"
+          m sudo useradd -m -s /bin/bash -G wallforge-admin wf-a1-browser-admin
+          printf 'wf-a1-browser-admin:%s\n' "$a1_password" | m sudo chpasswd
+          m sudo useradd -m -s /bin/bash -G wallforge-viewer wf-a1-browser-viewer
+          printf 'wf-a1-browser-viewer:%s\n' "$a1_viewer_password" | m sudo chpasswd
+          for phase in db-nss qualified untrusted pending; do m sudo test ! -e "/var/tmp/wf-a1-browser-gate-$phase"; done
           m sudo test ! -e /var/tmp/wf-p2b-browser-gate
           m sudo test ! -e /var/tmp/wf-p2c-browser-gate
-          (set -o pipefail; m sudo env WALLFORGE_DISPOSABLE_VM=1 WALLFORGE_P2B_BROWSER_GATE=1 WALLFORGE_P2C_BROWSER_GATE=1 python3 /var/tmp/safe-apply-native.py apply | tee safe-apply-native-results.txt) &
+          (set -o pipefail; m sudo env WALLFORGE_DISPOSABLE_VM=1 WALLFORGE_A1_BROWSER_GATE=1 WALLFORGE_P2B_BROWSER_GATE=1 WALLFORGE_P2C_BROWSER_GATE=1 python3 /var/tmp/safe-apply-native.py apply | tee safe-apply-native-results.txt) &
           native_apply_pid=$!
+          # A1 root fixture creates only controlled disposable profiles/NSS
+          # states. Each installed browser reads its fixed API; pending phase
+          # sets up relay BEFORE the root fixture begins a real transaction.
+          run_a1_phase() {
+            local phase=$1 gate="/var/tmp/wf-a1-browser-gate-$1" ready=0
+            for i in $(seq 1 300); do
+              if m sudo test -f "$gate/ready"; then ready=1; break; fi
+              if ! kill -0 "$native_apply_pid" 2>/dev/null; then wait "$native_apply_pid"; echo "Native fixture exited before mandatory A1 $phase browser gate" >&2; exit 1; fi
+              sleep 5
+            done
+            test "$ready" = 1
+            if [[ "$phase" = pending ]]; then test "$(m sudo cat "$gate/ready")" = RELAY
+            else test "$(m sudo cat "$gate/ready")" = READY; fi
+            (
+              set -euo pipefail
+              a1_relay_pid=
+              a1_unit_started=0
+              a1_rule_added=0
+              a1_preimage_captured=0
+              a1_marker() {
+                m sudo sh -c 'umask 077; printf "%s\n" "$3" > "$1/$2.tmp"; mv "$1/$2.tmp" "$1/$2"' sh "$gate" "$1" "$2"
+              }
+              a1_hashes() {
+                m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules /etc/ufw/ufw.conf /etc/default/ufw /etc/ufw/sysctl.conf /etc/nsswitch.conf /etc/services /etc/ufw/applications.d/wf-a1-safe
+              }
+              a1_cleanup() {
+                local rc=$?
+                trap - EXIT
+                set +e
+                if [[ -n "$a1_relay_pid" ]]; then kill "$a1_relay_pid" 2>/dev/null || true; wait "$a1_relay_pid" 2>/dev/null || true; fi
+                if [[ "$a1_unit_started" = 1 ]]; then m sudo systemctl stop "wf-a1-browser-relay-$phase" || rc=1; fi
+                local recovered=0
+                for i in $(seq 1 115); do
+                  if m sudo test ! -e /var/lib/wallforge-agent/pending.json; then recovered=1; break; fi
+                  sleep 1
+                done
+                if [[ "$recovered" != 1 ]]; then
+                  echo "A1 $phase journal survived deadline; refusing relay rule removal" >&2
+                  rc=1
+                elif [[ "$a1_rule_added" = 1 ]]; then
+                  local relay_rule
+                  relay_rule=$(m sudo ufw status numbered | awk -v src="$a1_host_ip" -v dst="$a1_guest_ip" '$0 ~ /15443\/tcp/ && index($0,src) && index($0,dst) {line=$0; sub(/^\[ */, "",line); sub(/\].*$/, "",line); print line}')
+                  if [[ "$relay_rule" =~ ^[0-9]+$ ]]; then m sudo ufw --force delete "$relay_rule" || rc=1
+                  else echo "Could not identify exact A1 $phase browser relay rule" >&2; rc=1; fi
+                fi
+                if [[ "$a1_preimage_captured" = 1 ]]; then
+                  a1_hashes > "a1-$phase-firewall-after.txt" || rc=1
+                  diff -u "a1-$phase-firewall-before.txt" "a1-$phase-firewall-after.txt" || rc=1
+                fi
+                exit "$rc"
+              }
+              trap a1_cleanup EXIT
+              a1_guest_ip=$(sudo multipass info wf-native --format json | jq -r '.info["wf-native"].ipv4[0]')
+              a1_host_ip=$(ip -4 route get "$a1_guest_ip" | awk '{for(i=1;i<NF;i++) if($i=="src") print $(i+1)}')
+              python3 -c 'import ipaddress,sys; assert all(ipaddress.ip_address(x).version==4 and ipaddress.ip_address(x).is_private for x in sys.argv[1:])' "$a1_guest_ip" "$a1_host_ip"
+              m sudo test ! -e /var/lib/wallforge-agent/pending.json
+              a1_hashes > "a1-$phase-firewall-before.txt"
+              a1_preimage_captured=1
+              existing_a1_rules=$(m sudo ufw status numbered)
+              if grep -q '15443/tcp' <<< "$existing_a1_rules"; then echo 'Unexpected existing relay rule' >&2; exit 1; fi
+              m sudo ufw allow proto tcp from "$a1_host_ip" to "$a1_guest_ip" port 15443
+              a1_rule_added=1
+              m sudo systemd-run --unit="wf-a1-browser-relay-$phase" --collect --uid=ubuntu /usr/bin/socat "TCP4-LISTEN:15443,bind=$a1_guest_ip,reuseaddr,fork,range=$a1_host_ip/32" TCP4:127.0.0.1:5443
+              a1_unit_started=1
+              socat TCP4-LISTEN:15443,bind=127.0.0.1,reuseaddr,fork "TCP4:$a1_guest_ip:15443" &
+              a1_relay_pid=$!
+              m sudo cat /opt/wallforge/tls/localhost.crt > a1-browser-guest-cert.pem
+              a1_pin=$(openssl x509 -in a1-browser-guest-cert.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64 -w0)
+              curl --noproxy '*' --cacert a1-browser-guest-cert.pem --retry 5 --retry-connrefused -fsS https://127.0.0.1:15443/api/health
+              a1_timeout=120s
+              if [[ "$phase" = pending ]]; then
+                a1_marker relay-ready READY
+                local pending_ready=0
+                for i in $(seq 1 45); do
+                  if [[ "$(m sudo cat "$gate/ready" 2>/dev/null || true)" = READY ]]; then pending_ready=1; break; fi
+                  sleep 1
+                done
+                test "$pending_ready" = 1
+                m sudo test -e /var/lib/wallforge-agent/pending.json
+                a1_timeout=45s
+              fi
+              set +e
+              (cd frontend && timeout "$a1_timeout" env WF_EXPECT_A1=1 WF_A1_PHASE="$phase" WF_NATIVE_URL="https://127.0.0.1:15443" WF_NATIVE_GUEST_IP="$a1_guest_ip" WF_NATIVE_SPKI="$a1_pin" WF_NATIVE_PASSWORD="$a1_password" WF_NATIVE_VIEWER_PASSWORD="$a1_viewer_password" node native-application-profiles-browser.mjs) | tee "native-a1-$phase-browser-results.txt"
+              local browser_rc=$?
+              set -e
+              if [[ "$phase" = pending ]]; then
+                local browser_result=FAIL
+                if [[ "$browser_rc" = 0 ]]; then browser_result=PASS; fi
+                a1_marker browser-done "$browser_result"
+                local pending_resolved=0
+                for i in $(seq 1 115); do
+                  if [[ "$(m sudo cat "$gate/no-pending" 2>/dev/null || true)" = READY ]]; then pending_resolved=1; break; fi
+                  sleep 1
+                done
+                test "$pending_resolved" = 1
+              fi
+              test "$browser_rc" = 0
+              m sudo test ! -e /var/lib/wallforge-agent/pending.json
+            ) &
+            a1_gate_pid=$!
+            set +e
+            wait "$a1_gate_pid"
+            local gate_rc=$?
+            a1_gate_pid=
+            set -e
+            local gate_result=FAIL
+            if [[ "$gate_rc" = 0 ]]; then gate_result=PASS; fi
+            m sudo sh -c 'umask 077; printf "%s\n" "$2" > "$1/done.tmp"; mv "$1/done.tmp" "$1/done"' sh "$gate" "$gate_result"
+            if [[ "$gate_rc" != 0 ]]; then
+              set +e
+              wait "$native_apply_pid"
+              native_apply_pid=
+              set -e
+              exit 1
+            fi
+          }
+          for phase in db-nss qualified untrusted pending; do run_a1_phase "$phase"; done
+          unset a1_password a1_viewer_password
           ready=0
           for i in $(seq 1 300); do
             if m sudo test -f /var/tmp/wf-p2b-browser-gate/ready; then ready=1; break; fi
@@ -589,6 +717,7 @@ jobs:
           test "$native_apply_rc" = 0
           m sudo test ! -e /var/tmp/wf-p2b-browser-gate
           m sudo test ! -e /var/tmp/wf-p2c-browser-gate
+          for phase in db-nss qualified untrusted pending; do m sudo test ! -e "/var/tmp/wf-a1-browser-gate-$phase"; done
           m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
           sudo multipass restart wf-native
           ready=0
@@ -673,6 +802,9 @@ jobs:
             native-browser-results.txt
             native-p2b-browser-results.txt
             native-p2c-browser-results.txt
+            native-a1-*-browser-results.txt
+            a1-*-firewall-before.txt
+            a1-*-firewall-after.txt
             p2c-browser-firewall-before.txt
             p2c-browser-firewall-after.txt
             p2b-browser-firewall-before.txt
