@@ -162,7 +162,7 @@ export function validLifecycle(p:LifecycleReview):boolean{
     const r=p.resultRule,s=p.selectedRule,t=p.desiredTransition,n=p.logicalPosition;
     return validNormalizedRule(r)&&hasDestination(r)&&(!p.routeBindings?.length&&!hasAnnotations(r)&&!hasAnnotations(s)||!!t&&t.after==='active'&&Number.isInteger(n)&&n!>0&&n!<=256&&(p.operation==='create'?s===null&&t.before==='absent':validNormalizedRule(s)&&s.family===r.family&&!sameRule(s,r)&&t.before==='active'));
   }
-  if(!isLifecycle(p.operation))return !p.routeBindings?.length;
+  if(!isLifecycle(p.operation))return !p.routeBindings?.length&&!hasAnnotations(p.selectedRule)&&!hasAnnotations(p.resultRule);
   const r=p.selectedRule,t=p.desiredTransition,n=p.logicalPosition;
   return validNormalizedRule(r)&&hasDestination(r)&&typeof n==='number'&&Number.isInteger(n)&&n>=1&&n<=256&&!!t&&
     (p.operation==='delete'?t.before==='active'&&t.after==='absent':p.operation==='rule-disable'?t.before==='active'&&t.after==='disabled':t.before==='disabled'&&t.after===(p.operation==='rule-enable'?'active':'absent'))&&

@@ -41,17 +41,19 @@ try {
   await button('Add rule').click();await field('Direction').waitFor();
   await field('IP version').selectOption({label:'IPv'+family});await field('Protocol').selectOption(protocol);await field('Source IP/CIDR').fill(peer+(family===4?'/32':'/128'));await field('Destination IP/CIDR').fill(host+(family===4?'/32':'/128'));
   await field('First port').fill('18080');await field('Last port').fill('18080');await field('Per-rule logging').selectOption('log');await field('Comment (optional)').fill('Browser 42 - سلام');
-  const p=await preview();assert.equal(p.after.logMode,'log');assert.equal(p.after.comment,'Browser 42 - سلام');assert.equal(p.after.family,family);assert.equal(p.after.protocol,protocol);
-  await apply();assert.equal(logging().length,1);assert.match(logging()[0],/--ctstate NEW.*--limit 3\/(?:min|minute).*--limit-burst 10/);packet(true);assert.ok(count()>0);
+  const p=await preview();assert.equal(p.after.logMode,'log');assert.equal(p.after.comment,'Browser 42 - سلام');assert.equal(p.after.family,family);assert.equal(p.after.protocol,protocol);assert.equal(p.after.source,peer+(family===4?'/32':'/128'));assert.equal(p.after.destination,host+(family===4?'/32':'/128'));assert.deepEqual([p.after.portStart,p.after.portEnd],[18080,18080]);assert.equal(p.after.direction??'in','in');assert.equal(p.after.interface??null,null);assert.equal(p.after.sourcePorts,undefined);assert.equal(p.after.destinationPorts,undefined);
+  const selector=['-p',protocol,'-s',p.after.source,'-d',p.after.destination,'--dport','18080'];
+  const kernel=()=>{vm(match,'-C',prefix+'-user-input',...selector,'-j','ACCEPT');vm(match,'-C',prefix+'-user-input',...selector,'-j',prefix+'-user-logging-input');};
+  await apply();kernel();assert.equal(logging().length,1);assert.match(logging()[0],/--ctstate NEW.*--limit 3\/(?:min|minute).*--limit-burst 10/);packet(true);assert.ok(count()>0);
   assert.ok(vm('cat',family===4?'/etc/ufw/user.rules':'/etc/ufw/user6.rules').includes('comment='+Buffer.from(p.after.comment).toString('hex')));await confirm();
   const inv=await readRules(),row=inv.rules.find(r=>JSON.stringify(r.rule)===JSON.stringify(p.after)||r.rule?.comment===p.after.comment&&r.family===(family===4?'ipv4':'ipv6')&&r.protocol===protocol);assert.ok(row?.manageable);
   const old=hashes(),oldChains=owned(),number=row.logicalPosition??row.position;
   await button('Edit rule '+number).click();await field('Per-rule logging').waitFor();assert.equal(await field('Comment (optional)').inputValue(),p.after.comment);await field('Per-rule logging').selectOption('log-all');await field('Comment (optional)').fill('All matching 43');
-  const q=await preview();assert.deepEqual(q.selectedRule,p.after);assert.equal(q.after.logMode,'log-all');assert.equal(q.after.comment,'All matching 43');await apply();assert.equal(logging().length,1);assert.doesNotMatch(logging()[0],/--ctstate NEW/);assert.match(logging()[0],/--limit 3\/(?:min|minute).*--limit-burst 10/);packet(true);await rollback();
-  assert.equal(hashes(),old);assert.deepEqual(owned(),oldChains);
+  const q=await preview();assert.deepEqual(q.selectedRule,p.after);assert.equal(q.after.logMode,'log-all');assert.equal(q.after.comment,'All matching 43');assert.deepEqual(q.after,{...p.after,logMode:'log-all',comment:'All matching 43'});await apply();kernel();assert.equal(logging().length,1);assert.doesNotMatch(logging()[0],/--ctstate NEW/);assert.match(logging()[0],/--limit 3\/(?:min|minute).*--limit-burst 10/);packet(true);await rollback();
+  assert.equal(hashes(),old);assert.deepEqual(owned(),oldChains);kernel();
   const restored=await readRules();assert.ok(restored.rules.some(r=>r.rule?.comment===p.after.comment&&r.rule.logMode==='log'));
   await button('Delete rule '+number).click();await preview();await apply(true);packet(false);await confirm(true);
-  assert.equal(hashes(),start);assert.deepEqual(owned(),chains);
+  assert.equal(hashes(),start);assert.deepEqual(owned(),chains);assert.throws(()=>vm(match,'-C',prefix+'-user-input',...selector,'-j','ACCEPT'),e=>e.status===1);
  }
  const after=await readRules();assert.equal(after.snapshot,before.snapshot);
  assert.deepEqual(mutations,Array.from({length:4},()=>['preview','apply','confirm','preview','apply','rollback','preview','apply','confirm']).flat());

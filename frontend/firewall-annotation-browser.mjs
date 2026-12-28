@@ -35,7 +35,7 @@ try{
   if(path.endsWith('/renew'))return reply(200,session=renewFixtureSession(session));
   if(path.endsWith('/firewall/rules'))return reply(200,data());if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:raw(),error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});if(path.endsWith('/audit'))return reply(200,[]);
-  if(path.endsWith('/pending'))return reply(200,pending?.state??{pending:false});
+  if(path.endsWith('/pending'))return reply(200,pending?(bad==='unknownOp'?{...pending.state,operation:'invented'}:bad==='missingOp'?{...pending.state,operation:undefined}:bad==='strippedPending'?{...pending.state,selectedRule:fixture.base,resultRule:fixture.base}:pending.state):{pending:false});
   if(!path.includes('/changes/'))return reply(404,{});
   assert.equal(request.method(),'POST');assert.equal(request.headers()['x-wallforge-csrf'],'bound');const body=request.postDataJSON();posts.push({path,body});
   if(path.endsWith('/preview')){
@@ -49,6 +49,9 @@ try{
    plan={changeId:identity(posts.length).slice(-48),operation:body.operation,selectedRule:before,logicalPosition:selected?.logicalPosition??(rows.findIndex(r=>r.family==='ipv6')+1||rows.length+1),desiredTransition:{before:transition[0],after:transition[1]},before:selected?.enabled?raw()[selected.position-1]:null,after,...exactBindings(before,after),expiresIn:120,rollbackSeconds:90,protectedPorts:[22,2222,5443],warning:'Verify connection.'};
    if(bad==='stripped'){const {logMode,comment,...stripped}=after;return reply(200,{...plan,after:stripped});}
    if(bad==='protected')return reply(200,{...plan,protectedPorts:[22,18080,5443]});
+   if(bad==='source')return reply(200,{...plan,after:{...after,source:'198.18.9.0/24'}});
+   if(bad==='destination')return reply(200,{...plan,after:{...after,destination:'198.18.9.0/24'}});
+   if(bad==='canonical')return reply(200,{...plan,after:{...after,source:'198.18.1.0/24',destination:'198.18.2.0/24'}});
    if(bad==='selected')return reply(200,{...plan,selectedRule:fixture.base});
    return reply(200,plan);
   }
@@ -59,7 +62,7 @@ try{
    else if(plan.operation==='delete'||plan.operation==='rule-discard')rows.splice(pos,1);else rows[pos].enabled=plan.operation==='rule-enable';
    rev++;
    pending={previous,state:{pending:true,operation:plan.operation,selectedRule:plan.selectedRule,resultRule:plan.after,logicalPosition:plan.logicalPosition,desiredTransition:plan.desiredTransition,actor:'fixture',changeId:plan.changeId,deadlineUtc:Date.now()/1000+90,protectedPorts:[22,5443],interfaceBindings:plan.interfaceBindings,routeBindings:plan.routeBindings,before,after:raw()}};
-   return reply(200,bad==='pending'?{...pending.state,resultRule:{...pending.state.resultRule,comment:undefined}}:pending.state);
+   return reply(200,bad==='pending'?{...pending.state,resultRule:{...pending.state.resultRule,comment:undefined}}:bad==='strippedPending'?{...pending.state,selectedRule:fixture.base,resultRule:fixture.base}:pending.state);
   }
   if(path.endsWith('/rollback')){rows=pending.previous;rev++;pending=null;return reply(200,{pending:false});}
   if(path.endsWith('/confirm')){pending=null;return reply(200,{pending:false});}
@@ -88,17 +91,46 @@ try{
  await field('Comment (optional)').fill('All matching');await field('Per-rule logging').selectOption('log-all');
  bad='stripped';await preview();await modal.getByRole('alert').filter({hasText:'could not be verified'}).waitFor();assert.equal(await button('Apply with rollback').count(),0);
  bad='protected';await preview();await modal.getByRole('alert').filter({hasText:'could not be verified'}).waitFor();assert.equal(await button('Apply with rollback').count(),0);
+ for(const corrupt of ['source','destination']){bad=corrupt;await preview();await modal.getByRole('alert').filter({hasText:'could not be verified'}).waitFor();assert.equal(await button('Apply with rollback').count(),0);}
  bad='';const exact=await preview();assert.deepEqual(exact.request.rule,fixture.replacement);await modal.getByText(/After Logging: log-all/).waitFor();await apply();await modal.getByText(/Logging: log-all · Comment: All matching/).first().waitFor();await rollback();
  await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('none');await field('Comment (optional)').fill('');
- const clear=await preview();assert.deepEqual(clear.request.rule,{...fixture.base,logMode:'none',comment:null});assert.deepEqual(clear.response.after,fixture.base);await modal.getByText(/After Logging: none · Comment: none/).waitFor();await apply();await rollback();
+ for(const corrupt of ['source','destination']){bad=corrupt;await preview();await modal.getByRole('alert').filter({hasText:'could not be verified'}).waitFor();assert.equal(await button('Apply with rollback').count(),0);}
+ bad='';const clear=await preview();assert.deepEqual(clear.request.rule,{...fixture.base,logMode:'none',comment:null});assert.deepEqual(clear.response.after,fixture.base);await modal.getByText(/After Logging: none · Comment: none/).waitFor();await apply();await rollback();
  await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');
  await preview();bad='pending';await apply();await modal.getByText(/Pending scope could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();bad='';
+ // A wholly stripped apply result and continued stripped pending GET are
+ // otherwise legacy-shaped. Keep this change recovery-only across checks/views.
+ await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');
+ await preview();bad='strippedPending';await apply();await modal.getByText(/Pending scope could not be verified/).waitFor();
+ const strippedRead=page.waitForResponse(r=>r.url().endsWith('/changes/pending'));await modal.getByRole('button',{name:'Check pending change',exact:true}).click();assert.equal((await strippedRead).status(),200);
+ await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);assert.equal(await modal.getByLabel(/verified external connectivity/).isEnabled(),false);
+ await modal.getByRole('button',{name:'Close review',exact:true}).click();await button('Overview').click();await button('Firewall').click();await page.getByText(/Confirmation pending/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);
+ await page.reload();await button('Firewall').click();await page.getByText(/Confirmation pending/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);
+ await page.addInitScript(()=>{const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){if(key==='wf-recovery-only')throw Error('Storage unavailable');return read.call(this,key);};});
+ await page.reload();await button('Firewall').click();await page.getByText(/Confirmation pending/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);
+ bad='';const exactRead=page.waitForResponse(r=>r.url().endsWith('/changes/pending'));await modal.getByRole('button',{name:'Check pending change',exact:true}).click();assert.equal((await exactRead).status(),200);
+ // Deliberately recovery-only even after a correct response: explicit rollback.
+ await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();
+ // A valid annotated apply may also be corrupted only on a later GET.
+ await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');
+ await preview();await apply();bad='strippedPending';const late=page.waitForResponse(r=>r.url().endsWith('/changes/pending'));await modal.getByRole('button',{name:'Check pending change',exact:true}).click();assert.equal((await late).status(),200);
+ await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();bad='';
+ // Unknown/missing operation on a refreshed pending GET must never become confirmable.
+ await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');
+ await preview();await apply();
+ for(const corrupt of ['unknownOp','missingOp']){
+   bad=corrupt;const observed=page.waitForResponse(r=>r.url().endsWith('/changes/pending'));await modal.getByRole('button',{name:'Check pending change',exact:true}).click();assert.equal((await observed).status(),200);
+   await modal.getByText('Unverified pending rule. Check status or roll back.').waitFor();assert.equal(await modal.getByLabel(/verified external connectivity/).isEnabled(),false);assert.equal(await button('Confirm change').isEnabled(),false);
+ }
+ await rollback();bad='';
  await button('Disable rule 2').click();await preview();await apply();await modal.getByLabel(/verified external connectivity/).check();await button('Confirm change').click();await ready();
  assert.equal(await button('Edit rule 2').isEnabled(),false);await button('Enable rule 2').click();await preview();await apply();await rollback();
  await button('Enable rule 2').click();await preview();await apply();await modal.getByLabel(/verified external connectivity/).check();await button('Confirm change').click();await ready();
  await button('Delete rule 2').click();await preview();await apply(true);await rollback();
  await open();await field('Protocol').selectOption('gre');assert.equal(await field('Per-rule logging').count(),0);await cancel();
  // Explicit creation: comment-only metadata, new IPv4 TCP port; no raw CLI or named services.
+ await open();await field('First port').fill('18401');await field('Last port').fill('18401');await field('Comment (optional)').fill('Metadata only');
+ await field('Source IP/CIDR').fill('198.18.1.42/24');await field('Destination IP/CIDR').fill('198.18.2.81/24');bad='canonical';const normalized=await preview();assert.equal(normalized.response.after.source,'198.18.1.0/24');assert.equal(normalized.response.after.destination,'198.18.2.0/24');await button('Apply with rollback').waitFor();await cancel();bad='';
  await open();await field('First port').fill('18401');await field('Last port').fill('18401');await field('Comment (optional)').fill('Metadata only');
  const created=await preview();assert.equal(created.request.rule.logMode,'none');assert.equal(created.request.rule.comment,'Metadata only');assert.equal(created.request.rule.portStart,18401);await apply();await rollback();
  // Existing outbound IPv6/UDP attributes survive opening and edits; no family change.

@@ -31,7 +31,7 @@ try {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
-  const {validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber,protocolOptions,editableRule,ruleDescription,validPortSet,sameRule,samePortSelectors,sameScope,validBindings,validComment,sameAnnotations,hasAnnotations}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber,protocolOptions,editableRule,ruleDescription,validPortSet,sameRule,samePortSelectors,sameScope,validBindings,sameRouteNetworks,validComment,sameAnnotations,hasAnnotations}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
   const {validRuleSnapshot,validCapabilities,previewBindingsMatch}=await import(pathToFileURL(resolve(cache,'firewall-rule-inventory.mjs')).href);
   const {parsePortSelector}=await import(pathToFileURL(resolve(cache,'firewall-port-input.mjs')).href);
   const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
@@ -185,6 +185,15 @@ try {
     const p=p2c.preview,review={...p,resultRule:p.after};
     assert.equal(validLifecycle(review),true);
     assert.equal(validLifecycle(p2c.pending),true);
+    for(const operation of [undefined,'unknown','enable','disable']) {
+      assert.equal(validLifecycle({...p2c.pending,operation}),false);
+      assert.equal(validLifecycle({...p2c.pending,operation,selectedRule:null}),false);
+      assert.equal(validLifecycle({...p2c.pending,operation,resultRule:p2c.base}),false);
+    }
+    assert.equal(validLifecycle({operation:'enable',selectedRule:null,resultRule:null,routeBindings:[]}),true);
+    assert.equal(validLifecycle({routeBindings:[]}),true);
+    assert.equal(sameRouteNetworks({...p2c.annotated,source:'198.18.1.42/24'},{...p2c.annotated,source:'198.18.1.0/24'}),true);
+    assert.equal(sameRouteNetworks({...p2c.annotated,destination:'198.18.3.0/24'},{...p2c.annotated,destination:'198.18.4.0/24'}),false);
     assert.equal(previewBindingsMatch(review,p2c.snapshot.ruleCapabilities,p2c.annotated),true);
     assert.equal(previewBindingsMatch({...review,selectedRule:p2c.base},p2c.snapshot.ruleCapabilities,p2c.annotated),false);
     assert.equal(validLifecycle({...review,resultRule:{...p2c.replacement,comment:undefined}}),false);

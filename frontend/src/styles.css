@@ -18,11 +18,8 @@ p{margin-bottom:var(--gap)}
 .header-brand,.header-controls,.account{display:flex;align-items:center;min-width:0}
 .header-controls{gap:16px}
 .header-session-note,.account-role,.text-small,.hint,.footer{color:var(--subtle);font-size:.8rem}
-.header-session-note{white-space:nowrap}
 .account{gap:10px}
-.account-avatar{display:grid;place-items:center;width:35px;height:35px;flex-shrink:0;border:1px solid var(--control);border-radius:50%;background:var(--raised);font-size:.85rem;font-weight:750}
 .account-details{display:flex;flex-direction:column;min-width:0}
-.account-name{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.82rem;font-weight:700}
 .account-role{font-size:.75rem}
 .account-expiry{color:var(--subtle);font-size:.72rem;white-space:nowrap;font-variant-numeric:tabular-nums}
 .account-expiry.session-warning{color:var(--text);font-weight:650}
