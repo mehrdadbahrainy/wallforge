@@ -270,7 +270,7 @@ def typed_ports_acceptance(admin,baseline):
     assert snapshot()==baseline and not JOURNAL.exists()
     # Read-only annotated same-family rule blocks new typed scope even if the
     # apparent port differs. External edits are deliberate disposable fixtures.
-    system('ufw','allow','in','proto','tcp','from','198.18.0.2','to','0.0.0.0/0','port','18093','comment','typed-unknown')
+    system('ufw','allow','in','proto','tcp','from','198.18.0.2','to','0.0.0.0/0','port','18093','comment','typed-unknown!')
     admin.preview(typed(4,'tcp'),status=409)
     index=next(i for i,line in enumerate(admin.rules(),1) if 'typed-unknown' in line)
     system('ufw','--force','delete',str(index));assert snapshot()==baseline
@@ -847,7 +847,7 @@ assert s.recv(64)==b'wf-route'
             assert admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']['reloadPolicyDigest']==caps['routeSelectors']['reloadPolicyDigest']
         evidence('untouched Ubuntu stock inactive init hooks qualified; executable/custom copies refused before mutation and exact restoration requalifies')
         # Unknown same-family user scope is opaque and blocks expanded route.
-        system('ufw','allow','in','proto','tcp','from','198.18.0.2','to','0.0.0.0/0','port','18093','comment','route-unknown')
+        system('ufw','allow','in','proto','tcp','from','198.18.0.2','to','0.0.0.0/0','port','18093','comment','route-unknown!')
         admin.preview(routed(4,'tcp'),status=409)
         index=next(i for i,line in enumerate(admin.rules(),1) if 'route-unknown' in line)
         system('ufw','--force','delete',str(index));assert snapshot()==baseline
@@ -1048,6 +1048,156 @@ assert s.recv(64)==b'wf-route'
     assert snapshot()==baseline and not DISABLED.exists()
 
 
+def annotation_acceptance(admin,baseline):
+    # All listeners/temporary direct drift are fixture-owned in disposable native VM.
+    assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and observe_route_stock_live()==ROUTE_STOCK_LIVE
+    import select
+    def owned():
+        return {f:[x for x in system('iptables' if f==4 else 'ip6tables','-S').stdout.splitlines()
+                   if re.match(r'^-A ufw6?-user-(?:input|output|logging-input|logging-output|logging-forward) ',x)]
+                for f in (4,6)}
+    original=owned()
+    def locate(target):
+        inv=admin.call('/api/host/firewall/rules')
+        return inv,next(r for r in inv['rules'] if r['rule']==target)
+    def row_change(target,op,new=None,confirm=True):
+        inv,row=locate(target)
+        plan=admin.call(PREFIX+'preview',dict(operation=op,index=row['position'],rule=new,snapshot=inv['snapshot'],identity=row['identity']))
+        cid=plan['changeId'];admin.change('apply',cid)
+        if confirm:admin.change('confirm',cid)
+        return cid
+    def log_packets(f,direction):
+        chain=('ufw' if f==4 else 'ufw6')+'-user-logging-'+direction
+        lines=system('iptables' if f==4 else 'ip6tables','-L',chain,'-v','-x','-n').stdout.splitlines()
+        return sum(int(p[0]) for line in lines if (p:=line.split()) and len(p)>2 and p[0].isdigit() and p[2]=='LOG')
+    caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']['annotationSelectors']
+    print(json.dumps(dict(annotationDiscovery=caps,ownedHost=original)),flush=True)
+    assert caps['available'] and caps['logModes']==['none','log','log-all'] and caps['commentMetadataOnly']
+    for bad in (dict(rule(22),logMode='log',comment=None),dict(rule(),logMode='log',comment='delete'),
+                dict(rule(),logMode='log',comment='x\n-y'),dict(rule(),logMode='log',comment='x'*97),
+                dict(rule(),logMode='log',comment='x;id'),dict(rule(),logMode='invalid',comment=None),
+                dict(rule(),protocol='any',logMode='log',comment=None),dict(rule(),logMode='log')):
+        admin.preview(bad,status=409)
+    assert snapshot()==baseline and not JOURNAL.exists()
+    # Direct live-only logging body is not overwritten by unrelated host edits.
+    direct=['iptables','-A','ufw-user-logging-input','-p','tcp','--dport','18399','-j','RETURN']
+    system(*direct)
+    try:
+        admin.preview(rule(18081),status=409)
+        admin.preview(dict(rule(),logMode='log',comment='Fixture 1'),status=409)
+        assert not JOURNAL.exists() and snapshot()==baseline
+    finally:system(direct[0],'-D',*direct[2:])
+    # Pre-existing loglevel change (disk only) fails closed; no global policy write.
+    config=pathlib.Path('/etc/ufw/ufw.conf');config_bytes=config.read_bytes();assert b'LOGLEVEL=low' in config_bytes
+    try:
+        config.write_bytes(config_bytes.replace(b'LOGLEVEL=low',b'LOGLEVEL=high'))
+        assert not admin.call('/api/host/firewall/rules')['ruleCapabilities']['annotationSelectors']['available']
+        admin.preview(dict(rule(),logMode='log-all',comment=None),status=409)
+        assert snapshot()==baseline
+    finally:config.write_bytes(config_bytes)
+    udp_server="""import socket,sys
+s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM)
+s.bind((sys.argv[2],int(sys.argv[3])))
+print('ready',flush=True)
+while True:
+ data,address=s.recvfrom(1024)
+ s.sendto(data,address)
+"""
+    udp_client="""import socket,sys
+s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM)
+s.settimeout(1.5)
+s.sendto(b'annotation-fixture',(sys.argv[2],int(sys.argv[3])))
+assert s.recvfrom(1024)[0]==b'annotation-fixture'
+"""
+    servers=[]
+    try:
+        for f,af,host,peer in ((4,socket.AF_INET,'198.18.0.1','198.18.0.2'),(6,socket.AF_INET6,'2001:db8:31::1','2001:db8:31::2')):
+            for proto in ('tcp','udp'):
+                port=18080
+                def packet():
+                    if proto=='tcp':return probe(f,port)
+                    x=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(af),host,str(port),check=False)
+                    assert x.returncode==0 or ('TimeoutError' in x.stderr or 'ConnectionRefusedError' in x.stderr),x.stderr
+                    return x.returncode==0
+                if proto=='udp':
+                    proc=subprocess.Popen(['python3','-u','-c',udp_server,str(af),host,str(port)],
+                                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(proc)
+                    ready,_,_=select.select([proc.stdout],[],[],5)
+                    assert ready and proc.stdout.readline().strip()=='ready'
+                assert not packet()
+                r=dict(rule(port,f),protocol=proto,logMode='log',comment='Rule 42 - سلام')
+                cid=begin(admin,r);assert packet() and log_packets(f,'input')>0
+                admin.change('confirm',cid)
+                inv,row=locate(r);assert row['manageable']
+                assert any('Rule 42 - سلام' in line and '(log)' in line for line in admin.rules())
+                tail=rule(18082,f);cid=begin(admin,tail);admin.change('confirm',cid)
+                enabled_hash=snapshot();enabled_live=owned()
+                replacement=dict(r,logMode='log-all',comment='Changed 43')
+                cid=row_change(r,'update',new=replacement,confirm=False)
+                assert packet() and log_packets(f,'input')>0
+                assert locate(replacement)[1]['position']<locate(tail)[1]['position']
+                admin.change('rollback',cid);assert snapshot()==enabled_hash and owned()==enabled_live and packet()
+                cid=row_change(r,'update',new=replacement);assert packet()
+                deny=dict(replacement,action='deny')
+                row_change(replacement,'update',new=deny);assert not packet() and log_packets(f,'input')>0
+                row_change(deny,'update',new=replacement)
+                row_change(replacement,'rule-disable')
+                assert not packet()
+                disabled_hash=snapshot();disabled_bytes=DISABLED.read_bytes();disabled_live=owned()
+                cid=row_change(replacement,'rule-enable',confirm=False);assert packet()
+                admin.change('rollback',cid)
+                assert snapshot()==disabled_hash and DISABLED.read_bytes()==disabled_bytes and owned()==disabled_live and not packet()
+                row_change(replacement,'rule-enable');assert packet()
+                row_change(replacement,'delete');assert not packet()
+                row_change(tail,'delete');assert snapshot()==baseline and owned()==original and not DISABLED.exists()
+        evidence('actual IPv4/IPv6 TCP/UDP annotated INPUT allow and deny packet/log counters, Unicode metadata, non-tail log-mode replacement and exact chain/file/disabled rollback')
+        # Comment-only scoped output: kernel traffic decisions unchanged except
+        # explicit bounded deny. Verify outbound active logging with separately
+        # reachable peer TCP server and protected source/destination selectors.
+        for f,host,peer in ((4,'198.18.0.1','198.18.0.2'),(6,'2001:db8:31::1','2001:db8:31::2')):
+            proc=subprocess.Popen(['ip','netns','exec','wf-peer','python3','-m','http.server','18302','--bind',peer],
+                                  stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True);servers.append(proc)
+            time.sleep(.5);assert proc.poll() is None
+            def outgoing(src):
+                url='http://'+(peer if f==4 else '['+peer+']')+':18302/'
+                x=system('curl','--noproxy','*','--interface',host,'--local-port',str(src),'--max-time','2','-fsS',url,check=False)
+                assert x.returncode in (0,7,28),(x.returncode,x.stderr)
+                return x.returncode==0
+            offset=0 if f==4 else 100
+            assert outgoing(31300+offset)
+            r=dict(rule(18302,f),source=rule(18302,f)['destination'],destination=rule(18302,f)['source'],action='deny',
+                   portStart=None,portEnd=None,sourcePorts=[[31301+offset,31303+offset]],destinationPorts=[[18302,18302]],
+                   direction='out',interface='wf-veth',logMode='log-all',comment='Output fixture')
+            cid=begin(admin,r);assert not outgoing(31301+offset) and log_packets(f,'output')>0 and outgoing(31304+offset)
+            admin.change('confirm',cid)
+            row_change(r,'delete');assert snapshot()==baseline and owned()==original
+        evidence('actual both-family annotated scoped OUTPUT deny and adjacent source-port allowed, live logging counters and exact removal')
+        # Pending live-only logging drift must retain the exact durable preimage
+        # and journal, not erase an unpreviewed direct external entry.
+        r=dict(rule(),logMode='log-all',comment='Rollback fixture')
+        cid=begin(admin,r)
+        system(*direct)
+        try:
+            admin.change('rollback',cid,status=409)
+            assert JOURNAL.exists() and snapshot()==baseline and '18399' in system('iptables','-S','ufw-user-logging-input').stdout
+        finally:system(direct[0],'-D',*direct[2:])
+        admin.change('rollback',cid);assert snapshot()==baseline and owned()==original and not JOURNAL.exists()
+        cid=begin(admin,r);assert probe()
+        system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
+        try:
+            assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
+            wait_for(lambda:not JOURNAL.exists(),125)
+            assert snapshot()==baseline and owned()==original and not probe()
+        finally:system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+        wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
+        evidence('annotation stock policy and direct live logging drift fail closed; independent host timer restores exact owned host/logging image and packet baseline')
+    finally:
+        for proc in servers:
+            proc.terminate();proc.wait(timeout=10)
+    assert snapshot()==baseline and owned()==original and not JOURNAL.exists() and not DISABLED.exists()
+
+
+
 BOOT_ROUTE_LINKS=(('wf-boot-in','wf-boot-ip'),('wf-boot-out','wf-boot-op'))
 BOOT_ROUTE_FORWARD=pathlib.Path('/var/tmp/wf-safe-route-boot-forward.json')
 
@@ -1094,7 +1244,7 @@ def setup_and_validate():
     processes=network_setup();retain_boot_route=False
     try:
         before=snapshot();assert not probe() and not probe(6);evidence('real IPv4 and IPv6 ingress blocked initially')
-        admin=Client();admin.login('wf-safe-admin','admin');viewer=Client();viewer.login('wf-safe-view','viewer')
+        admin=Client();admin_password=admin.login('wf-safe-admin','admin');viewer=Client();viewer.login('wf-safe-view','viewer')
         Client().call(PREFIX+'pending',status=401)
         viewer.call(PREFIX+'pending',status=403)
         viewer.call(PREFIX+'history',status=403)
@@ -1123,7 +1273,7 @@ def setup_and_validate():
         # External UFW edits deliberately use fixed benign disposable test ports.
         # This explicit-source IPv6 projection may omit (v6) beside its port.
         system('ufw','allow','in','proto','tcp','from','2001:db8:31::2','to','::/0','port','18092')
-        system('ufw','allow','in','proto','tcp','from','198.18.0.2','to','0.0.0.0/0','port','18093','comment','fixture-only')
+        system('ufw','allow','in','proto','tcp','from','198.18.0.2','to','0.0.0.0/0','port','18093','comment','fixture-only!')
         table=admin.call('/api/host/firewall/rules')
         ipv6=next(r for r in table['rules'] if r['rule'] and r['rule']['portStart']==18092)
         assert ipv6['family']=='ipv6' and ipv6['rule']['source']=='2001:db8:31::2/128' and ipv6['rule']['destination']=='::/0'
@@ -1169,6 +1319,11 @@ def setup_and_validate():
         typed_ports_acceptance(admin,before)
         host_direction_acceptance(admin,before)
         routed_forwarding_acceptance(admin,before)
+        # Keep the existing 20-minute session policy: fresh real PAM auth for
+        # a separately lengthy native phase, not a bypass or timeout change.
+        annotation_admin=Client();annotation_admin.login('wf-annotation-admin','admin')
+        annotation_acceptance(annotation_admin,before)
+        admin=Client();admin.login('wf-safe-admin','admin',password=admin_password)
         # Exact two-part state and actual reachability for independent IPv4/IPv6 rules.
         for f in (4,6):
             for port in (18080,18081):
@@ -1243,7 +1398,8 @@ def setup_and_validate():
             plan=fresh.call(PREFIX+'preview',dict(operation=op,index=row['position'],rule=None,snapshot=inv['snapshot'],identity=row['identity']))
             cid=plan['changeId'];fresh.change('apply',cid)
             if commit:fresh.change('confirm',cid)
-        for target in (typed,scoped):
+        annotated=dict(rule(18081,6),logMode='log-all',comment='Reboot annotation - سلام')
+        for target in (typed,scoped,annotated):
             cid=begin(fresh,target);fresh.change('confirm',cid);new_reboot_op(target,'rule-disable')
         prepare_boot_route_fixture()
         routed=dict(family=4,action='allow',protocol='tcp',source='198.18.42.2/32',destination='198.18.43.2/32',
@@ -1255,6 +1411,7 @@ def setup_and_validate():
         pathlib.Path('/var/tmp/wf-safe-disabled-reboot.sha256').write_text(saved)
         pathlib.Path('/var/tmp/wf-safe-typed-reboot.json').write_text(json.dumps(typed))
         pathlib.Path('/var/tmp/wf-safe-scoped-reboot.json').write_text(json.dumps(scoped))
+        pathlib.Path('/var/tmp/wf-safe-annotated-reboot.json').write_text(json.dumps(annotated))
         pathlib.Path('/var/tmp/wf-safe-routed-reboot.json').write_text(json.dumps(routed))
         new_reboot_op(routed,'rule-enable',False)
         args=['iptables','-C','ufw-user-forward','-i','wf-boot-in','-o','wf-boot-out','-p','tcp','-m','multiport','--dports','18200,18202','-m','multiport','--sports','31000:31009',
@@ -1263,7 +1420,7 @@ def setup_and_validate():
         assert DISABLED.exists() and not probe()
         pathlib.Path('/var/tmp/wf-safe-reboot-baseline.json').write_text(json.dumps(before))
         assert JOURNAL.exists();retain_boot_route=True
-        evidence('durable pending routed FORWARD re-enable with mixed legacy/P1/P2A/P2B disabled state preimage ready for reboot test')
+        evidence('durable pending routed FORWARD re-enable with mixed legacy/P1/P2A/P2B/P2C disabled state preimage ready for reboot test')
 
     finally:
         if BOOT_ROUTE_FORWARD.exists() and not retain_boot_route:restore_boot_route_fixture()
@@ -1291,7 +1448,7 @@ def post_reboot():
     cid=c.row_change('rule-discard',18080,confirm=False)
     pending=c.pending();assert pending['operation']=='rule-discard' and pending['selectedRule']==rule() and pending['desiredTransition']=={'before':'disabled','after':'absent'} and pending['before']==pending['after']
     c.change('confirm',cid);assert DISABLED.exists() and snapshot()==before
-    for kind in ('typed','scoped'):
+    for kind in ('typed','scoped','annotated'):
         target=json.loads(pathlib.Path('/var/tmp/wf-safe-'+kind+'-reboot.json').read_text())
         inv=c.call('/api/host/firewall/rules')
         row=next(x for x in inv['rules'] if x['rule']==target)
@@ -1316,7 +1473,7 @@ def post_reboot():
         c.change('confirm',cid)
     finally:restore_boot_route_fixture()
     assert not DISABLED.exists() and snapshot()==before
-    evidence('native reboot restores byte-exact mixed legacy/P1/P2A/P2B disabled state without reinserting routed rule or enabling forwarding; missing-link read-only and explicit fixture-only discard unchanged active UFW')
+    evidence('native reboot restores byte-exact mixed legacy/P1/P2A/P2B/P2C disabled state without reinserting routed rule or enabling forwarding; missing-link read-only and explicit fixture-only discard unchanged active UFW')
 
 
 

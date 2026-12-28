@@ -62,11 +62,13 @@ class Backend:
     def route_live_snapshot(self,policy):
         a.require(policy is not None and self.live_valid,'simulated live policy drift')
         return {str(f):[copy.deepcopy(r) for r in self.list if r['family']==f and a.route_rule(r)]+(['external'] if self.live_extra else []) for f in (4,6)}
-    def route_guard(self,snapshot,lines):
+    def route_guard(self,snapshot,lines,host=False):
         policy=self.route_reload_policy();live=self.route_live_snapshot(policy)
         a.require(live=={str(f):[r for r in snapshot['rules'] if r['family']==f and a.route_rule(r)] for f in (4,6)},
                   'simulated live route mismatch')
-        return dict(reloadPolicyDigest=policy['digest'],chains=live)
+        result=dict(reloadPolicyDigest=policy['digest'],chains=live)
+        if host:result['hostChains']={str(f):[copy.deepcopy(r) for r in self.list if r['family']==f and not a.route_rule(r)] for f in (4,6)}
+        return result
     def verify_route_reload_guard(self,guard):return a.Backend.verify_route_reload_guard(self,guard)
     def restore_files(self,snapshot):self.restored_files=copy.deepcopy(snapshot)
     def reload_restored(self,snapshot,guard=None,after_guard=None):
@@ -78,6 +80,7 @@ class Backend:
     def forwarding_state(self,family,interface=None):return True
     def global_forwarding(self):return a.Backend.global_forwarding(self)
     def route_bindings(self,*rules):return a.Backend.route_bindings(self,*rules)
+    def has_annotations(self,snapshot):return any(a.annotated_rule(r) for r in snapshot['rules'])
     def has_routed_rules(self,snapshot):return any(a.route_rule(r) for r in snapshot['rules'])
     def has_live_routed_rules(self):return self.live_extra or any(a.route_rule(r) for r in self.list)
     def require_no_live_routed_rules(self):return a.Backend.require_no_live_routed_rules(self)
@@ -161,6 +164,44 @@ class AuthoritativeTupleTests(unittest.TestCase):
         result=a.structured_rows(snap,lines,{22},a.tuple_rows(snap,lines))
         self.assertNotEqual(result['rules'][0]['identity'],result['rules'][1]['identity'])
         self.assertFalse(result['rules'][2]['manageable']);self.assertIsNone(result['rules'][2]['rule'])
+
+    def test_annotations_strict_schema_projection_and_body(self):
+        base=rule()
+        for bad in ('comment','log-all','in','delete','a!','a#b','a\nb','a\u200cb','x'*97,' a','a ',
+                    'a"b',"a'b",'a;b','a\\b','\ud800'):
+            with self.assertRaises((a.Rejected,UnicodeError)):a.normalized_rule(dict(base,logMode='log',comment=bad),set())
+        for data in (dict(base,logMode='log'),dict(base,comment='hello'),dict(base,logMode='unknown',comment=None),
+                     dict(base,protocol='any',logMode='log',comment=None),dict(rule(22),logMode='log',comment=None)):
+            with self.assertRaises(a.Rejected):a.normalized_rule(data,{22})
+        self.assertEqual(a.normalized_rule(dict(base,logMode='none',comment=None),set()),base)
+        r=a.normalized_rule(dict(base,logMode='log',comment='Rule 42 - سلام'),set())
+        self.assertEqual(a.Backend.commands('create',r,None)[0],
+                         ['allow','in','log','proto','tcp','from','0.0.0.0/0','to','0.0.0.0/0','port','18080','comment','Rule 42 - سلام'])
+        entry='allow_log tcp 18080 0.0.0.0/0 any 0.0.0.0/0 in comment='+r['comment'].encode().hex()
+        bodies=['-A ufw-user-logging-input -p tcp --dport 18080 -m conntrack --ctstate NEW -m limit --limit 3/min --limit-burst 10 -j LOG --log-prefix "[UFW ALLOW] "',
+                '-A ufw-user-logging-input -p tcp --dport 18080 -j RETURN',
+                '-A ufw-user-input -p tcp --dport 18080 -j ufw-user-logging-input',
+                '-A ufw-user-input -p tcp --dport 18080 -j ACCEPT']
+        self.assertEqual(a.tuple_candidate(4,entry,bodies),r)
+        self.assertTrue(a.projection_matches('[ 1] 18080/tcp ALLOW IN    Anywhere       (log) # '+r['comment'],r))
+        self.assertFalse(a.projection_matches('[ 1] 18080/tcp ALLOW IN    Anywhere       (log-all) # '+r['comment'],r))
+        for bad in (bodies[:-1],bodies[::-1],[bodies[0].replace('3/min','4/min'),*bodies[1:]], [bodies[0].replace('NEW','ESTABLISHED'),*bodies[1:]]):
+            self.assertIsNone(a.tuple_candidate(4,entry,bad))
+        for bad in (entry+'0',entry[:-2]+'ff',entry.replace('comment=','comment=GG')):
+            self.assertIsNone(a.tuple_candidate(4,bad,bodies))
+        snap=self.config(['### tuple ### '+entry,*bodies],[])
+        self.assertTrue(a.Backend.has_annotations(snap))
+        names=['ufw-user-input','ufw-user-output','ufw-user-logging-input','ufw-user-logging-output','ufw-user-logging-forward']
+        output='\n'.join(['-N '+n for n in names]+[line.replace('-p tcp --dport','-p tcp -m tcp --dport') for line in bodies])
+        entries=a.tuple_rows(snap,['[ 1] 18080/tcp ALLOW IN    Anywhere       (log) # '+r['comment']])
+        chains=a.annotation_host_snapshot(4,output,entries,snap)
+        self.assertEqual(len(chains['ufw-user-logging-input']),2)
+        for drift in (output+'\n-A ufw-user-logging-input -j RETURN',output.replace(' --ctstate NEW',' --ctstate ESTABLISHED'),
+                      output.replace(bodies[3].replace('-p tcp --dport','-p tcp -m tcp --dport'),''),
+                      output+'\n-A unknown -j ufw-user-logging-input'):
+            with self.assertRaises(a.Rejected):a.annotation_host_snapshot(4,drift,entries,snap)
+        self.assertTrue(a.overlaps(base,r))
+        self.assertEqual(a.owned_logging_chains(4,'-A ufw-user-logging-input -j RETURN',ignore_global_off=True),[])
 
     def test_route_snapshot_opaque_reference_and_live_body_order(self):
         v4=['### tuple ### route:allow tcp 18080 198.19.0.2/32 23000:23002 198.18.0.2/32 in_eth0!out_wf-other',
