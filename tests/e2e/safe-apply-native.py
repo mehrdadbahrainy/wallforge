@@ -403,21 +403,39 @@ def o1_order_research(admin,baseline):
     # transaction. The REAL independent root timer must restore A/B order,
     # remove C, and restore both family bytes with API and agent stopped.
     remove(6,18080,18081)
-    assert JOURNAL.read_bytes()==journal_bytes and time.monotonic()<journal['deadline']-10,'O1 fixture exceeded unshortened pending window'
+    interrupted_files=files();deadline=journal['deadline']
+    assert JOURNAL.read_bytes()==journal_bytes and time.monotonic()<deadline-10,'O1 fixture exceeded unshortened pending window'
     try:
         system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
         assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
         assert system('systemctl','is-active','--quiet','wallforge-api.service',check=False).returncode!=0
         assert system('systemctl','is-active','--quiet','wallforge-agent.service',check=False).returncode!=0
-        wait_for(lambda:not JOURNAL.exists(),125)
+        # A stop-triggered or premature rollback must not masquerade as an
+        # independent deadline recovery. Observe the original journal and
+        # interrupted durable image *after* both services are stopped and
+        # repeatedly before the real deadline. No UFW lock while polling.
+        assert JOURNAL.read_bytes()==journal_bytes and files()==interrupted_files and time.monotonic()<deadline
+        wait_end=time.monotonic()+125
+        while True:
+            try:current=JOURNAL.read_bytes()
+            except FileNotFoundError:
+                assert time.monotonic()>=deadline,'O1 recovery before original deadline'
+                break
+            assert current==journal_bytes
+            if time.monotonic()<deadline:
+                observed_files=files()
+                if time.monotonic()<deadline:assert observed_files==interrupted_files,'O1 durable restore began before deadline'
+            assert time.monotonic()<wait_end,'O1 independent recovery exceeded original wait budget'
+            time.sleep(min(.2,max(0,wait_end-time.monotonic())))
         assert files()==original_files and numbered()==original_rows and kernel()==original_kernel
         assert not DISABLED.exists()
         for f in (4,6):
             for port in (18080,18081):packet(f,port,True)
             packet(f,18082,False)
         audit=[json.loads(line) for line in pathlib.Path('/var/lib/wallforge-agent/audit.ndjson').read_text().splitlines()]
-        events=[x['event'] for x in audit if x.get('changeId')==pending_id]
-        assert events.count('rolled-back')==1 and 'confirmed' not in events and 'confirm-validated' not in events,events
+        records=[x for x in audit if x.get('changeId')==pending_id];events=[x['event'] for x in records]
+        assert all(events.count(event)==1 for event in ('apply-start','applied-pending','rolled-back')) and not any(event in events for event in ('confirmed','confirm-validated','rollback-failed')),events
+        assert next(x['when'] for x in records if x['event']=='rolled-back')>=journal['deadlineUtc'],'O1 audit rollback predates original deadline'
     finally:system('systemctl','start','wallforge-agent.service','wallforge-api.service')
     wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
     assert [re.sub(r'^\[\s*\d+\]\s*','',line) for line in admin.rules()]==original_rows and numbered()==original_rows
