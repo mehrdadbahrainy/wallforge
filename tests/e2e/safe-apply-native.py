@@ -259,10 +259,15 @@ def application_profiles_acceptance(admin,viewer,baseline):
             finally:hostile.unlink();malformed.unlink()
         assert admin.call(route)==observed
         # Read-only inventory while an ordinary pending mutation exists must
-        # not change the journal or rule/live postimage.
+        # not change the journal or rule/live postimage. Respect D1's explicit
+        # refresh cooldown before creating (not while holding) the pending change.
+        time.sleep(3.1)
         cid=begin(admin,rule(18081))
         pending_bytes=JOURNAL.read_bytes();pending_snapshot=snapshot();pending_live=live()
         admin.call(route)
+        # D1 config-only while pending avoids the UFW advisory runtime lock.
+        details=admin.call('/api/host/firewall/status-details')
+        assert details['configurationStatus']=='known' and details['observedManagedStatus']=='unknown' and details['agreement']=='unknown' and details['issues']==['pending-change-observation-deferred']
         assert JOURNAL.read_bytes()==pending_bytes and snapshot()==pending_snapshot and live()==pending_live
         admin.change('rollback',cid)
         assert snapshot()==baseline and live()==original_live

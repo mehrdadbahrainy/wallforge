@@ -408,21 +408,35 @@ def _d1_capture_process(argv,limit,seconds):
                         require(len(chunk)<=remaining_bytes,'UFW status details observation unavailable.')
                         if key.data:output.extend(chunk)
                         else:errors+=len(chunk)
-            remaining=end-time.monotonic()
-            require(remaining>0,'UFW status details observation unavailable.')
-            exitcode=proc.wait(timeout=remaining);reaped=True
-            require(exitcode==0 and errors==0,'UFW status details observation unavailable.')
-            return bytes(output).decode('utf-8','strict')
+            # Peek at exit without reaping the private group leader. Keep its
+            # PID reserved until pipe, exit, stderr and UTF-8 validation succeeds;
+            # otherwise a rejected observation must also kill silent descendants
+            # whose stdio was redirected, without risking a recycled PGID.
+            while True:
+                remaining=end-time.monotonic()
+                require(remaining>0,'UFW status details observation unavailable.')
+                try:exited=os.waitid(os.P_PID,proc.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+                except ChildProcessError:
+                    reaped=True  # No longer own a waitable leader; never signal a potentially reused group.
+                    raise Rejected('UFW status details observation unavailable.')
+                if exited is not None:break
+                time.sleep(min(.01,remaining))
+            require(exited.si_code==os.CLD_EXITED and exited.si_status==0 and errors==0,
+                    'UFW status details observation unavailable.')
+            decoded=bytes(output).decode('utf-8','strict')
+            # The kernel reported an already-exited leader; reap only after validation.
+            proc.wait();reaped=True
+            return decoded
         except BaseException:
-            # Kill group even if its parent exited but a descendant kept a pipe
-            # open. The group is private, not shared with any agent or host task.
+            # Leader remains unreaped even if it exited; PID cannot be recycled.
+            # Kill only this private group (including silent descendants).
             if not reaped:
                 try:os.killpg(proc.pid,signal.SIGKILL)
                 except ProcessLookupError:pass
             raise
 
 
-def d1_status_details():
+def d1_status_details(observe=True):
     result=dict(readOnly=True,manageable=False,observedUfwVersion=None,configuration=None,
                 configurationStatus='unavailable',observedManagedStatus='unknown',agreement='unknown',
                 effectivePolicy='not-inspected',observationSource='ufw-status-numbered-chain-presence',issues=[])
@@ -438,17 +452,22 @@ def d1_status_details():
         conf=d1_assignments(before[1],D1_CONF_VALUES)
     except (OSError,Rejected,UnicodeError):
         result['issues']=['configuration-unavailable'];return result
-    try:
-        status=d1_capture(D1_STATUS_ARGV)
-        lines=status.split('\n')
-        headers=[line for line in lines if line.startswith('Status:')]
-        require(headers in (['Status: active'],['Status: inactive']) and lines[0]==headers[0],
-                'UFW status details observation unavailable.')
-        if headers==['Status: inactive']:
-            require(all(not line for line in lines[1:]),'UFW status details observation unavailable.')
-        result['observedManagedStatus']=headers[0][8:]
-    except (OSError,Rejected,UnicodeError,subprocess.TimeoutExpired):
-        result['issues'].append('managed-status-unavailable')
+    if observe:
+        try:
+            status=d1_capture(D1_STATUS_ARGV)
+            lines=status.split('\n')
+            headers=[line for line in lines if line.startswith('Status:')]
+            require(headers in (['Status: active'],['Status: inactive']) and lines[0]==headers[0],
+                    'UFW status details observation unavailable.')
+            if headers==['Status: inactive']:
+                require(all(not line for line in lines[1:]),'UFW status details observation unavailable.')
+            result['observedManagedStatus']=headers[0][8:]
+        except (OSError,Rejected,UnicodeError,subprocess.TimeoutExpired):
+            result['issues'].append('managed-status-unavailable')
+    else:
+        # Do not contend for UFW's runtime lock while a pending change relies on
+        # the independent rollback timer. Configured values remain useful.
+        result['issues'].append('pending-change-observation-deferred')
     try:
         # Do not publish a mixed-version or mixed-configuration observation.
         require(d1_capture(D1_VERSION_ARGV).strip()==QUALIFIED_UFW_VERSION and d1_read_config()==before,
@@ -2353,7 +2372,7 @@ class SafeApply:
             keys(request,('op','actor'))
             require(self.clock()>=self.d1_next_read,'Status details refresh is busy; wait before refreshing.')
             try:
-                result=d1_status_details()
+                result=d1_status_details(observe=not self.journal.exists())
                 authorize_actor(actor)  # Do not return data after a concurrent local role/account revocation.
                 return result
             finally:self.d1_next_read=self.clock()+3
