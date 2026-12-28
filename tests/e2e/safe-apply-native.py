@@ -372,6 +372,10 @@ def single_profile_rule_acceptance(admin,baseline):
             assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
             wait_for(lambda:not JOURNAL.exists(),125);assert snapshot()==baseline and live()==original_live;packet(4,'tcp',expected=False)
         finally:system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+        # Type=simple start does not imply HTTPS listener readiness. The prior
+        # exact run passed every A2 assertion then next API GET raced startup.
+        wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
+        assert admin.call('/api/auth/me')['role']=='admin'  # Existing durable cookie contract on this baseline.
         assert snapshot()==baseline and live()==original_live and profile.read_bytes()==raw and nss.read_bytes()==edited
         evidence('actual A2 single-profile IPv4/IPv6 TCP/UDP tag/tuple packets, non-tail deny/reject and exact desired/file/live rollback, sticky definition drift and independent host timer')
     finally:
