@@ -152,6 +152,14 @@ def application_profiles_acceptance(admin,viewer,baseline):
     def body(name,ports):
         return f'[{name}]\ntitle=Native fixture\ndescription=Safe synthetic fixture\nports={ports}\n'.encode()
     original_live=live();original_config=config()
+    # A1 qualifies only an exact trusted local files NSS source. Ubuntu may
+    # ship db files; exercise that honest unavailable state and a temporary
+    # files-only disposable fixture, restoring the exact original bytes.
+    nss=pathlib.Path('/etc/nsswitch.conf');original_nss=nss.read_bytes()
+    def nss_config(value):
+        raw,count=re.subn(rb'(?m)^[ \t]*services[ \t]*:[^\r\n]*',b'services: '+value,original_nss)
+        assert count==1
+        return raw
     initial=admin.call(route)
     assert initial['readOnly'] and not initial['manageable'] and initial['observedUfwVersion']=='0.36.2-6'
     viewer.call(route,status=403);Client().call(route,status=401)
@@ -165,6 +173,7 @@ def application_profiles_acceptance(admin,viewer,baseline):
         'wf-a1-inherited':b'[DEFAULT]\ntitle=Inherited\ndescription=Inherited\nports=18091/tcp\n[WF A1 Inherited]\n',
         'wf-a1-duplicate-a':body('WF A1 Duplicate','18093/tcp'),
         'wf-a1-duplicate-z':body('WF A1 Duplicate','18094/udp'),
+        'wf-a1-alias':body('www','18096/tcp'),
     }
     paths=[directory/name for name in files]
     hostile=directory/'wf-a1-hostile-link'
@@ -173,9 +182,17 @@ def application_profiles_acceptance(admin,viewer,baseline):
     try:
         for name,raw in files.items():
             path=directory/name;path.write_bytes(raw);path.chmod(0o644)
+        nss.write_bytes(nss_config(b'db files'))
+        unqualified_services=admin.call(route)
+        assert not unqualified_services['available'] and unqualified_services['serviceSourceSha256'] is None
+        assert 'service-nss-unqualified' in unqualified_services['issues']
+        assert all(not r['available'] for r in unqualified_services['items'])
+        assert nss.read_bytes()==nss_config(b'db files') and snapshot()==baseline and live()==original_live
+        nss.write_bytes(nss_config(b'files'))
+        assert 'www' in [name for line in pathlib.Path('/etc/services').read_text().splitlines() for name in line.split('#',1)[0].split()[2:]]
         observed=admin.call(route)
         print(json.dumps(dict(profileCatalogue=observed)),flush=True)
-        assert observed['readOnly'] and observed['available'] and observed['catalogSha256']
+        assert observed['readOnly'] and observed['available'] and observed['catalogSha256'] and observed['serviceSourceSha256']
         assert all(not r['manageable'] and r['activeRuleStatus']=='not-inspected' for r in observed['items'])
         def row(name,result=observed):return next(r for r in result['items'] if r['name']==name)
         safe=row('WF A1 Safe')
@@ -185,7 +202,7 @@ def application_profiles_acceptance(admin,viewer,baseline):
         assert safe['sourceSha256']==hashlib.sha256(files['wf-a1-safe']).hexdigest()
         for name,reason in (('WF A1 Protected','protected-port'),('WF A1 Broad','broad-ports'),
                             ('WF A1 Named','named-or-unsupported-port'),('WF A1 Implicit','implicit-protocol'),
-                            ('WF A1 Inherited','inherited-defaults'),('WF A1 Duplicate','duplicate-profile-name')):
+                            ('WF A1 Inherited','inherited-defaults'),('WF A1 Duplicate','duplicate-profile-name'),('www','named-service-collision')):
             assert not row(name)['available'] and reason in row(name)['reasons'],row(name)
         # Compare actual installed UFW fixed list/info, using dry-run so
         # vendor dispatch does not write /run/ufw.lock or invoke initcaps.
@@ -194,7 +211,7 @@ def application_profiles_acceptance(admin,viewer,baseline):
         assert 'WF A1 Safe' in listed and '18080/tcp' in info and '18082:18084/udp' in info
         assert admin.call(route)==observed
         assert snapshot()==baseline and live()==original_live and config()==original_config and not JOURNAL.exists() and not DISABLED.exists()
-        assert all((directory/n).read_bytes()==raw for n,raw in files.items())
+        assert all((directory/n).read_bytes()==raw for n,raw in files.items()) and nss.read_bytes()==nss_config(b'files')
         # A profile-definition drift changes the digest, but no rule is ever
         # implicitly updated or added.
         (directory/'wf-a1-safe').write_bytes(body('WF A1 Safe','5443/tcp'))
@@ -231,7 +248,8 @@ def application_profiles_acceptance(admin,viewer,baseline):
     finally:
         for path in paths+[hostile,malformed]:
             if path.exists() or path.is_symlink():path.unlink()
-    assert admin.call(route)==initial
+        nss.write_bytes(original_nss)  # Fixture-only; product never writes NSS.
+    assert nss.read_bytes()==original_nss and admin.call(route)==initial
     assert snapshot()==baseline and live()==original_live and config()==original_config and not JOURNAL.exists() and not DISABLED.exists()
 
 

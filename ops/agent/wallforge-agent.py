@@ -368,14 +368,51 @@ def profile_directory_snapshot():
     finally:os.close(fd)
 
 
-def profile_services_local():
-    """UFW asks NSS getservbyname during discovery. Restrict qualification
-    to known local NSS backends, never trigger arbitrary remote resolution."""
+def profile_service_names(raw):
+    """Bounded local /etc/services grammar, including aliases on every valid
+    protocol. Conservative casefold collision (may refuse more than vendor).
+    Missing/malformed input never means absence of a named service."""
+    text=raw.decode('utf-8','strict')
+    require('\x00' not in text,'Malformed service name source.')
+    names=set()
+    for line in text.split('\n'):
+        value=line.split('#',1)[0].strip(' \t\r')
+        if not value:continue
+        require(value.isascii() and all(c.isprintable() or c=='\t' for c in value),'Malformed service name source.')
+        tokens=re.split(r'[ \t]+',value)
+        require(len(tokens)>=2 and len(tokens)<=64 and
+                re.fullmatch(r'[0-9]{1,5}/[A-Za-z0-9][A-Za-z0-9_\-]{0,15}',tokens[1]) is not None and
+                0<=int(tokens[1].split('/')[0])<=65535,'Malformed service name source.')
+        for name in tokens[:1]+tokens[2:]:
+            require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+\-]{0,127}',name) is not None,
+                    'Malformed service alias.')
+            names.add(name.casefold())
+            require(len(names)<=8192,'Service name source exceeds safe limit.')
+    require(names,'Missing or empty service name source.')
+    return frozenset(names)
+
+
+def profile_services_snapshot():
+    """Only trusted exact local files NSS is qualified. Never call NSS:
+    db/remote/mixed lookup cannot be proved from /etc/services alone, and a
+    concurrent nsswitch change must not trigger network resolution."""
     fd=trusted_profile_directory(('etc',))
-    try:raw=read_trusted_profile_file(fd,'nsswitch.conf',16384).decode('utf-8','strict')
+    try:
+        nss=read_trusted_profile_file(fd,'nsswitch.conf',16384)
+        text=nss.decode('utf-8','strict')
+        require('\x00' not in text,'Malformed service name configuration.')
+        rows=[line.split('#',1)[0].split(':',1)[1].split() for line in text.splitlines() if re.match(r'^\s*services\s*:',line)]
+        if rows!=[['files']]:return None,'service-nss-unqualified'
+        raw=read_trusted_profile_file(fd,'services',262144)
+        names=profile_service_names(raw)
+        digest=hashlib.sha256(json.dumps([hashlib.sha256(nss).hexdigest(),hashlib.sha256(raw).hexdigest()],separators=(',',':')).encode()).hexdigest()
+        return (names,digest),None
     finally:os.close(fd)
-    rows=[line.split('#',1)[0].split(':',1)[1].split() for line in raw.splitlines() if re.match(r'^\s*services\s*:',line)]
-    return len(rows)==1 and rows[0] in (['files'],['db','files'],['files','db'])
+
+
+def observe_profile_services():
+    try:return profile_services_snapshot()
+    except (Rejected,OSError,UnicodeError,ValueError):return None,'service-source-unavailable'
 
 
 def profile_text(value,limit):
@@ -419,10 +456,9 @@ def profile_numeric_expansion(declared,protected):
     return result,sorted(reasons)
 
 
-def parse_profile_catalogue(files,protected,services_qualified,service_lookup=None):
+def parse_profile_catalogue(files,protected,service_names):
     """Strict qualified subset of vendor RawConfigParser semantics. Unknown
     syntax, default inheritance and duplicate names remain non-actionable."""
-    service_lookup=socket.getservbyname if service_lookup is None else service_lookup
     rows=[];issues=[]
     for filename,raw in sorted(files.items()):
         digest=hashlib.sha256(raw).hexdigest()
@@ -448,11 +484,8 @@ def parse_profile_catalogue(files,protected,services_qualified,service_lookup=No
             declared=fields.get('ports')
             expansion,port_reasons=profile_numeric_expansion(declared,protected or set())
             reasons.extend(port_reasons)
-            if not services_qualified:reasons.append('service-lookup-unqualified')
-            else:
-                try:service_lookup(name)
-                except OSError:pass
-                else:reasons.append('named-service-collision')
+            if service_names is None:reasons.append('service-lookup-unqualified')
+            elif name.casefold() in service_names:reasons.append('named-service-collision')
             if protected is None:reasons.append('management-protection-unqualified')
             definition=hashlib.sha256(json.dumps([name,fields],sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
             rows.append(dict(name=name,title=title,description=description,
@@ -474,34 +507,34 @@ def parse_profile_catalogue(files,protected,services_qualified,service_lookup=No
 def profile_catalogue(backend):
     version=backend.rule_version()
     result=dict(readOnly=True,manageable=False,qualifiedUfwVersion=QUALIFIED_UFW_VERSION,
-                observedUfwVersion=version,available=False,catalogSha256=None,protectedPorts=[],items=[],issues=[])
+                observedUfwVersion=version,available=False,catalogSha256=None,serviceSourceSha256=None,protectedPorts=[],items=[],issues=[])
     if version!=QUALIFIED_UFW_VERSION:
         result['issues']=['unqualified-ufw-version'];return result
     try:files,issues=profile_directory_snapshot()
     except (Rejected,OSError,UnicodeError):
         result['issues']=['catalogue-unavailable'];return result
-    try:services_qualified=profile_services_local()
-    except (Rejected,OSError,UnicodeError):services_qualified=False
+    service_snapshot,service_issue=observe_profile_services()
+    service_names=service_snapshot[0] if service_snapshot is not None else None
+    result['serviceSourceSha256']=service_snapshot[1] if service_snapshot is not None else None
     try:protected=backend.protected_ports(read_only=True)
     except (Rejected,OSError,UnicodeError):protected=None
     result['protectedPorts']=sorted(protected) if protected is not None else []
     try:
-        rows,parse_issues=parse_profile_catalogue(files,protected,services_qualified)
+        rows,parse_issues=parse_profile_catalogue(files,protected,service_names)
         # Re-open trusted path and compare bounded raw bytes, not timestamps.
         reread,second_issues=profile_directory_snapshot()
         require(files==reread and issues==second_issues,'Application profile catalogue changed during read.')
         require(backend.rule_version()==version,'UFW version changed during profile catalogue read.')
-        try:again_services=profile_services_local()
-        except (Rejected,OSError,UnicodeError):again_services=False
+        again_services,again_issue=observe_profile_services()
         try:again_protected=backend.protected_ports(read_only=True)
         except (Rejected,OSError,UnicodeError):again_protected=None
-        require(again_services==services_qualified and again_protected==protected and
-                parse_profile_catalogue(reread,again_protected,again_services)==(rows,parse_issues),
+        require(again_services==service_snapshot and again_issue==service_issue and again_protected==protected and
+                parse_profile_catalogue(reread,again_protected,again_services[0] if again_services is not None else None)==(rows,parse_issues),
                 'Installed profile semantics changed during catalogue read.')
     except (Rejected,OSError,UnicodeError,ValueError):
-        result['issues']=['catalogue-unavailable-or-changed'];return result
+        result['issues']=['catalogue-unavailable-or-changed'];result['serviceSourceSha256']=None;return result
     issues=sorted(set(issues+parse_issues))
-    if not services_qualified:issues.append('service-lookup-unqualified')
+    if service_issue is not None:issues.append(service_issue)
     if protected is None:issues.append('management-protection-unqualified')
     if issues:
         for row in rows:row['reasons']=sorted(set(row['reasons']+['catalogue-unqualified']))
@@ -510,7 +543,7 @@ def profile_catalogue(backend):
         # A1 deliberately does not infer active/numbered rules from profiles.
         row['activeRuleStatus']='not-inspected'
     result.update(available=not issues,items=rows,issues=sorted(set(issues)),
-                  catalogSha256=hashlib.sha256(json.dumps([(n,hashlib.sha256(v).hexdigest()) for n,v in sorted(files.items())],separators=(',',':')).encode()).hexdigest() if not issues else None)
+                  catalogSha256=hashlib.sha256(json.dumps([version,result['serviceSourceSha256'],result['protectedPorts'],[(n,hashlib.sha256(v).hexdigest()) for n,v in sorted(files.items())]],separators=(',',':')).encode()).hexdigest() if not issues else None)
     # Ensure response remains comfortably below fixed agent/API frame cap.
     require(len(json.dumps(result,separators=(',',':')).encode())<=400000,'Application profile catalogue exceeds response limit.')
     return result

@@ -202,7 +202,7 @@ def validate_profile_catalogue(a):
     assert 'WF Native Safe' in listed and 'WF Native Broad' in listed
     info=UFWFrontend.get_application_info(frontend,'WF Native Safe')
     assert '18080/tcp' in info and '18082:18084/udp' in info
-    rows,issues=a.parse_profile_catalogue(files,{22,5443},True)
+    rows,issues=a.parse_profile_catalogue(files,{22,5443},frozenset({'http','www'}))
     assert not issues
     row=next(r for r in rows if r['name']=='WF Native Safe')
     assert not row['reasons']

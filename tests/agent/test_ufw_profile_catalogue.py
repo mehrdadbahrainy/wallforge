@@ -13,9 +13,6 @@ def profile(name, ports, title='Fixture', description='Synthetic profile'):
     return f'[{name}]\ntitle={title}\ndescription={description}\nports={ports}\n'.encode()
 
 
-def no_service(name):
-    raise OSError('synthetic no named service')
-
 
 class CatalogueTests(unittest.TestCase):
     def test_numeric_expansion_and_conservative_unavailable_profiles(self):
@@ -37,10 +34,7 @@ class CatalogueTests(unittest.TestCase):
             'case-z':profile('wf case','18096/tcp'),
             'control':profile('WF Control','18097/tcp',description='bad\u202econtrol'),
         }
-        def lookup(name):
-            if name=='WF Service':return 18091
-            return no_service(name)
-        rows,issues=a.parse_profile_catalogue(files,{22,5443},True,lookup)
+        rows,issues=a.parse_profile_catalogue(files,{22,5443},frozenset({'wf service'}))
         self.assertEqual(issues,[])
         def one(name):return next(r for r in rows if r['name']==name)
         self.assertEqual(one('WF Safe')['numericExpansion'],[
@@ -62,10 +56,10 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual([x['protocol'] for x in one('WF Implicit')['numericExpansion']],['tcp','udp'])
         self.assertEqual(len([r for r in rows if r['name']=='WF Duplicate']),2)
         for malformed in (b'\xff',b'[WF Bad]\nports=18080/tcp\nports=18081/tcp\n',b'\x00'):
-            self.assertEqual(a.parse_profile_catalogue({'bad':malformed},set(),True,no_service),([],['malformed-file']))
-        rows,issues=a.parse_profile_catalogue({'bad':profile('all','18080/tcp')},set(),True,no_service)
+            self.assertEqual(a.parse_profile_catalogue({'bad':malformed},set(),frozenset()),([],['malformed-file']))
+        rows,issues=a.parse_profile_catalogue({'bad':profile('all','18080/tcp')},set(),frozenset())
         self.assertEqual(rows,[]);self.assertEqual(issues,['unverified-profile-name'])
-        rows,_=a.parse_profile_catalogue({'safe':files['safe']},None,False,no_service)
+        rows,_=a.parse_profile_catalogue({'safe':files['safe']},None,None)
         self.assertIn('management-protection-unqualified',rows[0]['reasons']);self.assertIn('service-lookup-unqualified',rows[0]['reasons'])
 
     def test_descriptor_directory_read_never_follows_symlink_fifo_or_hardlink(self):
@@ -121,16 +115,16 @@ class CatalogueTests(unittest.TestCase):
         files={'safe':profile('WF Safe','18080/tcp')}
         backend=mock.Mock();backend.rule_version.return_value=a.QUALIFIED_UFW_VERSION
         backend.protected_ports.return_value={22,5443}
-        with mock.patch.object(a,'profile_directory_snapshot',return_value=(files,[])),mock.patch.object(a,'profile_services_local',return_value=True),mock.patch.object(a.socket,'getservbyname',side_effect=no_service):
+        with mock.patch.object(a,'profile_directory_snapshot',return_value=(files,[])),mock.patch.object(a,'observe_profile_services',return_value=((frozenset({'http','www'}),'a'*64),None)),mock.patch.object(a.socket,'getservbyname',side_effect=AssertionError('A1 must never call NSS')):
             result=a.profile_catalogue(backend)
             self.assertTrue(result['available']);self.assertTrue(result['readOnly']);self.assertFalse(result['manageable'])
             self.assertTrue(result['items'][0]['available']);self.assertFalse(result['items'][0]['manageable'])
             self.assertEqual(result['items'][0]['activeRuleStatus'],'not-inspected')
             self.assertEqual(backend.protected_ports.call_args_list,[mock.call(read_only=True),mock.call(read_only=True)])
-        with mock.patch.object(a,'profile_directory_snapshot',side_effect=[(files,[]),({'safe':profile('WF Safe','18081/tcp')},[])]),mock.patch.object(a,'profile_services_local',return_value=True),mock.patch.object(a.socket,'getservbyname',side_effect=no_service):
+        with mock.patch.object(a,'profile_directory_snapshot',side_effect=[(files,[]),({'safe':profile('WF Safe','18081/tcp')},[])]),mock.patch.object(a,'observe_profile_services',return_value=((frozenset({'http','www'}),'a'*64),None)),mock.patch.object(a.socket,'getservbyname',side_effect=AssertionError('A1 must never call NSS')):
             changed=a.profile_catalogue(backend)
             self.assertFalse(changed['available']);self.assertEqual(changed['items'],[]);self.assertIsNone(changed['catalogSha256'])
-        with mock.patch.object(a,'profile_directory_snapshot',return_value=(files,['untrusted-or-unreadable-file'])),mock.patch.object(a,'profile_services_local',return_value=True),mock.patch.object(a.socket,'getservbyname',side_effect=no_service):
+        with mock.patch.object(a,'profile_directory_snapshot',return_value=(files,['untrusted-or-unreadable-file'])),mock.patch.object(a,'observe_profile_services',return_value=((frozenset({'http','www'}),'a'*64),None)),mock.patch.object(a.socket,'getservbyname',side_effect=AssertionError('A1 must never call NSS')):
             uncertain=a.profile_catalogue(backend)
             self.assertFalse(uncertain['available']);self.assertFalse(uncertain['items'][0]['available'])
             self.assertIn('catalogue-unqualified',uncertain['items'][0]['reasons']);self.assertIsNone(uncertain['catalogSha256'])
@@ -143,6 +137,33 @@ class CatalogueTests(unittest.TestCase):
             with mock.patch.object(manager,'lock',side_effect=AssertionError('read-only must not lock')),mock.patch.object(manager,'recover',side_effect=AssertionError('read-only must not recover')),mock.patch.object(a,'profile_catalogue',return_value=result):
                 self.assertEqual(manager.dispatch('alice',dict(op='firewall-application-profiles',actor='alice')),result)
                 with self.assertRaises(a.Rejected):manager.dispatch('alice',dict(op='firewall-application-profiles',actor='alice',path='/etc/shadow'))
+
+    def test_descriptor_services_source_exact_files_aliases_and_fail_closed(self):
+        content=b'# service fixture\nhttp 80/tcp www www-http\ndomain 53/udp dns\nother 123/sctp other-alias\n'
+        names=a.profile_service_names(content)
+        self.assertEqual(names,frozenset({'http','www','www-http','domain','dns','other','other-alias'}))
+        rows,_=a.parse_profile_catalogue({'safe':profile('WWW','18080/tcp')},set(),names)
+        self.assertIn('named-service-collision',rows[0]['reasons'])
+        for bad in (b'',b'http 99999/tcp',b'http invalid/tcp',b'http 80/tcp alias/evil',b'http 80/tcp\x00',b'\xff'):
+            with self.assertRaises((a.Rejected,UnicodeError)):a.profile_service_names(bad)
+        with mock.patch.object(a,'trusted_profile_directory',return_value=123),mock.patch.object(a.os,'close') as close,mock.patch.object(a,'read_trusted_profile_file',side_effect=[b'services: files\n',content]) as read,mock.patch.object(a.socket,'getservbyname',side_effect=AssertionError('must never call NSS')):
+            source,issue=a.profile_services_snapshot()
+            self.assertIsNone(issue);self.assertEqual(source[0],names);self.assertEqual(len(source[1]),64)
+            self.assertEqual(read.call_args_list,[mock.call(123,'nsswitch.conf',16384),mock.call(123,'services',262144)])
+            close.assert_called_once_with(123)
+        for config in (b'services: db files\n',b'services: files dns\n',b'services: files\nservices: files\n',b'hosts: files\n'):
+            with mock.patch.object(a,'trusted_profile_directory',return_value=123),mock.patch.object(a.os,'close'),mock.patch.object(a,'read_trusted_profile_file',return_value=config) as read:
+                self.assertEqual(a.observe_profile_services(),(None,'service-nss-unqualified'))
+                read.assert_called_once_with(123,'nsswitch.conf',16384)
+        for failure in (OSError('missing'),a.Rejected('untrusted symlink')):
+            with mock.patch.object(a,'trusted_profile_directory',return_value=123),mock.patch.object(a.os,'close'),mock.patch.object(a,'read_trusted_profile_file',side_effect=[b'services: files\n',failure]):
+                self.assertEqual(a.observe_profile_services(),(None,'service-source-unavailable'))
+        with mock.patch.object(a,'trusted_profile_directory',return_value=123),mock.patch.object(a.os,'close'),mock.patch.object(a,'read_trusted_profile_file',side_effect=[b'services: files\n',b'malformed']):
+            self.assertEqual(a.observe_profile_services(),(None,'service-source-unavailable'))
+        backend=mock.Mock();backend.rule_version.return_value=a.QUALIFIED_UFW_VERSION;backend.protected_ports.return_value={22,5443}
+        with mock.patch.object(a,'profile_directory_snapshot',return_value=({'safe':profile('WF Safe','18080/tcp')},[])),mock.patch.object(a,'observe_profile_services',side_effect=[((names,'a'*64),None),((names,'b'*64),None)]):
+            result=a.profile_catalogue(backend)
+            self.assertFalse(result['available']);self.assertIsNone(result['catalogSha256']);self.assertEqual(result['items'],[])
 
     def test_read_only_protected_port_observation_never_creates_ssh_runtime(self):
         with mock.patch.object(a.pathlib.Path,'exists',return_value=True),mock.patch.object(a,'ensure_sshd_runtime',side_effect=AssertionError('must not write')),mock.patch.object(a,'run_fixed',side_effect=['port 2222\n','LISTEN 0 128 0.0.0.0:2233 0.0.0.0:* users:(("sshd",pid=1,fd=3))\n']) as run:
