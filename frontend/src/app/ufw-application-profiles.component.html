@@ -1,0 +1,43 @@
+<section class="panel profile-catalogue" aria-labelledby="ufw-application-profiles">
+  <div class="section-toolbar">
+    <div><h2 id="ufw-application-profiles" tabindex="-1">Installed UFW application profiles</h2><p class="muted text-small">Read-only definitions from the server’s trusted installed profile catalogue. No profile is selected for a firewall rule.</p></div>
+    <div class="action-group"><span class="state-pill">Read-only</span><button type="button" class="button outline compact" (click)="load()" [disabled]="loading()">{{requested()?'Refresh installed profiles':'Browse installed profiles'}}</button></div>
+  </div>
+  <p class="muted text-small">IP family is unspecified for a profile definition; IPv4/IPv6 rule scope and active rule status are not inspected. No application update, default change or firewall operation.</p>
+  @if(loading()){<p role="status" class="state-message">Reading trusted local application profile definitions…</p>}
+  @else if(error()){<p role="alert" class="alert">{{error()}}</p>}
+  @else if(result();as c){
+    <p role="status"><span class="state-pill" [attr.data-state]="c.available?'active':'unknown'">{{c.available?'Verified catalogue · read-only':'Catalogue unavailable for verification'}}</span> · Observed UFW {{c.observedUfwVersion??'unknown'}} · Qualified UFW {{c.qualifiedUfwVersion}}</p>
+    @if(c.issues.length){<div class="notice warning"><strong>Catalogue qualification unavailable</strong><ul>@for(reason of c.issues;track reason){<li>{{label(reason)}}</li>}</ul><p>Any listed definitions are read-only diagnostics, not verified usable profiles.</p></div>}
+    <details class="profile-proof"><summary>Catalogue source verification</summary>
+      <p class="text-small">Catalogue SHA-256: <span class="mono">{{c.catalogSha256??'Unavailable'}}</span></p>
+      <p class="text-small">Trusted local service-source SHA-256: <span class="mono">{{c.serviceSourceSha256??'Unavailable'}}</span></p>
+      <p class="text-small">Observed protected ports: {{c.protectedPorts.slice(0,20).join(', ')||'Unavailable'}} @if(c.protectedPorts.length>20){· {{c.protectedPorts.length-20}} more}</p>
+    </details>
+    <div class="firewall-table-controls">
+      <label>Filter application profiles<input type="search" aria-label="Filter application profiles" maxlength="128" [ngModel]="query()" (ngModelChange)="query.set($event);page.set(0)" placeholder="Profile name, source, port or reason"></label>
+      <label>Profile verification<select aria-label="Profile verification" [ngModel]="state()" (ngModelChange)="state.set($event);page.set(0)"><option value="">All</option><option value="verified">Verified definition</option><option value="unavailable">Unavailable</option></select></label>
+      <button type="button" class="button outline compact" (click)="query.set('');state.set('');page.set(0)">Clear profile filters</button>
+    </div>
+    <p role="status" class="muted text-small">{{filtered().length}} of {{c.items.length}} installed profile definitions · Page {{current()+1}} of {{pages()}}</p>
+    @if(visible().length){
+      <div class="table-wrap profile-table-wrap" tabindex="0" role="region" aria-label="Installed application profiles, scroll horizontally if needed">
+        <table class="profile-table"><thead><tr><th scope="col">Installed name / description</th><th scope="col">Declared ports / expansion</th><th scope="col">Trusted source</th><th scope="col">Verification / reasons</th></tr></thead><tbody>
+          @for(r of visible();track rowKey(r)){<tr>
+            <th scope="row"><strong class="mono">{{r.name}}</strong><div class="text-small">{{r.title??'Unverified title'}}</div><div class="muted text-small profile-description">{{r.description??'Unverified description'}}</div></th>
+            <td><div class="mono">{{r.declaredPorts??'Opaque / unsupported'}}</div>
+              @if(r.numericExpansion;as expansion){<ul class="profile-expansion">@for(x of expansion;track $index){<li class="mono">{{x.protocol.toUpperCase()}} {{selectorText(x.ports)}} @if(x.implicitProtocol){<small>· implicit</small>}</li>}</ul>}
+              @else{<small class="muted">No complete bounded numeric expansion</small>}
+              <small>IP family unspecified · active rules not inspected</small>
+            </td>
+            <td><div class="mono">{{r.sourceFile}}</div><details><summary class="text-small">Exact source digests</summary><div class="text-small">File SHA-256 <span class="mono">{{r.sourceSha256}}</span></div><div class="text-small">Definition SHA-256 <span class="mono">{{r.definitionSha256}}</span></div></details></td>
+            <td><span class="state-pill" [attr.data-state]="r.available?'active':'unknown'">{{r.available?'Verified definition':'Unavailable'}}</span> <small>Read-only</small>
+              @if(r.reasons.length){<ul class="profile-reasons">@for(code of r.reasons;track code){<li>{{label(code)}}</li>}</ul>}
+            </td>
+          </tr>}
+        </tbody></table>
+      </div>
+      @if(pages()>1){<div class="action-row"><button type="button" class="button outline compact" (click)="page.set(current()-1)" [disabled]="current()===0">Previous profiles</button><button type="button" class="button outline compact" (click)="page.set(current()+1)" [disabled]="current()+1>=pages()">Next profiles</button></div>}
+    }@else{<p class="state-message">{{!c.available?'No verified displayable definitions in this unavailable catalogue.':c.items.length?'No profiles match these filters.':'No installed profiles reported by the verified catalogue.'}}</p>}
+  }@else{<p class="state-message">Browse installed definitions to read the catalogue. Nothing is requested or changed automatically.</p>}
+</section>

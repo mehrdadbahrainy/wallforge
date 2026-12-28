@@ -193,6 +193,7 @@ jobs:
       - run: node firewall-direction-browser.mjs
       - run: node firewall-route-browser.mjs
       - run: node firewall-annotation-browser.mjs
+      - run: node firewall-application-profiles-browser.mjs
       - run: node host-overview-browser.mjs
       - uses: actions/upload-artifact@v4
         with:

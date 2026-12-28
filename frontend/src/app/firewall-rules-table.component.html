@@ -1,7 +1,7 @@
 <section class="panel firewall-rule-table">
   <div class="section-toolbar firewall-toolbar">
     <div><h2>UFW rules <span class="chip" [attr.data-state]="status()">{{ status() }}</span></h2><p class="muted text-small">Authoritative host rules. Ordering is significant; disabled rules are saved, not enforced.</p></div>
-    <div class="action-group"><button class="button outline" type="button" (click)="refresh.emit()" [disabled]="loading()||locked()">Refresh rules</button>@if(!readOnly()){<button class="button primary" type="button" (click)="add.emit($event)" [disabled]="!canAdd()">Add rule</button>}</div>
+    <div class="action-group"><button class="button outline" type="button" (click)="refresh.emit()" [disabled]="loading()||locked()">Refresh rules</button>@if(!readOnly()){<a href="#ufw-application-profiles" class="button ghost">Application profiles</a><button class="button primary" type="button" (click)="add.emit($event)" [disabled]="!canAdd()">Add rule</button>}</div>
   </div>
   @if(editorActive()){<p role="status" class="notice warning">Finish or cancel the open editor to manage other rules. Protected rules remain unavailable.</p>}
   @if(loading()){<p role="status" class="state-message">Reading authoritative firewall rules…</p>}
@@ -33,3 +33,4 @@
   }
   <details class="raw-diagnostic"><summary>Raw UFW diagnostic (read-only)</summary><div class="rule-list">@for(line of raw();track $index){<div class="rule">{{line}}</div>}@empty{<p class="muted">No raw numbered rules reported.</p>}</div></details>
 </section>
+@if(!readOnly()){@defer(on immediate){<wf-ufw-application-profiles/>}@placeholder{<p class="state-message">Loading read-only application profile interface…</p>}@error{<p role="alert">Application profile interface unavailable.</p>}}
