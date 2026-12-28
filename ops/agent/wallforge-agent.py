@@ -2084,6 +2084,7 @@ class SafeApply:
     def confirm(self, actor, change_id):
         pending = self.pending()
         require(pending and pending['changeId']==change_id and pending['actor']==actor, 'No matching pending change for this administrator.')
+        require(not pending.get('unexpectedAnnotationDrift'),'Unexpected annotation drift requires recovery; confirmation refused while journal is retained.')
         require(pending.get('afterFingerprint') and pending['deadline'] > self.clock() and pending['boot']==self.boot(), 'Confirmation window expired.')
         try:
             if pending.get('interfaceBindings') or any(scoped_rule(pending.get(key)) or annotated_rule(pending.get(key)) for key in ('selectedRule','resultRule')):

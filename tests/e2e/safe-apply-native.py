@@ -1111,6 +1111,7 @@ def annotation_acceptance(admin,baseline):
     admin.change('rollback',cid)
     assert snapshot()==baseline and owned()==original and not JOURNAL.exists()
     cid=begin(admin,rule(18081))
+    original_pending_after={p:p.read_bytes() for p in RULEFILES};after_hash=snapshot()
     external=['iptables','-C','ufw-user-input','-p','tcp','-s','198.18.0.2/32','--dport','18398','-j','ACCEPT']
     system('ufw','allow','in','proto','tcp','from','198.18.0.2/32','to','0.0.0.0/0','port','18398','comment','external only!')
     assert system(*external,check=False).returncode==0
@@ -1120,6 +1121,15 @@ def annotation_acceptance(admin,baseline):
     # journal prevents even a retry from erasing unqualified live rules.
     admin.change('rollback',cid,status=409)
     assert snapshot()==baseline and JOURNAL.exists() and system(*external,check=False).returncode==0
+    # Even explicitly restoring the old matching afterimage during the
+    # confirmation window may not clear the sticky recovery-only journal.
+    for path,raw in original_pending_after.items():path.write_bytes(raw)
+    system('ufw','reload')  # Explicit disposable fixture local-console action.
+    assert snapshot()==after_hash and time.monotonic()<json.loads(JOURNAL.read_text())['deadline']
+    admin.change('confirm',cid,status=409)
+    assert JOURNAL.exists() and json.loads(JOURNAL.read_text())['unexpectedAnnotationDrift']
+    admin.change('rollback',cid,status=409)
+    assert snapshot()==baseline and JOURNAL.exists()
     system('ufw','reload')  # Explicit disposable fixture local-console recovery.
     assert snapshot()==baseline and owned()==original and system(*external,check=False).returncode==1
     admin.change('rollback',cid)

@@ -707,6 +707,11 @@ class SafeApplyTests(unittest.TestCase):
             # while the original mutation's live body still remains.
             self.backend.list.remove(external)
             self.assertFalse(self.backend.has_annotations(self.backend.snapshot()))
+            # The old pending afterimage and deadline are valid, but the
+            # sticky journal cannot be cleared by confirm instead of recovery.
+            self.assertEqual(self.agent.state_fingerprint(self.backend.snapshot(),self.backend.status(),self.agent.disabled_preimage()),self.agent.pending()['afterFingerprint'])
+            with self.assertRaisesRegex(a.Rejected,'confirmation refused'):self.change('confirm',cid)
+            self.assertTrue(self.agent.pending()['unexpectedAnnotationDrift'])
             with self.assertRaisesRegex(a.Rejected,'Unexpected annotation drift'):self.change('rollback',cid)
             self.assertTrue(self.agent.pending()['unexpectedAnnotationDrift'])
             restore.assert_not_called()
