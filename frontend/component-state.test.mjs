@@ -12,7 +12,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['ufw-status-details','ufw-status-details.component','ufw-profile-catalogue','ufw-application-profiles.component','header-environment.component','firewall-preview-details.component','session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','workspace-navigation.component','page-heading.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-snapshot-details.component','firewall-port-input','firewall-rule-inventory'];
+const componentFiles=['account-presentation.component','firewall-editor-presentation.component','firewall-review-presentation.component','firewall-rule-presentation','ufw-profile-rule-picker.component','ufw-status-details','ufw-status-details.component','ufw-profile-catalogue','ufw-application-profiles.component','header-environment.component','firewall-preview-details.component','session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','workspace-navigation.component','page-heading.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-snapshot-details.component','firewall-port-input','firewall-rule-inventory'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -31,7 +31,8 @@ try {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
-  const {validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber,protocolOptions,editableRule,ruleDescription,validPortSet,sameRule,samePortSelectors,sameScope,validBindings,sameRouteNetworks,validComment,sameAnnotations,hasAnnotations}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {validNormalizedRule,rowActionAllowed,validLifecycle,ruleNumber,protocolOptions,editableRule,validPortSet,sameRule,samePortSelectors,sameScope,validBindings,sameRouteNetworks,validComment,sameAnnotations,hasAnnotations,hasProfile,sameProfile,profileProofMatches,profileInventoryBlocked,exactProtected,bindingKey}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {filterRules,snapshotChanges,ruleDescription}=await import(pathToFileURL(resolve(cache,'firewall-rule-presentation.mjs')).href);
   const {validRuleSnapshot,validCapabilities,previewBindingsMatch}=await import(pathToFileURL(resolve(cache,'firewall-rule-inventory.mjs')).href);
   const {parsePortSelector}=await import(pathToFileURL(resolve(cache,'firewall-port-input.mjs')).href);
   const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
@@ -51,6 +52,29 @@ try {
     assert.equal(parseStatusDetails(' '.repeat(2049)),null);assert.equal(parseStatusDetails('{bad'),null);
   });
   const {validProfileCatalogue,parseProfileResponse}=await import(pathToFileURL(resolve(cache,'ufw-profile-catalogue.mjs')).href);
+  const a2=JSON.parse(await readFile('a2-profile-rule-fixture.json','utf8'));
+  await test('A2 actual backend-derived exact singleton catalogue binding, inventory, preview, pending and all lifecycle',()=>{
+    assert.equal(validProfileCatalogue(a2.catalogue),true);
+    for(const k of ['initial','unqualified','drift','opaque'])assert.equal(validRuleSnapshot(a2[k]),true,k);
+    assert.equal(profileInventoryBlocked(a2.drift),true);assert.equal(profileInventoryBlocked(a2.opaque),true);assert.equal(profileInventoryBlocked(a2.initial),false);
+    assert.equal(a2.initial.ruleCapabilities.applicationProfileSelectors.catalogSha256,a2.catalogue.catalogSha256);
+    const proof={catalogSha256:a2.catalogue.catalogSha256,protectedPorts:a2.catalogue.protectedPorts,bindings:Object.values(a2.context.profiles)};
+    assert.equal(proof.bindings.length,2);
+    for(const key of ['tcp','udp','v6']){const r=a2[key];assert.equal(validNormalizedRule(r),true);assert.equal(editableRule(r,a2.initial.ruleCapabilities),true);assert.equal(editableRule(r,a2.unqualified.ruleCapabilities),false);assert.equal(profileProofMatches(r,proof,a2.initial.ruleCapabilities),true);assert.equal(profileProofMatches(r,{...proof,catalogSha256:a2.changed.catalogSha256},a2.initial.ruleCapabilities),false);}
+    for(const k of ['create','edit','disable','enable','discard','restore','delete','create6']){const x=a2[k];assert.equal(validRuleSnapshot(x.before),true,k+' before');assert.equal(validRuleSnapshot(x.after),true,k+' after');assert.equal(validLifecycle({...x.preview,resultRule:x.preview.after}),true,k+' preview');assert.equal(validLifecycle(x.pending),true,k+' pending');assert.equal(bindingKey(x.preview),bindingKey(x.pending));assert.equal(exactProtected(x.preview.protectedPorts,x.pending.protectedPorts),true);}
+    const row=a2.create.after.rules[1];assert.equal(rowActionAllowed(row,'update',true),true);assert.match(ruleDescription(row.rule),/Native application profile WF A2 Probe TCP.*Definition/);assert.equal(filterRules(a2.create.after.rules,'WF A2 Probe TCP','','','').length,1);
+  });
+  await test('A2 malformed profile scope/digests, protected selectors, lifecycle and cap fail closed',()=>{
+    const r=a2.tcp,c=a2.initial.ruleCapabilities,cap=c.applicationProfileSelectors,p=a2.create.pending;
+    for(const patch of [{applicationProfile:'all'},{applicationProfile:'bad;cmd'},{profileDefinitionSha256:'A'.repeat(64)},{profileSourceSha256:null},{portEnd:18082},{source:'0.0.0.0/0'},{destination:'::/0'},{source:'2001:db8::1/128'},{protocol:'any'},{direction:'out',interface:null},{direction:'in',interface:'eth0'},{sourcePorts:[],destinationPorts:[[18080,18080]]},{logMode:'none',comment:null},{unexpected:'raw'}])assert.equal(validNormalizedRule({...r,...patch}),false,JSON.stringify(patch));
+    for(const key of ['applicationProfile','profileDefinitionSha256','profileSourceSha256']){const bad={...r};delete bad[key];assert.equal(validNormalizedRule(bad),false,key);}
+    for(const patch of [{profileDefinitionWrites:true},{singleDestinationPort:false},{directions:['in','out']},{catalogSha256:null},{protocols:['tcp','udp','any']},{unexpected:'raw'}])assert.equal(validCapabilities({...c,applicationProfileSelectors:{...cap,...patch}}),false,JSON.stringify(patch));
+    for(const bad of [{...p,operation:'invented'},{...p,operation:undefined},{...p,protectedPorts:[22,18080,5443]},{...p,protectedPorts:[22]},{...p,protectedPorts:[22,5443,5443]},{...p,resultRule:{...r,profileSourceSha256:undefined}},{...a2.edit.pending,resultRule:{...a2.edit.pending.resultRule,applicationProfile:undefined}}])assert.equal(validLifecycle(bad),false,JSON.stringify(bad));
+    assert.equal(sameRule(r,{...r,applicationProfile:'WF Other'}),false);assert.equal(sameProfile(r,{...r,profileSourceSha256:'0'.repeat(64)}),false);
+    const proof={catalogSha256:a2.catalogue.catalogSha256,protectedPorts:[...a2.catalogue.protectedPorts,18080],bindings:Object.values(a2.context.profiles)};
+    assert.equal(profileProofMatches(r,proof,c),false);
+    assert.equal(validRuleSnapshot({...a2.create.after,ruleCapabilities:a2.unqualified.ruleCapabilities}),false);
+  });
   const a1=JSON.parse(await readFile('application-profile-fixture.json','utf8'));
   await test('A1 exact immutable backend catalogue contract remains bounded, read-only and explicit about unavailable/opaque definitions',()=>{
     for(const key of ['qualified','empty','dbNss','untrusted','serviceUnavailable','protectionUnavailable','changed','versionMismatch'])assert.equal(validProfileCatalogue(a1[key]),true,key);
