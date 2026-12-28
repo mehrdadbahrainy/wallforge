@@ -3,7 +3,7 @@ import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import {FirewallPreviewDetailsComponent} from './firewall-preview-details.component';
-import { FirewallRulesTableComponent } from './firewall-rules-table.component';
+import { FirewallWorkspaceComponent } from './firewall-workspace.component';
 import { FirewallRuleEditorComponent } from './firewall-rule-editor.component';
 import { FirewallSnapshotDetailsComponent } from './firewall-snapshot-details.component';
 import { FirewallRule, RuleSnapshot, RuleRow, RowOperation, rowActionAllowed, ruleNumber, isLifecycle, validLifecycle, sameRule, LifecycleReview, editableRule, ruleDescription, samePortSelectors, sameScope, bindingsText, sameRouteNetworks, sameAnnotations, hasAnnotations, annotationDescription } from './firewall-rules-view';
@@ -25,7 +25,7 @@ function exactJournal(a:LifecycleReview,result:FirewallRule|null|undefined,b:Lif
  return validLifecycle(b)&&bindingsText(a)===bindingsText(b)&&a.operation===b.operation&&a.logicalPosition===b.logicalPosition&&(a.selectedRule?sameRule(a.selectedRule,b.selectedRule):b.selectedRule===null)&&(result?sameRule(result,b.resultRule):b.resultRule===null);
 }
 const rowOps:Operation[]=['update','delete','rule-enable','rule-disable','rule-discard'];
-@Component({selector:'wf-safe-apply',standalone:true,imports:[FormsModule,FirewallRulesTableComponent,FirewallRuleEditorComponent,FirewallSnapshotDetailsComponent,FirewallPreviewDetailsComponent],templateUrl:'./safe-apply.component.html',styleUrl:'./safe-apply.component.css'})
+@Component({selector:'wf-safe-apply',standalone:true,imports:[FormsModule,FirewallWorkspaceComponent,FirewallRuleEditorComponent,FirewallSnapshotDetailsComponent,FirewallPreviewDetailsComponent],templateUrl:'./safe-apply.component.html',styleUrl:'./safe-apply.component.css'})
 export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterViewChecked {
   readonly rules = input.required<string[]>();readonly firewallState=input('active');readonly firewallAvailable=input(true);readonly firewallError=input<string|null>(null);
   readonly token=input.required<string>();readonly actor=input.required<string>();readonly readOnly=input(false);readonly changed=output<void>();

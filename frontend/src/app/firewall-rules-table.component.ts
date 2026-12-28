@@ -1,8 +1,7 @@
 import { Component, computed, input, output, signal } from '@angular/core';
-import {UfwApplicationProfilesComponent} from './ufw-application-profiles.component';
 import { FormsModule } from '@angular/forms';
 import { filterRules, ruleNumber, protocolLabel, portless, rowActionAllowed, rowDirection, rowInterface, rowLinks, RuleRow, RuleSnapshot, RowOperation } from './firewall-rules-view';
-@Component({selector:'wf-firewall-rules-table',standalone:true,imports:[FormsModule,UfwApplicationProfilesComponent],templateUrl:'./firewall-rules-table.component.html',styleUrls:['./firewall-rules-table.component.css','./inventory-presentation.css']})
+@Component({selector:'wf-firewall-rules-table',standalone:true,imports:[FormsModule],templateUrl:'./firewall-rules-table.component.html',styleUrls:['./firewall-rules-table.component.css','./inventory-presentation.css']})
 export class FirewallRulesTableComponent {
   readonly data=input<RuleSnapshot|null>(null);readonly raw=input<string[]>([]);readonly status=input('unknown');readonly loading=input(false);readonly error=input('');readonly readOnly=input(true);readonly locked=input(false);readonly editorActive=input(false);
   readonly refresh=output<void>();readonly add=output<Event>();readonly action=output<{row:RuleRow;operation:RowOperation;trigger:HTMLElement}>();

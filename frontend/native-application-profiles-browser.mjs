@@ -13,15 +13,19 @@ const hashes=()=>vm('sha256sum','/etc/nsswitch.conf','/etc/services','/etc/ufw/u
 const live=()=>[vm('iptables','-S'),vm('ip6tables','-S')];
 const start=hashes(),chains=live();vm('test',...(phase==='pending'?[]:['!']),'-e',journal);
 const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${pin}`,'--no-proxy-server']});
+const trace=[],allowed=new Set(['/api/host/firewall','/api/host/firewall/rules','/api/host/firewall/changes/pending','/api/host/firewall/application-profiles']);const t0=performance.now();
+const point=(req,event,status)=>{const u=new URL(req.url());if(u.origin!==url.origin||!allowed.has(u.pathname)||trace.length>=128)return;trace.push({ms:Math.round(performance.now()-t0),endpoint:u.pathname,event,...(status===undefined?{}:{status})});};
+const checked=async(res)=>{if(res.status()===200)return res.json();let classification='other-http';if(res.status()===409){classification='agent-or-other-conflict';try{const raw=await res.text();if(raw.length<=2048&&JSON.parse(raw)?.error==='Another firewall request is in progress.')classification='api-single-request-busy';}catch{classification='unclassified-conflict';}}throw Error('Catalogue HTTP '+res.status()+' '+classification);};
 try {
  const page=await browser.newPage({viewport:{width:1280,height:800}}),reads=[],mutations=[];
- page.on('request',req=>{const p=new URL(req.url());if(p.pathname.endsWith('/firewall/application-profiles'))reads.push({method:req.method(),search:p.search,body:req.postData()});if(p.pathname.startsWith('/api/host/')&&req.method()!=='GET')mutations.push(p.pathname);});
+ page.on('response',res=>point(res.request(),'response',res.status()));page.on('requestfinished',req=>point(req,'end'));page.on('requestfailed',req=>point(req,'failure'));
+ page.on('request',req=>{point(req,'start');const p=new URL(req.url());if(p.pathname.endsWith('/firewall/application-profiles'))reads.push({method:req.method(),hasQuery:!!p.search,hasBody:req.postData()!==null});if(p.pathname.startsWith('/api/host/')&&req.method()!=='GET')mutations.push(p.pathname);});
  await page.goto(url.href);await page.locator('#loginName').fill('wf-a1-browser-admin');await page.locator('#loginPassword').fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await page.getByRole('button',{name:'Firewall',exact:true}).click();
  if(phase==='pending'){await page.getByText(/Confirmation pending/).waitFor();await page.getByRole('button',{name:'Close review',exact:true}).click();}
  const panel=page.locator('.profile-catalogue'),region=page.getByRole('region',{name:'Installed application profiles, scroll horizontally if needed'}),button=name=>panel.getByRole('button',{name,exact:true});
- await panel.waitFor();assert.equal(reads.length,0);
- const response=page.waitForResponse(r=>r.url().endsWith('/firewall/application-profiles'));await button('Browse installed profiles').click();const res=await response;assert.equal(res.status(),200);const data=await res.json();
+ await panel.waitFor();assert.equal(reads.length,0);if(phase==='pending')assert.equal(await page.locator('wf-firewall-rules-table').count(),0);
+ const response=page.waitForResponse(r=>r.url().endsWith('/firewall/application-profiles'));await button('Browse installed profiles').click();const res=await response;const data=await checked(res);
  assert.equal(data.readOnly,true);assert.equal(data.manageable,false);assert.equal(data.observedUfwVersion,'0.36.2-6');assert.ok(data.items.every(r=>!r.manageable&&r.activeRuleStatus==='not-inspected'));
  if(phase==='db-nss'||phase==='untrusted'){
   assert.equal(data.available,false);assert.equal(data.catalogSha256,null);assert.ok(data.items.every(r=>!r.available));await panel.getByText('Catalogue unavailable for verification',{exact:true}).waitFor();
@@ -38,9 +42,9 @@ try {
   await filter.fill('WF A1 Inherited');await region.getByText('Inherited DEFAULT fields',{exact:true}).waitFor();
   await filter.fill('WF A1 Named');await region.getByText('No complete bounded numeric expansion',{exact:true}).waitFor();
  }
- assert.deepEqual(reads,[{method:'GET',search:'',body:null}]);assert.deepEqual(mutations,[]);
- const second=page.waitForResponse(r=>r.url().endsWith('/firewall/application-profiles'));await button('Refresh installed profiles').click();const reread=await second;assert.equal(reread.status(),200);assert.deepEqual(await reread.json(),data);
- assert.deepEqual(reads,[{method:'GET',search:'',body:null},{method:'GET',search:'',body:null}]);assert.deepEqual(mutations,[]);
+ assert.deepEqual(reads,[{method:'GET',hasQuery:false,hasBody:false}]);assert.deepEqual(mutations,[]);
+ const second=page.waitForResponse(r=>r.url().endsWith('/firewall/application-profiles'));await button('Refresh installed profiles').click();const reread=await second;assert.deepEqual(await checked(reread),data);
+ assert.deepEqual(reads,[{method:'GET',hasQuery:false,hasBody:false},{method:'GET',hasQuery:false,hasBody:false}]);assert.deepEqual(mutations,[]);
  if(phase==='qualified'){
   const viewer=process.env.WF_NATIVE_VIEWER_PASSWORD;assert.ok(viewer?.length>=24);
   await page.getByRole('button',{name:'Sign out',exact:true}).click();
@@ -52,4 +56,4 @@ try {
  assert.equal(hashes(),start);assert.deepEqual(live(),chains);
  vm('test',...(phase==='pending'?[]:['!']),'-e',journal);
  console.log('PASS actual installed A1 browser read-only catalogue phase '+phase+'; immutable native profile/NSS/firewall/config/journal observations and no mutation.');
-}finally{await browser.close();}
+}finally{console.log('A1 bounded endpoint timing '+JSON.stringify(trace));await browser.close();}

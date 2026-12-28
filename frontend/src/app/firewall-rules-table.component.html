@@ -33,4 +33,3 @@
   }
   <details class="raw-diagnostic"><summary>Raw UFW diagnostic (read-only)</summary><div class="rule-list">@for(line of raw();track $index){<div class="rule">{{line}}</div>}@empty{<p class="muted">No raw numbered rules reported.</p>}</div></details>
 </section>
-@if(!readOnly()){@defer(on immediate){<wf-ufw-application-profiles/>}@placeholder{<p class="state-message">Loading read-only application profile interface…</p>}@error{<p role="alert">Application profile interface unavailable.</p>}}

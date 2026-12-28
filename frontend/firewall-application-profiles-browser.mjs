@@ -15,7 +15,7 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=await chromium.launch({headless:true,...(process.env.WF_LOCAL_CHROMIUM?{executablePath:process.env.WF_LOCAL_CHROMIUM}:{})});
 try{
  const page=await browser.newPage({viewport:{width:1440,height:850}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
- let auth=false,role='admin',mode='native',session,kind='qualified',calls=[],mutations=[],releaseRead;
+ let auth=false,role='admin',mode='native',session,kind='qualified',calls=[],mutations=[],releaseRead,releasePending,releaseRules,delayPending=true,delayRules=true,pendingState={pending:false},ruleReads=0;
  await page.route('**/api/**',async route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname,method=req.method();
   const reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
@@ -26,6 +26,7 @@ try{
   if(path.endsWith('/renew'))return reply(200,session=renewFixtureSession(session));
   if(path.endsWith('/firewall/application-profiles')){
    assert.equal(role,'admin');assert.ok(['native','docker-writable-lab'].includes(mode));assert.equal(method,'GET');assert.equal(url.search,'');assert.equal(req.postData(),null);calls.push({kind,path,method});
+   if(kind==='busy')return reply(409,{error:'Another firewall request is in progress.'});
    if(kind==='failure')return reply(503,{error:'Untrusted source secret diagnostic detail'});
    if(kind==='oversize')return route.fulfill({status:200,contentType:'application/json',body:' '.repeat(400001)});
    if(kind==='malformed')return reply(200,{...fixture.qualified,manageable:true});
@@ -37,10 +38,10 @@ try{
    if(kind==='delayed'){await new Promise(r=>releaseRead=r);try{return await reply(200,fixture.qualified);}catch{return;}}
    return reply(200,fixture[kind]);
   }
-  if(path.endsWith('/firewall/rules'))return reply(200,ruleSnapshot([ruleRow(1,{port:22,protectedRule:true})]));
+  if(path.endsWith('/firewall/rules')){ruleReads++;if(delayRules)await new Promise(r=>releaseRules=r);return reply(200,ruleSnapshot([ruleRow(1,{port:22,protectedRule:true})]));}
   if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:['[ 1] 22/tcp ALLOW IN Anywhere'],error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});if(path.endsWith('/audit'))return reply(200,[]);
-  if(path.endsWith('/pending'))return reply(200,{pending:false});
+  if(path.endsWith('/pending')){if(delayPending)await new Promise(r=>releasePending=r);return reply(200,pendingState);}
   if(method!=='GET'){mutations.push(path);return reply(400,{error:'Unexpected mutation'});}
   return reply(404,{});
  });
@@ -52,6 +53,10 @@ try{
  const browse=async()=>{await button('Browse installed profiles').click();await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();};
  const refresh=async(value)=>{kind=value;await button('Refresh installed profiles').click();};
  await page.goto('http://127.0.0.1:'+server.address().port);await login();await panel.waitFor();assert.equal(calls.length,0);
+ const blocked=async()=>{await page.waitForFunction(()=>document.querySelector('.profile-catalogue button')?.disabled===true);assert.equal(calls.length,0);assert.equal(await button('Browse installed profiles').isDisabled(),true);};
+ await blocked();assert.ok(releasePending);delayPending=false;releasePending();
+ await page.waitForFunction(()=>document.querySelector('.profile-catalogue button')?.disabled===true);await new Promise((resolve,reject)=>{let n=0;const timer=setInterval(()=>{if(releaseRules||++n>100){clearInterval(timer);releaseRules?resolve():reject(Error('rules not requested'));}},20);});
+ await blocked();delayRules=false;releaseRules();
  await page.getByRole('link',{name:'Application profiles',exact:true}).click();
  await browse();assert.equal(calls.length,1);await panel.getByText('42 of 42 installed profile definitions · Page 1 of 3').waitFor();
  assert.equal(await region.locator('tbody tr').count(),20);await button('Next profiles').click();await panel.getByText(/Page 2 of 3/).waitFor();assert.equal(calls.length,1);
@@ -76,11 +81,14 @@ try{
  await refresh('versionMismatch');await panel.getByText('Installed UFW version is not qualified',{exact:true}).waitFor();assert.equal(await region.count(),0);
  await refresh('empty');await panel.getByText('No installed profiles reported by the verified catalogue.',{exact:true}).waitFor();
  for(const bad of ['malformed','oversize','contradictoryNss','contradictoryService','contradictoryProtection','failure']){await refresh(bad);await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);assert.equal(await panel.getByText('Untrusted source secret diagnostic detail',{exact:true}).count(),0);}
+ await refresh('busy');await panel.getByRole('alert').getByText('Another firewall request is in progress. Browse again when it finishes.').waitFor();
  kind='delayed';const before=calls.length,started=page.waitForRequest(r=>r.url().endsWith('/firewall/application-profiles'));await button('Refresh installed profiles').click();await started;await panel.getByText('Reading trusted local application profile definitions…',{exact:true}).waitFor();await button('Overview').click();await panel.waitFor({state:'hidden'});if(releaseRead)releaseRead();await button('Firewall').click();await panel.waitFor();assert.equal(calls.length,before+1);assert.equal(await region.count(),0);assert.equal(await button('Browse installed profiles').count(),1);
  kind='qualified';await browse();await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();
+ await button('Overview').click();await panel.waitFor({state:'hidden'});const priorCalls=calls.length,priorRows=ruleReads;
+ pendingState={pending:true,operation:'disable',actor:'fixture',changeId:'a'.repeat(48),deadlineUtc:Date.now()/1000+90,protectedPorts:[22,5443],before:['active'],after:['inactive']};delayPending=true;releasePending=undefined;await button('Firewall').click();await panel.waitFor();await page.waitForFunction(()=>document.querySelector('.profile-catalogue button')?.disabled===true);assert.equal(calls.length,priorCalls);assert.equal(ruleReads,priorRows);assert.ok(releasePending);delayPending=false;releasePending();await page.getByText(/Confirmation pending/).waitFor();await button('Close review').click();assert.equal(await page.locator('wf-firewall-rules-table').count(),0);const journal=JSON.stringify(pendingState);kind='delayed';releaseRead=undefined;await button('Browse installed profiles').click();await panel.getByText('Reading trusted local application profile definitions…',{exact:true}).waitFor();assert.equal(calls.length,priorCalls+1);assert.equal(ruleReads,priorRows);await button('Review pending change').click();assert.equal(await button('Roll back now').isEnabled(),true);assert.deepEqual(mutations,[]);await button('Close review').click();assert.ok(releaseRead);releaseRead();await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();assert.equal(JSON.stringify(pendingState),journal);assert.equal(calls.length,priorCalls+1);assert.equal(ruleReads,priorRows);pendingState={pending:false};
  const beforeRole=calls.length;await button('Sign out').click();role='viewer';await login();await page.getByRole('heading',{name:/UFW rules/}).waitFor();assert.equal(await panel.count(),0);assert.equal(await page.getByRole('link',{name:'Application profiles',exact:true}).count(),0);assert.equal(calls.length,beforeRole);
  await button('Sign out').click();role='admin';mode='docker-lab';await login();await page.getByRole('heading',{name:/UFW rules/}).waitFor();assert.equal(await panel.count(),0);assert.equal(calls.length,beforeRole);
- await button('Sign out').click();mode='docker-writable-lab';await login();await panel.waitFor();assert.equal(calls.length,beforeRole);
+ await button('Sign out').click();mode='docker-writable-lab';kind='qualified';await login();await panel.waitFor();assert.equal(calls.length,beforeRole);
  kind='qualified';await button('Browse installed profiles').click();await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);
  await refresh('dockerFalse');await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);
  await refresh('dockerQualified');await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();await search.fill('WF Docker Management');await region.getByText('Contains SSH/management port',{exact:true}).waitFor();await region.getByText('Unavailable',{exact:true}).waitFor();assert.equal(calls.length,beforeRole+3);
