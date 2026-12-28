@@ -31,8 +31,8 @@ try{
  const exactBindings=(a,b)=>{
   const rs=[a,b].filter(r=>r?.direction==='route'),names=[...new Set(rs.flatMap(r=>[r.inputInterface,r.outputInterface]))].sort();
   const interfaceBindings=Object.fromEntries(names.map(n=>[n,cap.directionSelectors.interfaces.find(i=>i.name===n).index]));
-  const keys=[...new Set(rs.map(r=>[r.family,r.inputInterface,r.outputInterface].join('|')))].sort();
-  const routeBindings=keys.map(key=>{const [f,inputInterface,outputInterface]=key.split('|');return {family:Number(f),inputInterface,outputInterface,forwarding:true,reloadPolicyDigest:cap.routeSelectors.reloadPolicyDigest};});
+  const keys=[...new Set(rs.map(r=>[r.family,r.inputInterface,r.outputInterface].join('\0')))].sort();
+  const routeBindings=keys.map(key=>{const [f,inputInterface,outputInterface]=key.split('\0');return {family:Number(f),inputInterface,outputInterface,forwarding:true,reloadPolicyDigest:cap.routeSelectors.reloadPolicyDigest};});
   return {interfaceBindings,routeBindings};
  };
  await page.route('**/api/**',async route=>{

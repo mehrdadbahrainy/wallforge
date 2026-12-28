@@ -21,7 +21,17 @@ try {
  await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await page.getByRole('button',{name:'Firewall',exact:true}).click();
  const button=name=>page.getByRole('button',{name,exact:true}),modal=page.locator('dialog.firewall-dialog'),field=name=>modal.getByLabel(name,{exact:true});
  const get=async path=>page.evaluate(async p=>{const r=await fetch(p,{cache:'no-store'});return {status:r.status,body:await r.json()}},path);
- const before=await get('/api/host/firewall/rules');assert.equal(before.status,200);
+ const readRules=async()=>{
+  for(const ms of [0,300,700]){
+   if(ms)await new Promise(r=>setTimeout(r,ms));
+   const out=await get('/api/host/firewall/rules');
+   if(out.status===200)return out;
+   assert.equal(out.status,409);assert.equal(out.body.error,'Another firewall request is in progress.');
+  }
+  throw Error('Exact read-only contention exhausted');
+ };
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
+ const before=await readRules();
  const cap=before.body.ruleCapabilities.routeSelectors;assert.equal(cap.available,true);assert.equal(cap.liveReloadQualified,true);
  for(const family of [4,6]){
   const eligible=cap.families.find(f=>f.family===family);assert.equal(eligible.available,true);
@@ -46,6 +56,6 @@ try {
   assert.throws(()=>vm(command,'-C',chain,'-i','wf-route-in','-o','wf-route-out','-p','tcp','-s',plan.after.source,'-d',plan.after.destination,'--sport','30672','--dport','18672','-j','ACCEPT'),e=>e.status===1);
  }
  assert.deepEqual(mutations,['preview','apply','rollback','preview','apply','rollback']);
- const after=await get('/api/host/firewall/rules');assert.equal(after.status,200);assert.equal(after.body.snapshot,before.body.snapshot);
+ const after=await readRules();assert.equal(after.body.snapshot,before.body.snapshot);
  console.log('PASS actual installed P2B browser IPv4/IPv6 exact typed pair, ordered bindings, kernel user-forward tuple, explicit rollback, unchanged preimage and topology; no confirmation/replay');
 }finally{await browser.close();}

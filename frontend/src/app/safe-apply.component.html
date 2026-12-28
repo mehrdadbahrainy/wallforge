@@ -45,7 +45,7 @@
       </form>
       @if(preview();as plan){<div class="notice warning">
         <h3 #previewHeading tabindex="-1">Review {{operationLabel()}}</h3>
-        @if(isLifecycle(plan.operation)){<p><strong>Order #{{plan.logicalPosition}} · {{plan.desiredTransition?.before}} → {{plan.desiredTransition?.after}}</strong> @if(plan.selectedRule;as r){· {{ruleDescription(r)}}}</p>@if(plan.operation==='delete'){<p>Deletion removes this rule from enforcement. Order and default policy can change access. Rollback restores it until confirmed.</p>}@if(plan.operation==='rule-discard'){<p>Discard removes only the saved disabled rule; active UFW rules are unchanged.</p>}}
+        @if(isLifecycle(plan.operation)){<p><strong>Order #{{plan.logicalPosition}} · {{plan.desiredTransition?.before}} → {{plan.desiredTransition?.after}}</strong> @if(plan.selectedRule;as r){· {{ruleDescription(r)}}}</p>@if(plan.operation==='delete'){<p>Deleting this exact rule removes its active enforcement. Order and default policy can change access. Rollback restores it until confirmed.</p>}@if(plan.operation==='rule-discard'){<p>Discard removes only the saved disabled rule; active UFW rules are unchanged.</p>}}
         @if(plan.before){<p>Before (host): {{plan.before}}</p>}
         @if(plan.after;as r){<p>After: {{ruleDescription(r)}}</p>}
         <p>Protected ports: {{plan.protectedPorts.join(', ')}}. {{plan.warning}}{{bindingsText(plan)}}</p>

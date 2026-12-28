@@ -27,7 +27,7 @@ function validDirectionSelectors(v:unknown,available:boolean):boolean{
 function validRouteCapability(c:RuleCapabilities):boolean{
  const r=c.routeSelectors,d=c.directionSelectors;
  if(r===undefined)return !d?.routeAvailable;
- if(!r||!d||d.routeAvailable!==r.available||typeof r.available!=='boolean'||r.requiresDistinctInterfaces!==true||r.requiresBothPorts!==true||r.requiresExplicitNetworks!==true||r.forwardingReadOnly!==true||
+ if(!r||!d||d.routeAvailable!==r.available||r.available&&!d.interfaceAvailable||typeof r.available!=='boolean'||r.requiresDistinctInterfaces!==true||r.requiresBothPorts!==true||r.requiresExplicitNetworks!==true||r.forwardingReadOnly!==true||
     typeof r.reloadPolicyQualified!=='boolean'||typeof r.liveReloadQualified!=='boolean'||r.liveReloadQualified&&!r.reloadPolicyQualified||
     (r.reloadPolicyQualified?(!digest(r.reloadPolicyDigest)||r.configuredDefaultPolicy!=='drop'):(r.reloadPolicyDigest!==null||r.configuredDefaultPolicy!==null))||
     !Array.isArray(r.protocols)||r.protocols.length!==2||r.protocols[0]!=='tcp'||r.protocols[1]!=='udp'||!Array.isArray(r.families)||r.families.length!==2)return false;

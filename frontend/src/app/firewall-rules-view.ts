@@ -135,9 +135,9 @@ export function validBindings(p:LifecycleReview):boolean{
   return !!b&&typeof b==='object'&&!Array.isArray(b)&&Object.keys(b).length===names.length&&names.every(n=>Object.hasOwn(b,n)&&Number.isSafeInteger(b[n])&&b[n]>0);
 }
 function validRouteBindings(p:LifecycleReview):boolean{
- const pairs=[...new Set([p.selectedRule,p.resultRule].filter(r=>r?.direction==='route').map(r=>[r!.family,r!.inputInterface,r!.outputInterface].join('|')))].sort();
+ const pairs=[...new Set([p.selectedRule,p.resultRule].filter(r=>r?.direction==='route').map(r=>[r!.family,r!.inputInterface,r!.outputInterface].join('\0')))].sort();
  const b=p.routeBindings;if(b===undefined)return !pairs.length;
- return Array.isArray(b)&&b.length===pairs.length&&b.every((v,i)=>v&&(v.family===4||v.family===6)&&Object.keys(v).length===5&&[v.family,v.inputInterface,v.outputInterface].join('|')===pairs[i]&&v.forwarding===true&&typeof v.reloadPolicyDigest==='string'&&/^[a-f0-9]{64}$/.test(v.reloadPolicyDigest)&&v.reloadPolicyDigest===b[0].reloadPolicyDigest);
+ return Array.isArray(b)&&b.length===pairs.length&&b.every((v,i)=>v&&(v.family===4||v.family===6)&&Object.keys(v).length===5&&[v.family,v.inputInterface,v.outputInterface].join('\0')===pairs[i]&&v.forwarding===true&&typeof v.reloadPolicyDigest==='string'&&/^[a-f0-9]{64}$/.test(v.reloadPolicyDigest)&&v.reloadPolicyDigest===b[0].reloadPolicyDigest);
 }
 export const bindingsText=(p:LifecycleReview)=>Object.entries(p.interfaceBindings??{}).map(([name,index])=>' · Interface '+name+' (#'+index+')').join('')+(p.routeBindings??[]).map(b=>' - IPv'+b.family+' FORWARD '+b.inputInterface+' -> '+b.outputInterface+' (policy '+b.reloadPolicyDigest+')').join('');
 export function validLifecycle(p:LifecycleReview):boolean{

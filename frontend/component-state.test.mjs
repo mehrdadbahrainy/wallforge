@@ -124,7 +124,7 @@ try {
   await test('P2B exact backend capabilities, routes, safe read-only opaque rows and family link eligibility',()=>{
     for(const k of ['qualified','only6','disabled','unqualified','one','mismatch'])assert.equal(validCapabilities(p2b[k]),true,k);
     assert.equal(validCapabilities({...p2b.qualified,routeSelectors:{...p2b.qualified.routeSelectors,requiresExplicitNetworks:false}}),false);
-    for(const mutate of [c=>c.directionSelectors.routeAvailable=false,c=>c.routeSelectors.families.reverse(),c=>c.routeSelectors.families[0].eligibleInterfaces[0].index=999,c=>c.routeSelectors.families[0].eligibleInterfaces.push(c.routeSelectors.families[0].eligibleInterfaces[0]),c=>c.routeSelectors.reloadPolicyDigest='invalid',c=>c.routeSelectors.liveReloadQualified=false]){
+    for(const mutate of [c=>c.directionSelectors.routeAvailable=false,c=>c.directionSelectors.interfaceAvailable=false,c=>c.routeSelectors.families.reverse(),c=>c.routeSelectors.families[0].eligibleInterfaces[0].index=999,c=>c.routeSelectors.families[0].eligibleInterfaces.push(c.routeSelectors.families[0].eligibleInterfaces[0]),c=>c.routeSelectors.reloadPolicyDigest='invalid',c=>c.routeSelectors.liveReloadQualified=false]){
       const c=structuredClone(p2b.qualified);mutate(c);assert.equal(validCapabilities(c),false);
     }
     assert.equal(validRuleSnapshot(p2b.snapshot),true);
@@ -156,6 +156,10 @@ try {
     assert.equal(previewBindingsMatch({...review,routeBindings:review.routeBindings.map(b=>({...b,reloadPolicyDigest:'a'.repeat(64)}))},p2b.qualified,r),false);
     assert.equal(previewBindingsMatch(review,p2b.unqualified,r),false);
     assert.equal(previewBindingsMatch(review,p2b.qualified,q),false);
+    // Exact Python tuple order, including a link name that is a prefix of another.
+    const a={...r,inputInterface:'eth0'},b={...r,inputInterface:'eth0.1'};
+    const prefixed={...review,selectedRule:a,resultRule:b,interfaceBindings:{eth0:2,'eth0.1':3,'wf-out':11},routeBindings:[a,b].map(x=>({family:x.family,inputInterface:x.inputInterface,outputInterface:x.outputInterface,forwarding:true,reloadPolicyDigest:p2b.qualified.routeSelectors.reloadPolicyDigest}))};
+    assert.equal(validLifecycle(prefixed),true);assert.equal(validLifecycle({...prefixed,routeBindings:[...prefixed.routeBindings].reverse()}),false);
   });
   await test('structured rules require unique exact server identity and valid normalized schema',()=>{
     const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), good=ruleSnapshot([r],1,false);

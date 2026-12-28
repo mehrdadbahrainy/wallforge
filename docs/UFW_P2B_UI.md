@@ -74,3 +74,21 @@ new disposable exact candidate; require native P2B packet and native installed
 browser gates with real fixture topology, all earlier P0/P1/P2A/session/
 resource/role/package/security gates, exact artifact validation and fresh
 isolated Windows acceptance. Prior evidence scoped to exact artifacts.
+
+### Cloud qualification evidence
+
+Reconstructed and saved the exact draft in the isolated cloud workspace after
+Windows shutdown. Locked dependency build/typecheck passed; initial total
+299,966 bytes (290,719 JS + 9,247 CSS), 299.97 kB / unchanged 300 kB hard
+limit. Component 70/70 passed, including explicit prefix-name tuple ordering
+matching backend Python order; unchanged authored AppComponent V8 112/112.
+Actual Chrome for Testing 145.0.7632.6 built-frontend synthetic fixture suite
+16/16 passed: browser readiness, session, visual system, host overview, APT
+catalogue, selected package, package transactions, service journal/actions,
+activity audit, firewall table/toggle/protocol/port selectors/direction, and
+new P2B route. P2B includes 8 explicit applies, 6 rollbacks, 2 explicit
+confirmations, both protected sides, malformed proof, same-family replacement,
+individual lifecycle, read-only and mobile. An earlier legacy toggle test
+caught changed exact deletion-warning copy; restored the sentence and reran
+all gates successfully. No actual installed/native P2B, Windows candidate,
+production or release qualification is implied by these synthetic results.
