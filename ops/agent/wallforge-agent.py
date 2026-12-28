@@ -17,6 +17,8 @@ import re
 import secrets
 import shlex
 import unicodedata
+import selectors
+import signal
 import socket
 import stat
 import struct
@@ -347,6 +349,157 @@ def read_trusted_profile_file(fd,name,limit):
                 'Application profile file changed during read.')
         return raw
     finally:os.close(file_fd)
+
+
+# D1 is a read-only, narrow status summary. Never call UFW show raw-style
+# reports: 0.36.2-6 initcaps creates/appends/flushes/deletes test chains.
+D1_CONFIG_LIMIT=16384
+D1_VERSION_ARGV=('/usr/bin/dpkg-query','-W','-f=${Version}','ufw')
+D1_STATUS_ARGV=('/usr/sbin/ufw','status','numbered')
+D1_DEFAULT_VALUES={
+    'IPV6':{'yes','no'},'DEFAULT_INPUT_POLICY':{'ACCEPT','DROP','REJECT'},
+    'DEFAULT_OUTPUT_POLICY':{'ACCEPT','DROP','REJECT'},'DEFAULT_FORWARD_POLICY':{'ACCEPT','DROP','REJECT'},
+    'DEFAULT_APPLICATION_POLICY':{'ACCEPT','DROP','REJECT','SKIP'},'MANAGE_BUILTINS':{'yes','no'},
+    'IPT_SYSCTL':{'/etc/ufw/sysctl.conf'},'IPT_MODULES':{''},
+}
+D1_CONF_VALUES={'ENABLED':{'yes','no'},'LOGLEVEL':{'off','low','medium','high','full'}}
+
+
+def d1_assignments(raw,allowed):
+    require(len(raw)<=D1_CONFIG_LIMIT,'UFW status details configuration unavailable.')
+    text=raw.decode('utf-8','strict')
+    require(all(c.isprintable() or c in '\n\t' for c in text),'UFW status details configuration unavailable.')
+    values={}
+    for line in text.split('\n'):
+        if not line.strip(' \t') or line.lstrip(' \t').startswith('#'):continue
+        # Accept only exact unquoted or double-quoted simple assignments, no
+        # shell evaluation, whitespace-around-equals, inline comments, duplicate
+        # or unknown keys. Single-quoted values are not interpreted by vendor
+        # get_defaults regexp. Unknown custom module/sysctl configuration fails closed.
+        match=re.fullmatch(r'([A-Z0-9_]+)=(?:"([A-Za-z0-9_./-]*)"|([A-Za-z0-9_./-]+))',line)
+        require(match is not None and match[1] in allowed and match[1] not in values,
+                'UFW status details configuration unavailable.')
+        value=match[2] if match[2] is not None else match[3]
+        require(value in allowed[match[1]],'UFW status details configuration unavailable.')
+        values[match[1]]=value
+    require(values.keys()==allowed.keys(),'UFW status details configuration unavailable.')
+    return values
+
+
+def d1_read_config():
+    result=[]
+    for parts,name in ((('etc','default'),'ufw'),(('etc','ufw'),'ufw.conf')):
+        fd=trusted_profile_directory(parts)
+        try:result.append(read_trusted_profile_file(fd,name,D1_CONFIG_LIMIT))
+        finally:os.close(fd)
+    return tuple(result)
+
+
+def d1_capture(argv):
+    # Fixed allowlist only; collect pipe bytes under a real cap rather than
+    # subprocess.run(...,PIPE) followed by a length check. Never expose stderr.
+    require(argv in (D1_VERSION_ARGV,D1_STATUS_ARGV),'Unsupported UFW status details operation.')
+    limit,seconds=(128,2) if argv==D1_VERSION_ARGV else (262144,5)
+    return _d1_capture_process(argv,limit,seconds)
+
+
+def _d1_capture_process(argv,limit,seconds):
+    end=time.monotonic()+seconds
+    with subprocess.Popen(argv,env={'PATH':'/usr/sbin:/usr/bin','LC_ALL':'C'},stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True) as proc:
+        output=bytearray();errors=0;reaped=False
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout,selectors.EVENT_READ,True)
+                selector.register(proc.stderr,selectors.EVENT_READ,False)
+                while selector.get_map():
+                    remaining=end-time.monotonic()
+                    require(remaining>0,'UFW status details observation unavailable.')
+                    ready=selector.select(remaining)
+                    require(ready,'UFW status details observation unavailable.')
+                    for key,_ in ready:
+                        if key.data:remaining_bytes=limit-len(output)
+                        else:remaining_bytes=1024-errors
+                        chunk=os.read(key.fd,min(8192,remaining_bytes+1))
+                        if not chunk:selector.unregister(key.fileobj);continue
+                        require(len(chunk)<=remaining_bytes,'UFW status details observation unavailable.')
+                        if key.data:output.extend(chunk)
+                        else:errors+=len(chunk)
+            # Peek at exit without reaping the private group leader. Keep its
+            # PID reserved until pipe, exit, stderr and UTF-8 validation succeeds;
+            # otherwise a rejected observation must also kill silent descendants
+            # whose stdio was redirected, without risking a recycled PGID.
+            while True:
+                remaining=end-time.monotonic()
+                require(remaining>0,'UFW status details observation unavailable.')
+                try:exited=os.waitid(os.P_PID,proc.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+                except ChildProcessError:
+                    reaped=True  # No longer own a waitable leader; never signal a potentially reused group.
+                    raise Rejected('UFW status details observation unavailable.')
+                if exited is not None:break
+                time.sleep(min(.01,remaining))
+            require(exited.si_code==os.CLD_EXITED and exited.si_status==0 and errors==0,
+                    'UFW status details observation unavailable.')
+            decoded=bytes(output).decode('utf-8','strict')
+            # The kernel reported an already-exited leader; reap only after validation.
+            proc.wait();reaped=True
+            return decoded
+        except BaseException:
+            # Leader remains unreaped even if it exited; PID cannot be recycled.
+            # Kill only this private group (including silent descendants).
+            if not reaped:
+                try:os.killpg(proc.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+            raise
+
+
+def d1_status_details(observe=True):
+    result=dict(readOnly=True,manageable=False,observedUfwVersion=None,configuration=None,
+                configurationStatus='unavailable',observedManagedStatus='unknown',agreement='unknown',
+                effectivePolicy='not-inspected',observationSource='ufw-status-numbered-chain-presence',issues=[])
+    try:
+        if d1_capture(D1_VERSION_ARGV).strip()!=QUALIFIED_UFW_VERSION:
+            result['issues']=['unqualified-ufw-version'];return result
+        result['observedUfwVersion']=QUALIFIED_UFW_VERSION
+    except (OSError,Rejected,UnicodeError,subprocess.TimeoutExpired):
+        result['issues']=['ufw-version-unavailable'];return result
+    try:
+        before=d1_read_config()
+        defaults=d1_assignments(before[0],D1_DEFAULT_VALUES)
+        conf=d1_assignments(before[1],D1_CONF_VALUES)
+    except (OSError,Rejected,UnicodeError):
+        result['issues']=['configuration-unavailable'];return result
+    if observe:
+        try:
+            status=d1_capture(D1_STATUS_ARGV)
+            lines=status.split('\n')
+            headers=[line for line in lines if line.startswith('Status:')]
+            require(headers in (['Status: active'],['Status: inactive']) and lines[0]==headers[0],
+                    'UFW status details observation unavailable.')
+            if headers==['Status: inactive']:
+                require(all(not line for line in lines[1:]),'UFW status details observation unavailable.')
+            result['observedManagedStatus']=headers[0][8:]
+        except (OSError,Rejected,UnicodeError,subprocess.TimeoutExpired):
+            result['issues'].append('managed-status-unavailable')
+    else:
+        # Do not contend for UFW's runtime lock while a pending change relies on
+        # the independent rollback timer. Configured values remain useful.
+        result['issues'].append('pending-change-observation-deferred')
+    try:
+        # Do not publish a mixed-version or mixed-configuration observation.
+        require(d1_capture(D1_VERSION_ARGV).strip()==QUALIFIED_UFW_VERSION and d1_read_config()==before,
+                'UFW status details changed during read.')
+    except (OSError,Rejected,UnicodeError,subprocess.TimeoutExpired):
+        result.update(observedUfwVersion=None,observedManagedStatus='unknown',issues=['configuration-or-version-changed']);return result
+    policies={'ACCEPT':'allow','DROP':'deny','REJECT':'reject','SKIP':'skip'}
+    result['configuration']=dict(enabled=conf['ENABLED']=='yes',ipv6=defaults['IPV6']=='yes',
+        logging=conf['LOGLEVEL'],incoming=policies[defaults['DEFAULT_INPUT_POLICY']],
+        outgoing=policies[defaults['DEFAULT_OUTPUT_POLICY']],routed=policies[defaults['DEFAULT_FORWARD_POLICY']],
+        application=policies[defaults['DEFAULT_APPLICATION_POLICY']],manageBuiltins=defaults['MANAGE_BUILTINS']=='yes')
+    result['configurationStatus']='known'
+    if result['observedManagedStatus']!='unknown':
+        result['agreement']='matches' if (result['observedManagedStatus']=='active')==result['configuration']['enabled'] else 'mismatch'
+    return result
 
 
 def profile_directory_snapshot():
@@ -1819,6 +1972,7 @@ class SafeApply:
         self.disabled_path = state/'disabled-rules.json'
         self.plans = {}
         self.package_plans = {}
+        self.d1_next_read = float('-inf')
 
     def record(self,action,actor,change_id,required=True,**detail):
         record={'when':self.wall(),'event':action,'actor':actor,'changeId':change_id,**detail}
@@ -2470,6 +2624,14 @@ class SafeApply:
         if op=='packages-plan':
             keys(request,('op','actor','request'))
             return self.package_plan(actor,request['request'])
+        if op=='firewall-status-details':
+            keys(request,('op','actor'))
+            require(self.clock()>=self.d1_next_read,'Status details refresh is busy; wait before refreshing.')
+            try:
+                result=d1_status_details(observe=not self.journal.exists())
+                authorize_actor(actor)  # Do not return data after a concurrent local role/account revocation.
+                return result
+            finally:self.d1_next_read=self.clock()+3
         if op=='firewall-application-profiles':
             keys(request,('op','actor'))
             return profile_catalogue(self.backend)

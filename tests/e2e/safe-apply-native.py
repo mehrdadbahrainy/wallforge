@@ -138,6 +138,91 @@ def probe(family=4,port=18080,expected=None):
     return ok
 
 
+def status_details_native_state():
+    paths=('/etc/default/ufw','/etc/ufw/ufw.conf','/etc/ufw/sysctl.conf',
+           '/etc/ufw/user.rules','/etc/ufw/user6.rules','/etc/ufw/before.rules','/etc/ufw/before6.rules',
+           '/etc/ufw/after.rules','/etc/ufw/after6.rules')
+    return ([pathlib.Path(p).read_bytes() for p in paths],
+            system('iptables','-S').stdout,system('ip6tables','-S').stdout,
+            sorted(line.split()[0] for line in pathlib.Path('/proc/modules').read_text().splitlines()))
+
+
+def status_details_browser_gate(phase,admin):
+    """Mandatory installed read-only browser on disposable native VM only.
+    Pending uses relay-ready before root creates a normal journal; inactive
+    uses no UFW rule or numbered deletion at all. Root validates exact state."""
+    if os.environ.get('WALLFORGE_D1_BROWSER_GATE')!='1':return
+    import stat
+    assert phase in ('active','pending','inactive')
+    assert os.geteuid()==0 and os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and socket.gethostname()=='wf-native'
+    gate=pathlib.Path('/var/tmp/wf-d1-browser-gate-'+phase)
+    gate.mkdir(mode=0o700)
+    def send(name,value):
+        tmp=gate/(name+'.tmp');tmp.write_text(value+'\n');tmp.replace(gate/name)
+    def receive(name,timeout):
+        path=gate/name;wait_for(path.is_file,timeout)
+        info=path.lstat();assert stat.S_ISREG(info.st_mode) and info.st_uid==0 and info.st_size<=32
+        return path.read_text().strip()
+    assert not JOURNAL.exists() and not DISABLED.exists()
+    assert system('ufw','status','numbered').stdout.splitlines()[0]==('Status: inactive' if phase=='inactive' else 'Status: active')
+    original=status_details_native_state()
+    try:
+        # D1 explicit cooldown after backend read; wait before creating journal.
+        time.sleep(3.1)
+        if phase=='pending':
+            send('ready','RELAY')
+            assert receive('relay-ready',120)=='READY'
+            assert not JOURNAL.exists() and not DISABLED.exists()
+            relay=status_details_native_state()
+            cid=begin(admin,rule(18081))
+            journal=JOURNAL.read_bytes();postimage=status_details_native_state()
+            browser_ok=False
+            try:
+                send('ready','READY')
+                browser_ok=receive('browser-done',55)=='PASS'
+                assert JOURNAL.exists() and JOURNAL.read_bytes()==journal and status_details_native_state()==postimage
+            finally:
+                if JOURNAL.exists():admin.change('rollback',cid)
+                assert status_details_native_state()==relay and not JOURNAL.exists() and not DISABLED.exists()
+                send('no-pending','READY')
+            assert receive('done',150)=='PASS' and browser_ok,'Installed native D1 pending browser did not pass'
+        else:
+            send('ready','READY')
+            assert receive('done',600)=='PASS',f'Installed native D1 {phase} browser did not pass'
+        assert status_details_native_state()==original and not JOURNAL.exists() and not DISABLED.exists()
+        assert system('ufw','status','numbered').stdout.splitlines()[0]==('Status: inactive' if phase=='inactive' else 'Status: active')
+        evidence('mandatory installed D1 browser '+phase+' phase passed with exact native no-write proof')
+    finally:
+        for marker in ('ready','relay-ready','browser-done','no-pending','done'):
+            (gate/marker).unlink(missing_ok=True)
+            (gate/(marker+'.tmp')).unlink(missing_ok=True)
+        gate.rmdir()
+
+
+def status_details_acceptance(admin,viewer,baseline):
+    # No fixture policy writes. Observe exact existing active stock state and
+    # check bytes, chains and module identities before/after the new GET.
+    route='/api/host/firewall/status-details'
+    def state():
+        paths=('/etc/default/ufw','/etc/ufw/ufw.conf','/etc/ufw/sysctl.conf',
+               '/etc/ufw/before.rules','/etc/ufw/before6.rules','/etc/ufw/after.rules','/etc/ufw/after6.rules')
+        return ([pathlib.Path(p).read_bytes() for p in paths],
+                system('iptables','-S').stdout,system('ip6tables','-S').stdout,
+                sorted(line.split()[0] for line in pathlib.Path('/proc/modules').read_text().splitlines()))
+    before=state()
+    Client().call(route,status=401);viewer.call(route,status=403)
+    admin.call(route+'?report=raw&chain=INPUT',status=400)
+    details=admin.call(route)
+    assert details['readOnly'] and not details['manageable'] and details['observedUfwVersion']=='0.36.2-6'
+    assert details['configurationStatus']=='known' and details['observedManagedStatus']=='active' and details['agreement']=='matches',details
+    assert details['effectivePolicy']=='not-inspected' and details['issues']==[]
+    assert details['configuration']==dict(enabled=True,ipv6=True,logging='low',incoming='deny',outgoing='allow',routed='deny',application='skip',manageBuiltins=False),details
+    assert len(json.dumps(details))<1024 and snapshot()==baseline and state()==before and not JOURNAL.exists() and not DISABLED.exists()
+    evidence('actual installed D1 typed read-only UFW configured/managed status, role and arbitrary-query denial, byte-identical config/rules/live chains/module identities and no pending write')
+    status_details_browser_gate('active',admin)
+    status_details_browser_gate('pending',admin)
+
+
 def application_profiles_acceptance(admin,viewer,baseline):
     # Explicit disposable native fixture: product GET itself may not write
     # profiles, rule files, live firewall, desired state, or pending journal.
@@ -297,10 +382,15 @@ def application_profiles_acceptance(admin,viewer,baseline):
         assert admin.call(route)==observed
         profile_browser_gate('pending')
         # Read-only inventory while an ordinary pending mutation exists must
-        # not change the journal or rule/live postimage.
+        # not change the journal or rule/live postimage. Respect D1's explicit
+        # refresh cooldown before creating (not while holding) the pending change.
+        time.sleep(3.1)
         cid=begin(admin,rule(18081))
         pending_bytes=JOURNAL.read_bytes();pending_snapshot=snapshot();pending_live=live()
         admin.call(route)
+        # D1 config-only while pending avoids the UFW advisory runtime lock.
+        details=admin.call('/api/host/firewall/status-details')
+        assert details['configurationStatus']=='known' and details['observedManagedStatus']=='unknown' and details['agreement']=='unknown' and details['issues']==['pending-change-observation-deferred']
         assert JOURNAL.read_bytes()==pending_bytes and snapshot()==pending_snapshot and live()==pending_live
         admin.change('rollback',cid)
         assert snapshot()==baseline and live()==original_live
@@ -1602,6 +1692,7 @@ def setup_and_validate():
         admin.call(PREFIX+'preview',dict(operation='delete',index=1,rule=None,snapshot=inventory['snapshot'],identity='0'*64),status=409)
         admin.preview(None,'delete',1,status=409);assert snapshot()==before
         evidence('protected ports, protected rule and invalid input rejected without mutation')
+        status_details_acceptance(admin,viewer,before)
         application_profiles_acceptance(admin,viewer,before)
         # External UFW edits deliberately use fixed benign disposable test ports.
         # This explicit-source IPv6 projection may omit (v6) beside its port.

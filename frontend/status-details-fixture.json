@@ -1,0 +1,167 @@
+{
+  "active": {
+    "agreement": "matches",
+    "configuration": {
+      "application": "skip",
+      "enabled": true,
+      "incoming": "deny",
+      "ipv6": true,
+      "logging": "low",
+      "manageBuiltins": false,
+      "outgoing": "allow",
+      "routed": "deny"
+    },
+    "configurationStatus": "known",
+    "effectivePolicy": "not-inspected",
+    "issues": [],
+    "manageable": false,
+    "observationSource": "ufw-status-numbered-chain-presence",
+    "observedManagedStatus": "active",
+    "observedUfwVersion": "0.36.2-6",
+    "readOnly": true
+  },
+  "changed": {
+    "agreement": "unknown",
+    "configuration": null,
+    "configurationStatus": "unavailable",
+    "effectivePolicy": "not-inspected",
+    "issues": [
+      "configuration-or-version-changed"
+    ],
+    "manageable": false,
+    "observationSource": "ufw-status-numbered-chain-presence",
+    "observedManagedStatus": "unknown",
+    "observedUfwVersion": null,
+    "readOnly": true
+  },
+  "configurationUnavailable": {
+    "agreement": "unknown",
+    "configuration": null,
+    "configurationStatus": "unavailable",
+    "effectivePolicy": "not-inspected",
+    "issues": [
+      "configuration-unavailable"
+    ],
+    "manageable": false,
+    "observationSource": "ufw-status-numbered-chain-presence",
+    "observedManagedStatus": "unknown",
+    "observedUfwVersion": "0.36.2-6",
+    "readOnly": true
+  },
+  "inactive": {
+    "agreement": "matches",
+    "configuration": {
+      "application": "skip",
+      "enabled": false,
+      "incoming": "reject",
+      "ipv6": false,
+      "logging": "full",
+      "manageBuiltins": false,
+      "outgoing": "allow",
+      "routed": "reject"
+    },
+    "configurationStatus": "known",
+    "effectivePolicy": "not-inspected",
+    "issues": [],
+    "manageable": false,
+    "observationSource": "ufw-status-numbered-chain-presence",
+    "observedManagedStatus": "inactive",
+    "observedUfwVersion": "0.36.2-6",
+    "readOnly": true
+  },
+  "mismatch": {
+    "agreement": "mismatch",
+    "configuration": {
+      "application": "skip",
+      "enabled": false,
+      "incoming": "reject",
+      "ipv6": false,
+      "logging": "full",
+      "manageBuiltins": false,
+      "outgoing": "allow",
+      "routed": "reject"
+    },
+    "configurationStatus": "known",
+    "effectivePolicy": "not-inspected",
+    "issues": [],
+    "manageable": false,
+    "observationSource": "ufw-status-numbered-chain-presence",
+    "observedManagedStatus": "active",
+    "observedUfwVersion": "0.36.2-6",
+    "readOnly": true
+  },
+  "pending": {
+    "agreement": "unknown",
+    "configuration": {
+      "application": "skip",
+      "enabled": true,
+      "incoming": "deny",
+      "ipv6": true,
+      "logging": "low",
+      "manageBuiltins": false,
+      "outgoing": "allow",
+      "routed": "deny"
+    },
+    "configurationStatus": "known",
+    "effectivePolicy": "not-inspected",
+    "issues": [
+      "pending-change-observation-deferred"
+    ],
+    "manageable": false,
+    "observationSource": "ufw-status-numbered-chain-presence",
+    "observedManagedStatus": "unknown",
+    "observedUfwVersion": "0.36.2-6",
+    "readOnly": true
+  },
+  "unknown": {
+    "agreement": "unknown",
+    "configuration": {
+      "application": "skip",
+      "enabled": true,
+      "incoming": "deny",
+      "ipv6": true,
+      "logging": "low",
+      "manageBuiltins": false,
+      "outgoing": "allow",
+      "routed": "deny"
+    },
+    "configurationStatus": "known",
+    "effectivePolicy": "not-inspected",
+    "issues": [
+      "managed-status-unavailable"
+    ],
+    "manageable": false,
+    "observationSource": "ufw-status-numbered-chain-presence",
+    "observedManagedStatus": "unknown",
+    "observedUfwVersion": "0.36.2-6",
+    "readOnly": true
+  },
+  "unqualified": {
+    "agreement": "unknown",
+    "configuration": null,
+    "configurationStatus": "unavailable",
+    "effectivePolicy": "not-inspected",
+    "issues": [
+      "unqualified-ufw-version"
+    ],
+    "manageable": false,
+    "observationSource": "ufw-status-numbered-chain-presence",
+    "observedManagedStatus": "unknown",
+    "observedUfwVersion": null,
+    "readOnly": true
+  },
+  "versionUnavailable": {
+    "agreement": "unknown",
+    "configuration": null,
+    "configurationStatus": "unavailable",
+    "effectivePolicy": "not-inspected",
+    "issues": [
+      "ufw-version-unavailable"
+    ],
+    "manageable": false,
+    "observationSource": "ufw-status-numbered-chain-presence",
+    "observedManagedStatus": "unknown",
+    "observedUfwVersion": null,
+    "readOnly": true
+  }
+}

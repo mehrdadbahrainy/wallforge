@@ -350,7 +350,7 @@ using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.We
     var health = await client.GetAsync("/api/health");
     Verify(health.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS health endpoint");
     Verify(health.Headers.CacheControl?.NoStore == true, "API health no-store");
-    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/overview", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history", "/api/host/firewall/application-profiles", "/api/host/services/inventory", "/api/host/services/logs?unit=ufw.service" })
+    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/overview", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history", "/api/host/firewall/application-profiles", "/api/host/firewall/status-details", "/api/host/services/inventory", "/api/host/services/logs?unit=ufw.service" })
     {
         var response = await client.GetAsync(route);
         Verify(response.StatusCode == System.Net.HttpStatusCode.Unauthorized, "anonymous rejected: " + route);
@@ -424,6 +424,12 @@ try
         Verify(restrictedProfiles.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"restricted Docker application profile inventory unavailable");
     using(var arbitraryProfile=await DockerSend("/api/host/firewall/application-profiles?name=all&path=/etc/shadow","alex"))
         Verify(arbitraryProfile.StatusCode==System.Net.HttpStatusCode.BadRequest,"application profiles do not accept arbitrary names or paths");
+    using(var viewerDetails=await DockerSend("/api/host/firewall/status-details","bob"))
+        Verify(viewerDetails.StatusCode==System.Net.HttpStatusCode.Forbidden && viewerDetails.Headers.CacheControl?.NoStore==true,"status details viewer denied and no-store");
+    using(var restrictedDetails=await DockerSend("/api/host/firewall/status-details","alex"))
+        Verify(restrictedDetails.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable && restrictedDetails.Headers.CacheControl?.NoStore==true,"restricted Docker status details unavailable and no-store");
+    using(var arbitraryDetails=await DockerSend("/api/host/firewall/status-details?report=raw&chain=INPUT","alex"))
+        Verify(arbitraryDetails.StatusCode==System.Net.HttpStatusCode.BadRequest,"status details rejects arbitrary report or chain queries");
     foreach(var route in new[]{"/api/host/packages/upgradable","/api/host/packages/job","/api/host/packages/job?jobId="+new string('a',48),"/api/host/packages/upgradable?q=nginx&limit=1&offset=0"})
     {
         using var anonymousPackage=await dockerClient.GetAsync(route);Verify(anonymousPackage.StatusCode==System.Net.HttpStatusCode.Unauthorized,"package endpoint anonymous denied");

@@ -1,5 +1,11 @@
 # Changelog
 
+## [Development — provisional unpublished experimental 0.3.13 D1 integration]
+
+- D1 bounded typed read-only UFW status details: trusted configured enable/IPv6/logging/default policies/built-in management and separate UFW-reported managed chain presence; effective policy not inspected. Admin fixed no-query GET, no arbitrary command, raw output, profile/rule/default or other settings writes. UI stale snapshot, cooldown, cancellation and pending config-only.
+- Mandatory actual installed D1 native backend + browser active/inactive/pending phases, exact config/rule/live/module/journal preimages; inactive private source-scoped relay without UFW write, pending relay before independent rollback journal. All earlier phase/session/recovery/packet/strict-resource/300kB/coverage gates unchanged.
+- Provisional source-only candidate; predecessor exact qualifications and combined native/Windows pending, no release/deploy/install or production. [Scope and gates](docs/UFW_D1_INTEGRATED_CANDIDATE.md).
+
 ## [Development — provisional unpublished experimental 0.3.12 A1 integration]
 
 - Combine reviewed A1 read-only backend #95 and UI #98 with preceding exact #96 P2C candidate and latest reviewed session gate. Admin only, fixed no-query GET, bounded trusted installed profile definition/source verification and explicit numeric ports; no A2/profile/rule writes, own source edits, NSS changes or default changes. UI lazy on-demand, verifies deployment-specific protection including writable Docker5444, fails closed contradictory trust metadata, cancels stale reads. Mandatory actual installed A1 browser under controlled native fixture, qualified and unqualified/malformed and pending journal no-write proof, admin/viewer roles; previous P0/P1/P2A/B/C, session genuine 20-minute, route/annotation peer packet, strict resource and other native gates unchanged. Combined native/Windows qualification pending; no public/production claim. [Scope and gates](docs/UFW_A1_INTEGRATED_CANDIDATE.md).

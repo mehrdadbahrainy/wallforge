@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: provisional unpublished 0.3.12 A1 read-only application profile catalogue integration draft, after separate P2A/session, P2B and P2C candidates. Includes latest reviewed session/idle-test successor and all earlier gates, plus actual installed A1 browser/native catalogue gates. Preceding exact native qualification remains ongoing; exact combined native, strict-resource and Windows qualification pending. Latest published stable is v0.3.0. No production use, publication or local replacement. [Scope and gates](docs/UFW_A1_INTEGRATED_CANDIDATE.md).
+> Current source: provisional unpublished 0.3.13 D1 typed read-only UFW status details integration draft, after separate P2A/session, P2B, P2C and A1 candidates. Prior gates retained; actual installed D1 active/inactive/pending read-only browser and backend gates mandatory. Predecessor qualification and exact combined native, strict-resource and Windows qualification pending. Latest published stable is v0.3.0. No production use, publication or local replacement. [Scope and gates](docs/UFW_D1_INTEGRATED_CANDIDATE.md).
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -16,6 +16,8 @@ WallForge is an early-stage, open-source web application for **safe Ubuntu firew
 
 ## Unreleased UFW development
 A1 [installed application profiles catalogue](docs/UFW_A1_UI_CANDIDATE.md) (#94) is provisionally combined in experimental 0.3.12: bounded read-only trusted installed profile definitions, explicit numeric TCP/UDP expansion, source digests, UFW version and unavailable/protected/duplicate indicators. Exact local files NSS only; no profile selection for mutation, A2/update/add-new/default or firewall writes through the catalogue. Exact combined native/resource/Windows gates pending.
+
+D1 [typed read-only UFW status details](docs/UFW_D1_UI_CANDIDATE.md) provisionally integrates in 0.3.13. Separate configured values and managed chain presence, unknown/mismatch, provenance, config-only during pending rollback, on-demand cooldown/stale snapshot and no effective policy inference. No raw-style report, arbitrary command, new kernel probe or settings mutation. Native exact qualification and earlier gates pending.
 
 P2C [per-rule native logging and comments](docs/P2C_UI_CANDIDATE.md) (#89) is provisionally combined in experimental 0.3.11: stock-qualified host TCP/UDP only, typed none/log/log-all, bounded NFC comment metadata, explicit selected/result and independent rollback. Log NEW-only and log-all matching traffic reaching this rule, vendor rate 3/minute burst 10. Routed annotations, LIMIT, global logging or routing/NAT changes are not supported. Exact combined native/resource/Windows gates pending.
 

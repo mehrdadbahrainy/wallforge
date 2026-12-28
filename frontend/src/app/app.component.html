@@ -37,7 +37,7 @@
         <input id="loginPassword" type="password" name="password" autocomplete="current-password" required [ngModel]="loginPassword()" (ngModelChange)="loginPassword.set($event)">
         <button class="button primary" type="submit" [disabled]="busy()"> {{ busy() ? 'Verifying…' : 'Sign in' }}</button>
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
-        <p class="hint">v0.3.12 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
+        <p class="hint">v0.3.13 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
       </form>
     </main>
   } @else if (!lifecycle.verified() || !csrf) {
@@ -88,7 +88,7 @@
             @error {<p class="alert" role="alert">Firewall audit interface could not be loaded. Refresh the page to retry.</p>}
           }
         }
-        <footer>WallForge v0.3.12 — local candidate · Open source · Safety-first server management</footer>
+        <footer>WallForge v0.3.13 — local candidate · Open source · Safety-first server management</footer>
         </div>
       </main>
     </div>
