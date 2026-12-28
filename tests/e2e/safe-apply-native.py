@@ -316,13 +316,35 @@ def application_profiles_acceptance(admin,viewer,baseline):
             outside=pathlib.Path(temp)/'outside';outside.write_bytes(body('WF A1 Outside','18095/tcp'))
             hostile.symlink_to(outside)
             malformed.write_bytes(b'[malformed')
+            def verify_private_tmp_target():
+                # Exact disposable fixture target exists in root, but native
+                # API's PrivateTmp mount namespace hides the /tmp target.
+                # UFW's mandatory _do_checks follows the non-hidden symlink
+                # before its lenient profile parser and fails closed there.
+                assert outside.is_file() and hostile.is_symlink() and hostile.is_file()
+                assert system('systemctl','show','wallforge-api.service','-p','PrivateTmp','--value').stdout.strip() in ('yes','true')
+                pid=system('systemctl','show','wallforge-api.service','-p','MainPID','--value').stdout.strip()
+                assert pid.isdecimal() and int(pid)>1
+                assert os.readlink('/proc/self/ns/mnt')!=os.readlink('/proc/'+pid+'/ns/mnt')
+                argv=('/usr/bin/nsenter','--target',pid,'--mount','--','/usr/bin/test')
+                assert system(*argv,'-L',str(hostile),check=False).returncode==0
+                assert system(*argv,'-e',str(hostile),check=False).returncode==1
+                assert system(*argv,'-e',str(outside),check=False).returncode==1
+                assert system('systemctl','show','wallforge-api.service','-p','MainPID','--value').stdout.strip()==pid
+                return pid  # Retain only in fixture memory; never print PID.
             try:
                 uncertain=admin.call(route)
                 assert not uncertain['available'] and uncertain['catalogSha256'] is None
                 assert not any(r['name']=='WF A1 Outside' for r in uncertain['items'])
                 assert all(not r['available'] and not r['manageable'] for r in uncertain['items'])
                 assert 'untrusted-or-unreadable-file' in uncertain['issues'] and 'malformed-file' in uncertain['issues']
+                if browser_gate_enabled:
+                    before_api_pid=verify_private_tmp_target()
+                    evidence('A1 root target visible, actual PrivateTmp API namespace target inaccessible before untrusted browser')
                 profile_browser_gate('untrusted')
+                if browser_gate_enabled:
+                    assert verify_private_tmp_target()==before_api_pid,'A1 API process changed during untrusted browser phase'
+                    evidence('A1 same API process and root/API private target condition after untrusted browser')
             finally:hostile.unlink();malformed.unlink()
         assert admin.call(route)==observed
         profile_browser_gate('pending')

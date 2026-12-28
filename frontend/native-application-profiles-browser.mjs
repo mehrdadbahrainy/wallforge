@@ -23,9 +23,9 @@ const point=(req,event,status)=>{const u=new URL(req.url());if(u.origin!==url.or
 // cache or XHR (provideHttpClient defaults to FetchBackend). Preserve the
 // original fetch/Response/reader promises and values. No additional read,
 // clone, tee, cancel, intercept, request replay or backpressure change.
-const installCatalogueObserver=()=>{
- const target=location.origin+'/api/host/firewall/application-profiles',records=[],matchedBodies=new WeakMap(),limit=400000;
- let count=0;
+const installCatalogueObserver=({watchHost=false}={})=>{
+ const catalogueTarget=location.origin+'/api/host/firewall/application-profiles',hostTarget=location.origin+'/api/host/firewall',records=[],hostRecords=[],matchedBodies=new WeakMap(),limit=400000;
+ let count=0,hostCount=0;
  function wrapReader(body,reader){
   const state=matchedBodies.get(body);if(!state)return;
   if(state.reader){state.fail('observer-error','multiple-readers');return;}
@@ -45,10 +45,11 @@ const installCatalogueObserver=()=>{
  const original=window.fetch;
  window.fetch=function(...args){
   const promise=Reflect.apply(original,this,args);
-  let matches=false;try{matches=typeof args[0]==='string'&&typeof (args[1]?.method??'GET')==='string'&&(args[1]?.method??'GET').toUpperCase()==='GET'&&new URL(args[0],location.href).href===target;}catch{}
-  if(!matches)return promise;
-  count++;if(count>2)return promise;
-  const record={event:'pending',status:null,classification:'pending',bytes:0,afterEofAbort:false,afterEofCancel:false,data:null};records.push(record);
+  let target=null;try{if(typeof args[0]==='string'&&typeof (args[1]?.method??'GET')==='string'&&(args[1]?.method??'GET').toUpperCase()==='GET')target=new URL(args[0],location.href).href;}catch{}
+  if(target!==catalogueTarget&&(!watchHost||target!==hostTarget))return promise;
+  const isHost=target===hostTarget;
+  if(isHost){hostCount++;if(hostCount>1)return promise;}else{count++;if(count>2)return promise;}
+  const record={event:'pending',status:null,classification:'pending',bytes:0,afterEofAbort:false,afterEofCancel:false,data:null};(isHost?hostRecords:records).push(record);
   const signal=args[1]?.signal;let buffer=null,terminal=false;
   const finish=(event,classification)=>{if(terminal)return;terminal=true;record.event=event;record.classification=classification;buffer=null;if(signal instanceof AbortSignal&&event!=='eof')signal.removeEventListener('abort',onAbort);};
   const onAbort=()=>{if(record.event==='eof'){record.afterEofAbort=true;return;}finish('abort','original-signal-abort');};
@@ -91,8 +92,34 @@ const installCatalogueObserver=()=>{
   count:()=>count,
   settled:index=>!!records[index]&&records[index].event!=='pending',
   read:index=>records[index]??null,
-  summary:()=>({count,events:records.map(({event,status,classification,bytes,afterEofAbort,afterEofCancel})=>({event,status,classification,bytes,afterEofAbort,afterEofCancel}))})
+  hostSettled:()=>!!hostRecords[0]&&hostRecords[0].event!=='pending',
+  hostRead:()=>hostRecords[0]??null,hostCount:()=>hostCount,
+  summary:()=>({count,events:records.map(({event,status,classification,bytes,afterEofAbort,afterEofCancel})=>({event,status,classification,bytes,afterEofAbort,afterEofCancel})),hostCount,hostEvents:hostRecords.map(({event,status,classification,bytes,afterEofAbort,afterEofCancel})=>({event,status,classification,bytes,afterEofAbort,afterEofCancel}))})
  }),configurable:false,writable:false});
+};
+// The untrusted fixture intentionally has a dangling symlink from the API's
+// PrivateTmp mount namespace. Only this exact fail-closed rule-table alert is
+// expected; no generic global alert waiver, transport/body failure or replay.
+const verifyUntrustedHostProof=async(page,structuredGets)=>{
+ const expected='UFW status cannot be read. Check the documented sudoers permission.';
+ await page.waitForFunction(()=>window.__wfA1CatalogueObserve.hostSettled(),null,{timeout:10000});
+ const host=await page.evaluate(()=>window.__wfA1CatalogueObserve.hostRead());
+ assert.ok(host?.event==='eof'&&host.status===200&&host.classification==='body-json','A1 original host status must complete actual reader EOF200');
+ assert.ok(isDeepStrictEqual(host.data,{available:false,status:'unavailable',rules:[],error:expected}),'A1 exact expected unavailable host status body');
+ assert.equal(await page.evaluate(()=>window.__wfA1CatalogueObserve.hostCount()),1,'A1 original host status only, no reread');
+ assert.equal(structuredGets,0,'A1 no structured rule GET when host status unavailable');
+ assert.equal(await page.locator('#session-locked-heading').count(),0,'A1 no session verification lock');
+ assert.equal(await page.locator('.profile-catalogue [role=alert]:visible').count(),0,'A1 no catalogue error');
+ const table=page.locator('.firewall-rule-table'),alert=table.locator('[role=alert]:visible');
+ assert.equal(await page.locator('[role=alert]:visible').count(),1,'A1 exactly one expected visible alert, no other app alert');
+ assert.equal(await alert.count(),1,'A1 expected alert only in rule table');
+ assert.ok((await alert.innerText()).trim()===expected,'A1 fixed rule-table unavailable message');
+ assert.equal(await table.getByRole('button',{name:'Add rule',exact:true}).isDisabled(),true,'A1 add disabled');
+ assert.equal(await table.locator('tbody tr').count(),0,'A1 no mutable rule rows');
+ assert.equal(await table.getByRole('button',{name:/^(Edit rule|Delete rule|Enable rule|Disable rule|Discard disabled rule) /}).count(),0,'A1 no rule actions');
+ const global=page.getByRole('button',{name:/^(Enable|Disable) UFW$/});
+ for(let i=0;i<await global.count();i++)assert.equal(await global.nth(i).isDisabled(),true,'A1 global change disabled');
+ console.log('A1 exact expected host-unavailable proof '+JSON.stringify({host:200,actualEof:true,unavailable:true,tableAlertOnly:true,structuredGets:0,ruleActionsDisabled:true,catalogueAlert:false,sessionLock:false}));
 };
 // The exact old cookie stays only in memory. Same CA/IP/SPKI trust as the
 // genuine native idle gate; no retry or browser-cookie mutation.
@@ -117,10 +144,10 @@ const oldLeaseStatus=async cookie=>{
 };
 let loginPosts=0,logoutPosts=0;
 try {
- const page=await browser.newPage({viewport:{width:1280,height:800}}),reads=[],mutations=[];
- await page.addInitScript(installCatalogueObserver);
+ const page=await browser.newPage({viewport:{width:1280,height:800}}),reads=[],mutations=[];let structuredGets=0;
+ await page.addInitScript(installCatalogueObserver,{watchHost:phase==='untrusted'});
  page.on('response',res=>point(res.request(),'response',res.status()));page.on('requestfinished',req=>point(req,'end'));page.on('requestfailed',req=>point(req,'failure'));
- page.on('request',req=>{point(req,'start');const p=new URL(req.url());if(p.origin===url.origin&&req.method()==='POST'){if(p.pathname==='/api/auth/login')loginPosts++;if(p.pathname==='/api/auth/logout')logoutPosts++;}if(p.pathname.endsWith('/firewall/application-profiles'))reads.push({method:req.method(),hasQuery:!!p.search,hasBody:req.postData()!==null});if(p.pathname.startsWith('/api/host/')&&req.method()!=='GET')mutations.push(p.pathname);});
+ page.on('request',req=>{point(req,'start');const p=new URL(req.url());if(p.origin===url.origin&&p.pathname==='/api/host/firewall/rules'&&req.method()==='GET')structuredGets++;if(p.origin===url.origin&&req.method()==='POST'){if(p.pathname==='/api/auth/login')loginPosts++;if(p.pathname==='/api/auth/logout')logoutPosts++;}if(p.pathname.endsWith('/firewall/application-profiles'))reads.push({method:req.method(),hasQuery:!!p.search,hasBody:req.postData()!==null});if(p.pathname.startsWith('/api/host/')&&req.method()!=='GET')mutations.push(p.pathname);});
  const actualCatalogue=async(index,action)=>{
   const exact=()=>page.waitForResponse(r=>new URL(r.url()).href===url.origin+'/api/host/firewall/application-profiles'&&r.request().method()==='GET');
   assert.equal(await page.evaluate(()=>window.__wfA1CatalogueObserve.count()),index,'A1 no unsolicited catalogue request');
@@ -138,8 +165,9 @@ try {
   assert.equal(me.status,200,'A1 current admin status after catalogue refresh');
   assert.ok(me.body?.role==='admin'&&me.body.userName==='wf-a1-browser-admin'&&typeof me.body.instance==='string'&&me.body.instance.length===32&&me.body.instance===instance,'A1 same verified admin lease after refresh');
   assert.equal(await page.locator('#session-locked-heading').count(),0,'A1 no session verification lock');
-  assert.equal(await page.locator('[role=alert]:visible').count(),0,'A1 no visible app error after refresh');
-  console.log('A1 refresh auth proof '+JSON.stringify({me:200,sameAdminInstance:true,sessionLock:false,appAlert:false}));
+  if(phase==='untrusted')await verifyUntrustedHostProof(page,structuredGets);
+  else assert.equal(await page.locator('[role=alert]:visible').count(),0,'A1 no visible app error after refresh');
+  console.log('A1 refresh auth proof '+JSON.stringify({me:200,sameAdminInstance:true,sessionLock:false,unexpectedAppAlert:false}));
  };
  const authResponse=(path)=>page.waitForResponse(r=>new URL(r.url()).origin===url.origin&&new URL(r.url()).pathname===path&&r.request().method()==='POST');
  const login=async(name,secret,role)=>{
@@ -202,6 +230,7 @@ try {
   assert.equal(reads.length,2);assert.deepEqual(mutations,[]);
  }
  assert.equal(loginPosts,phase==='qualified'?2:1,'A1 exact login count without retry');assert.equal(logoutPosts,phase==='qualified'?1:0,'A1 exact logout count');
+ if(phase==='untrusted'){assert.equal(structuredGets,0,'A1 no structured GET throughout untrusted phase');assert.equal(await page.evaluate(()=>window.__wfA1CatalogueObserve.hostCount()),1,'A1 no host status reread throughout untrusted phase');}
  assert.equal(hashes(),start);assert.deepEqual(live(),chains);
  vm('test',...(phase==='pending'?[]:['!']),'-e',journal);
  console.log('PASS actual installed A1 browser read-only catalogue phase '+phase+'; immutable native profile/NSS/firewall/config/journal observations and no mutation.');
