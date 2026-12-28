@@ -13,7 +13,7 @@ interface CataloguePage {
   oldestIndexUtc:string;newestIndexUtc:string;observedAtUtc:string;readOnly:boolean;
 }
 
-@Component({selector:'wf-apt-catalogue',standalone:true,imports:[FormsModule],styleUrl:'./apt-catalogue.component.css',template:`
+@Component({selector:'wf-apt-catalogue',standalone:true,imports:[FormsModule],styleUrls:['./apt-catalogue.component.css','./inventory-presentation.css'],template:`
 <section class="panel apt-catalogue">
   <div class="section-toolbar">
     <div><h2 id="apt-package-catalogue" tabindex="-1">APT package catalogue</h2><p class="muted catalogue-description">Discover packages from this server’s existing local APT metadata. A package is not necessarily a systemd service.</p></div>

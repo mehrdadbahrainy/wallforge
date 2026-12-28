@@ -56,10 +56,7 @@
       @error{<nav class="sidebar" aria-label="Main navigation"><p role="alert">Navigation unavailable. Refresh to retry.</p></nav>}
       <main #mainContent class="content" tabindex="0" aria-labelledby="page-title">
         <div class="content-inner">
-        <div class="page-heading"><div><span class="eyebrow">{{(mode==='docker-lab'||mode==='docker-writable-lab')?'LOCAL DOCKER LAB':mode==='restricted'?'RESTRICTED ENVIRONMENT':'LOCAL UBUNTU HOST'}}</span>
-          <h1 id="page-title">{{ currentView()==='overview' ? 'Overview' : currentView()==='firewall' ? 'Firewall' : currentView()==='users' ? 'Local users' : currentView()==='services' ? 'Services' : 'Activity' }}</h1>
-          <p class="muted">{{mode==='docker-writable-lab'?'Manage only this disposable Ubuntu container, not the Docker host.':mode==='docker-lab'?'Inspect local container inventory; read-only.':mode==='restricted'?'Inspect local data; native administration is unavailable.':currentView()==='overview'?'Current local host status and your access level.':currentView()==='firewall'?'Inspect UFW rules; changes require Safe Apply.':currentView()==='users'?'Inspect local Linux accounts and group membership.':currentView()==='services'?'Inspect systemd runtime and boot policy, selected packages and allowed operations.':'Review recent events and available persistent firewall audit.'}}</p>
-          </div>@if(currentView()!=='services'){<button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button>}</div>
+        <div class="page-heading">@defer(on immediate){<div wfPageHeading [currentView]="currentView()" [mode]="mode"></div>}@placeholder{<div><h1 id="page-title">Loading workspace</h1></div>}@error{<div><h1 id="page-title">Workspace</h1><p role="alert">Page information unavailable.</p></div>}@if(currentView()!=='services'){<button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button>}</div>
 
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
         @if (currentView()==='overview') {

@@ -12,7 +12,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','workspace-navigation.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-snapshot-details.component','firewall-port-input','firewall-rule-inventory'];
+const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','workspace-navigation.component','page-heading.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-snapshot-details.component','firewall-port-input','firewall-rule-inventory'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -119,6 +119,43 @@ try {
     for(const b of [undefined,null,{}, {eth0:2}, {eth0:2,'wf-test':0},{eth0:2,'wf-test':7,extra:9}])assert.equal(validBindings({...p,interfaceBindings:b}),false);
     assert.equal(validLifecycle({...p,protectedPorts:[22,20001]}),false);assert.equal(validLifecycle({...p,protectedPorts:[22,20002]}),false);assert.equal(validLifecycle({...p,protectedPorts:[]}),false);
     assert.equal(validLifecycle({...p,protectedPorts:undefined}),false);assert.equal(validLifecycle({...p,resultRule:{...out,sourcePorts:[]}}),false);
+  });
+  const p2b=JSON.parse(await readFile('route-capability-fixture.json','utf8'));
+  await test('P2B exact backend capabilities, routes, safe read-only opaque rows and family link eligibility',()=>{
+    for(const k of ['qualified','only6','disabled','unqualified','one','mismatch'])assert.equal(validCapabilities(p2b[k]),true,k);
+    assert.equal(validCapabilities({...p2b.qualified,routeSelectors:{...p2b.qualified.routeSelectors,requiresExplicitNetworks:false}}),false);
+    for(const mutate of [c=>c.directionSelectors.routeAvailable=false,c=>c.routeSelectors.families.reverse(),c=>c.routeSelectors.families[0].eligibleInterfaces[0].index=999,c=>c.routeSelectors.families[0].eligibleInterfaces.push(c.routeSelectors.families[0].eligibleInterfaces[0]),c=>c.routeSelectors.reloadPolicyDigest='invalid',c=>c.routeSelectors.liveReloadQualified=false]){
+      const c=structuredClone(p2b.qualified);mutate(c);assert.equal(validCapabilities(c),false);
+    }
+    assert.equal(validRuleSnapshot(p2b.snapshot),true);
+    assert.equal(editableRule(p2b.v4,p2b.qualified),true);assert.equal(editableRule(p2b.v6,p2b.only6),true);
+    for(const cap of [p2b.only6,p2b.disabled,p2b.unqualified,p2b.one,p2b.mismatch,undefined])assert.equal(editableRule(p2b.v4,cap),false);
+    const r=p2b.v4;
+    for(const bad of [{...r,inputInterface:'lo'},{...r,inputInterface:'all'},{...r,outputInterface:r.inputInterface},{...r,interface:'eth0'},{...r,direction:'in'},{...r,protocol:'any'},{...r,sourcePorts:[]},{...r,destinationPorts:[]},{...r,source:'0.0.0.0/0'},{...r,destination:'198.18.40.0/24'},{...r,source:'198.18.041.2/32'},{...r,destination:'198.18.41.2;bad'}])assert.equal(validNormalizedRule(bad),false,JSON.stringify(bad));
+    assert.equal(editableRule({...r,outputInterface:'eth0'},p2b.qualified),false);
+    assert.equal(validNormalizedRule({...p2b.v6,source:'fd42:40:0:0:0:0:0:2/128'}),true);
+    assert.equal(validNormalizedRule({...p2b.v6,source:'fd42:41::/64'}),false);
+    assert.equal(validNormalizedRule({...p2b.v6,source:'::/0'}),false);
+    for(const row of p2b.snapshot.rules.slice(2))assert.equal(rowActionAllowed(row,'update',true),false);
+    const rows=p2b.snapshot.rules;
+    assert.equal(filterRules(rows,'forward','','','','route','wf-alt').length,1);
+    assert.equal(filterRules(rows,'','','','','route','wf-in').length,3);
+    const unavailable={...p2b.snapshot,ruleCapabilities:p2b.unqualified,rules:rows.map(r=>({...r,manageable:false}))};
+    assert.equal(validRuleSnapshot(unavailable),true);
+    assert.equal(validRuleSnapshot({...p2b.snapshot,ruleCapabilities:p2b.unqualified}),false);
+    assert.equal(validRuleSnapshot({...p2b.snapshot,rules:rows.map((r,i)=>i===0?{...r,outputInterface:'eth0'}:r)}),false);
+  });
+  await test('P2B exact ordered pairs, both ifindices and policy digest bind selected/result/intent; malformed pending cannot confirm',()=>{
+    const r=p2b.v4,q=p2b.replacement;
+    const review={operation:'update',selectedRule:r,resultRule:q,logicalPosition:1,protectedPorts:[22,5443],interfaceBindings:p2b.interfaceBindings,routeBindings:p2b.routeBindings,desiredTransition:{before:'active',after:'active'}};
+    assert.equal(validLifecycle(review),true);assert.equal(previewBindingsMatch(review,p2b.qualified,r),true);
+    assert.equal(validLifecycle({...review,resultRule:p2b.v6}),false);assert.equal(validLifecycle({...review,logicalPosition:null}),false);assert.equal(validLifecycle({...review,desiredTransition:{before:'absent',after:'active'}}),false);
+    assert.equal(sameRule(r,{...r,inputInterface:r.outputInterface,outputInterface:r.inputInterface}),false);
+    for(const bad of [{...review,routeBindings:undefined},{...review,routeBindings:review.routeBindings.slice(1)},{...review,routeBindings:[...review.routeBindings].reverse()},{...review,routeBindings:review.routeBindings.map(b=>({...b,forwarding:false}))},{...review,routeBindings:review.routeBindings.map(b=>({...b,reloadPolicyDigest:'x'}))},{...review,interfaceBindings:{'wf-in':7,'wf-out':11}},{...review,protectedPorts:[20001]},{...review,resultRule:{...q,sourcePorts:[]}}])assert.equal(validLifecycle(bad),false,JSON.stringify(bad));
+    assert.equal(previewBindingsMatch({...review,interfaceBindings:{...review.interfaceBindings,'wf-alt':99}},p2b.qualified,r),false);
+    assert.equal(previewBindingsMatch({...review,routeBindings:review.routeBindings.map(b=>({...b,reloadPolicyDigest:'a'.repeat(64)}))},p2b.qualified,r),false);
+    assert.equal(previewBindingsMatch(review,p2b.unqualified,r),false);
+    assert.equal(previewBindingsMatch(review,p2b.qualified,q),false);
   });
   await test('structured rules require unique exact server identity and valid normalized schema',()=>{
     const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), good=ruleSnapshot([r],1,false);

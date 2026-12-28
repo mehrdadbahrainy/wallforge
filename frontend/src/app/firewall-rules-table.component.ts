@@ -1,13 +1,13 @@
 import { Component, computed, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { filterRules, ruleNumber, protocolLabel, portless, rowActionAllowed, rowDirection, rowInterface, RuleRow, RuleSnapshot, RowOperation } from './firewall-rules-view';
-@Component({selector:'wf-firewall-rules-table',standalone:true,imports:[FormsModule],templateUrl:'./firewall-rules-table.component.html',styleUrl:'./firewall-rules-table.component.css'})
+import { filterRules, ruleNumber, protocolLabel, portless, rowActionAllowed, rowDirection, rowInterface, rowLinks, RuleRow, RuleSnapshot, RowOperation } from './firewall-rules-view';
+@Component({selector:'wf-firewall-rules-table',standalone:true,imports:[FormsModule],templateUrl:'./firewall-rules-table.component.html',styleUrls:['./firewall-rules-table.component.css','./inventory-presentation.css']})
 export class FirewallRulesTableComponent {
   readonly data=input<RuleSnapshot|null>(null);readonly raw=input<string[]>([]);readonly status=input('unknown');readonly loading=input(false);readonly error=input('');readonly readOnly=input(true);readonly locked=input(false);readonly editorActive=input(false);
   readonly refresh=output<void>();readonly add=output<Event>();readonly action=output<{row:RuleRow;operation:RowOperation;trigger:HTMLElement}>();
   readonly query=signal('');readonly family=signal('');readonly actionFilter=signal('');readonly state=signal('');readonly direction=signal('');readonly iface=signal('');readonly page=signal(0);readonly pageSize=25;readonly ruleNumber=ruleNumber;readonly protocolLabel=protocolLabel;readonly portless=portless;readonly rowDirection=rowDirection;readonly rowInterface=rowInterface;
   readonly all=computed(()=>this.data()?.rules??[]);readonly filtered=computed(()=>filterRules(this.all(),this.query(),this.family(),this.actionFilter(),this.state(),this.direction(),this.iface()));
-  readonly interfaces=computed(()=>[...new Set(this.all().map(rowInterface).filter(x=>x!==null))].sort());
+  readonly interfaces=computed(()=>[...new Set(this.all().flatMap(rowLinks))].sort());
   readonly pages=computed(()=>Math.max(1,Math.ceil(this.filtered().length/this.pageSize)));readonly current=computed(()=>Math.min(this.page(),this.pages()-1));
   readonly visible=computed(()=>this.filtered().slice(this.current()*this.pageSize,(this.current()+1)*this.pageSize));
   readonly canAdd=computed(()=>!this.readOnly()&&!this.locked()&&this.status()==='active'&&!!this.data()&&!this.loading()&&!this.error());

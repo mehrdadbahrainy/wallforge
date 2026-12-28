@@ -34,7 +34,7 @@ export function packageBytes(value:number|null):string{
   return Math.abs(value)<1024?value+' B':(value/1048576).toFixed(2)+' MiB ('+value+' B)';
 }
 
-@Component({selector:'wf-package-transactions',standalone:true,imports:[FormsModule],styleUrl:'./package-transactions.component.css',template:`
+@Component({selector:'wf-package-transactions',standalone:true,imports:[FormsModule],styleUrls:['./package-transactions.component.css','./inventory-presentation.css'],template:`
 <section class="panel package-transactions" aria-labelledby="package-updates">
   <div class="section-toolbar">
     <div><h2 #heading id="package-updates" tabindex="-1">Installed package updates</h2><p class="muted package-intro">Installed packages with a newer APT candidate. This is separate from systemd service state.</p></div>

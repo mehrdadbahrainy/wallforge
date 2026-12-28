@@ -4,7 +4,7 @@ interface LocalUser { userName:string; uid:number; gid:number; home:string; shel
 interface LocalGroup { name:string; gid:number; members:string[]; }
 interface LocalInventory { users:LocalUser[]; groups:LocalGroup[]; }
 
-@Component({selector:'wf-local-inventory',standalone:true,template:`
+@Component({styleUrl:'./inventory-presentation.css',selector:'wf-local-inventory',standalone:true,template:`
 <section class="panel"><h2>Local Linux accounts</h2><p class="section-caption">{{ inventory()?.users?.length ?? '—' }} reported accounts, including system accounts.</p><div class="table-wrap inventory-table" tabindex="0" role="region" aria-label="Local accounts table"><table>
             <thead><tr><th scope="col">User</th><th scope="col">UID</th><th scope="col">GID</th><th scope="col">Home</th><th scope="col">Shell</th><th scope="col">Type</th></tr></thead>
             <tbody>@for (user of inventory()?.users ?? []; track user.uid) {
