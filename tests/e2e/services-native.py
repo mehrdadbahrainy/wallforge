@@ -59,6 +59,15 @@ action('nginx.service','start',409)
 assert not admin.call(prefix+'rollback',dict(changeId=c))['pending'];assert status()=='Status: active';assert snapshot()==pre and pathlib.Path('/etc/ufw/ufw.conf').read_bytes()==conf
 # Confirm a disabled state then enable through independent pending rollback; restore final baseline.
 p=admin.call(prefix+'preview',dict(operation='disable',index=None,rule=None));admin.call(prefix+'apply',dict(changeId=p['changeId']));admin.call(prefix+'confirm',dict(changeId=p['changeId']));assert status()=='Status: inactive'
+# D1 observes the already-existing confirmed inactive interval. No additional
+# policy writes, restart, or change to the original enable/rollback gate.
+assert not JOURNAL.exists()
+conf_disabled=pathlib.Path('/etc/ufw/ufw.conf').read_bytes();inactive_files=snapshot()
+status_details=admin.call('/api/host/firewall/status-details')
+assert status_details['configurationStatus']=='known' and status_details['configuration']['enabled'] is False
+assert status_details['observedManagedStatus']=='inactive' and status_details['agreement']=='matches' and status_details['effectivePolicy']=='not-inspected' and status_details['issues']==[]
+assert snapshot()==inactive_files and pathlib.Path('/etc/ufw/ufw.conf').read_bytes()==conf_disabled and not JOURNAL.exists()
+evidence('actual D1 read-only configured disabled and reported inactive agree; existing inactive preimage unchanged')
 p=admin.call(prefix+'preview',dict(operation='enable',index=None,rule=None));admin.call(prefix+'apply',dict(changeId=p['changeId']));assert status()=='Status: active';admin.call(prefix+'confirm',dict(changeId=p['changeId']));assert snapshot()==pre
 assert not JOURNAL.exists()
 evidence('UFW enable/disable via durable preview, apply, confirm and exact rollback')
