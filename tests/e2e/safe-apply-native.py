@@ -391,7 +391,7 @@ assert s.recv(64)==b'wf-typed-ports'
         for proc in servers:proc.terminate();proc.wait(timeout=10)
 
 
-def host_direction_acceptance(admin,baseline):
+def host_direction_acceptance(admin,baseline,admin_password):
     # Disposable native guest only. No global forwarding, default route,
     # sysctl or management interface changes; extra veth only for wrong-link
     # and index-drift tests. Peer namespace from network_setup remains isolated.
@@ -538,6 +538,7 @@ assert s.recv(64)==b'wf-direction'
                 assert not packet(f,proto,'out',25005,18140)
                 admin.change('rollback',cid);assert snapshot()==state and DISABLED.read_bytes()==saved
                 if f==4 and proto=='tcp':
+                    old_instance=admin.call('/api/auth/me')['instance']
                     cid=row_change(out,'rule-enable',False);kernel(out,True)
                     assert not packet(f,proto,'out',25007,18140)
                     try:
@@ -550,6 +551,12 @@ assert s.recv(64)==b'wf-direction'
                     finally:
                         system('systemctl','start','wallforge-agent.service','wallforge-api.service')
                     wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
+                    # An API process restart deliberately invalidates the in-memory lease.
+                    # Prove old-cookie rejection, then a new genuine PAM sign-in. No write replay.
+                    admin.call('/api/auth/me',status=401)
+                    admin.login('wf-safe-admin','admin',admin_password)
+                    assert admin.call('/api/auth/me')['instance']!=old_instance
+                    evidence('scoped OUTPUT recovery invalidates pre-restart session; fresh PAM lease required')
                     def direction_ready():
                         code,data=admin.call('/api/host/firewall/rules',status=(200,503))
                         if code==503:
@@ -677,7 +684,7 @@ def setup_and_validate():
         fmt=__import__('importlib.util',fromlist=['module_from_spec']).module_from_spec(spec);spec.loader.exec_module(fmt);fmt.validate()
         expanded_protocol_acceptance(admin,before)
         typed_ports_acceptance(admin,before)
-        host_direction_acceptance(admin,before)
+        host_direction_acceptance(admin,before,admin_password)
         # Exact two-part state and actual reachability for independent IPv4/IPv6 rules.
         for f in (4,6):
             for port in (18080,18081):
