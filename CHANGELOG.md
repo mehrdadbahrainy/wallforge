@@ -1,5 +1,11 @@
 # Changelog
 
+## [Development — provisional unpublished experimental 0.3.14 A2 integration]
+
+- Narrow native singleton destination application rule: exact trusted A1 profile name/source/definition/catalogue digests, one TCP/UDP port, explicit same-family networks, host IN any interface, typed action and exact native tag/tuple/order/recovery. No definition writes, application update/default/add-new, raw command or expanded selectors.
+- A2 and active P2C annotations / P2B routed rule modes mutually exclusive in this phase. Opposite inactive desired records preserved read-only; unsafe mixed preview, direct external persisted/live-only drift and old afterimage confirmation fail closed with durable preimage and sticky journal until exact console remediation. Existing ordinary host guards, prior modes and recovery gates preserved. A2 UI requires exact current typed review presentation before confirm; auth/guards/rollback remain eager.
+- Mandatory actual installed A2 browser and backend packet/selector/desired/file/live rollback, cross profile/annotation and route incompatibility, sticky recovery, old cookie rejection and fresh PAM on API restart, all earlier native and true20-minute session/strict/resource/coverage/300kB gates unchanged. Provisional source-only, predecessor/combined native and Windows qualification pending. [Scope and gates](docs/UFW_A2_INTEGRATED_CANDIDATE.md).
+
 ## [Development — provisional unpublished experimental 0.3.13 D1 integration]
 
 - D1 bounded typed read-only UFW status details: trusted configured enable/IPv6/logging/default policies/built-in management and separate UFW-reported managed chain presence; effective policy not inspected. Admin fixed no-query GET, no arbitrary command, raw output, profile/rule/default or other settings writes. UI stale snapshot, cooldown, cancellation and pending config-only.

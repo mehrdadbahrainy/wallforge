@@ -16,8 +16,7 @@
       @defer(on immediate){<wf-header-environment [mode]="mode" [role]="role" [signedIn]="!!session()"/>}@placeholder{<span class="environment">Host console</span>}
       @if (session(); as user) {
         <div class="account">
-          <span class="account-avatar" aria-hidden="true">{{ user.userName.slice(0, 1).toUpperCase() }}</span>
-          <div class="account-details"><strong class="account-name" [title]="user.userName">{{ user.userName }}</strong><span class="account-role">{{ user.role === 'admin' ? 'Administrator' : 'Viewer' }}</span><span class="account-expiry" [class.session-warning]="lifecycle.warning()" [title]="user.expiresAtUtc">{{ lifecycle.status() }}</span></div>
+          @defer(on immediate){<wf-account-presentation [name]="user.userName" [role]="user.role" [warning]="lifecycle.warning()" [expires]="user.expiresAtUtc" [status]="lifecycle.status()"/>}@placeholder{<span class="account-role">Signed in</span>}@error{<span class="account-role">Account display unavailable</span>}
           <button type="button" class="button ghost sign-out" (click)="logout()">Sign out</button>
         </div>
       } @else {
@@ -37,7 +36,7 @@
         <input id="loginPassword" type="password" name="password" autocomplete="current-password" required [ngModel]="loginPassword()" (ngModelChange)="loginPassword.set($event)">
         <button class="button primary" type="submit" [disabled]="busy()"> {{ busy() ? 'Verifying…' : 'Sign in' }}</button>
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
-        <p class="hint">v0.3.13 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
+        <p class="hint">v0.3.14 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
       </form>
     </main>
   } @else if (!lifecycle.verified() || !csrf) {
@@ -65,7 +64,7 @@
           @error {<p class="alert" role="alert">System information interface could not be loaded. Refresh to retry.</p>}
         }
         @if (currentView()==='firewall') {
-          <wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [firewallAvailable]="firewall()?.available??false" [firewallError]="firewall()?.error??null" [readOnly]="role!=='admin'||mode==='docker-lab'||mode==='restricted'" [token]="csrf" [actor]="session()!.userName" (changed)="refresh()" />
+          <wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [firewallAvailable]="firewall()?.available??false" [firewallError]="firewall()?.error??null" [readOnly]="role!=='admin'||mode==='docker-lab'||mode==='restricted'" [token]="csrf" [actor]="session()!.userName" [deploymentMode]="mode??'native'" (changed)="refresh()" />
         }
         @if (currentView()==='users') {
           @defer (on immediate) {<wf-local-inventory [inventory]="inventory()" />}
@@ -88,7 +87,7 @@
             @error {<p class="alert" role="alert">Firewall audit interface could not be loaded. Refresh the page to retry.</p>}
           }
         }
-        <footer>WallForge v0.3.13 — local candidate · Open source · Safety-first server management</footer>
+        <footer>WallForge v0.3.14 — local candidate · Open source · Safety-first server management</footer>
         </div>
       </main>
     </div>

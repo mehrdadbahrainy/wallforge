@@ -403,6 +403,260 @@ def application_profiles_acceptance(admin,viewer,baseline):
     assert snapshot()==baseline and live()==original_live and config()==original_config and not JOURNAL.exists() and not DISABLED.exists()
 
 
+def single_profile_rule_acceptance(admin,baseline,admin_password):
+    """Actual API, native one-family tuple/tag/order, packets and durable recovery;
+    fixture changes only disposable profile/NSS files, never product topology."""
+    import select
+    assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and os.geteuid()==0
+    route='/api/host/firewall/application-profiles';profile=pathlib.Path('/etc/ufw/applications.d/wf-a2-native')
+    nss=pathlib.Path('/etc/nsswitch.conf');original_nss=nss.read_bytes()
+    assert not profile.exists() and not profile.is_symlink()
+    raw=b'[WF A2 Native TCP]\ntitle=Test\ndescription=VM only\nports=18080/tcp\n[WF A2 Native UDP]\ntitle=Test\ndescription=VM only\nports=18080/udp\n[WF A2 Native Group]\ntitle=Test\ndescription=VM only\nports=18080/tcp|18081/udp\n'
+    def live():return [system('iptables','-S').stdout,system('ip6tables','-S').stdout]
+    original_live=live();servers=[]
+    def typed(f,proto,action='allow'):
+        name='WF A2 Native '+proto.upper();cat=admin.call(route)
+        row=next(x for x in cat['items'] if x['name']==name)
+        assert row['available']
+        return dict(rule(18080,f,action),protocol=proto,applicationProfile=name,profileDefinitionSha256=row['definitionSha256'],profileSourceSha256=row['sourceSha256'])
+    def row(r,enabled=True):
+        inv=admin.call('/api/host/firewall/rules')
+        item=next(x for x in inv['rules'] if x['rule']==r and x['enabled']==enabled)
+        assert item['manageable'],item
+        return item
+    def edit(r,op,new=None):
+        inv=admin.call('/api/host/firewall/rules')
+        item=next(x for x in inv['rules'] if x['rule']==r and x['enabled']==(op!='rule-enable' and op!='rule-discard'))
+        assert item['manageable'],item
+        return admin.call(PREFIX+'preview',dict(operation=op,index=item['position'],rule=new,snapshot=inv['snapshot'],identity=item['identity']))['changeId']
+    def kernel(r):
+        f=r['family'];table='ip6tables' if f==6 else 'iptables';chain='ufw6-user-input' if f==6 else 'ufw-user-input'
+        tag="'dapp_"+r['applicationProfile'].replace(' ','%20')+"'"
+        args=[table,'-C',chain,'-p',r['protocol'],'-s',r['source'],'-d',r['destination'],'--dport','18080','-m','comment','--comment',tag,'-j',{'allow':'ACCEPT','deny':'DROP','reject':'REJECT'}[r['action']]]
+        if r['action']=='reject' and r['protocol']=='tcp':args+=['--reject-with','tcp-reset']
+        checked=system(*args,check=False);assert checked.returncode==0,(args,checked.stderr)
+        file=RULEFILES[f==6].read_text();assert file.count(' '+r['applicationProfile'].replace(' ','%20')+' - in')==1
+        assert sum('dapp_'+r['applicationProfile'].replace(' ','%20') in line for line in live()[f==6].splitlines())==1
+    udp_server="import socket,sys;s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM);s.bind((sys.argv[2],int(sys.argv[3])));print('ready',flush=True)\nwhile True:\n d,a=s.recvfrom(1024);s.sendto(d,a)"
+    udp_client="import socket,sys;s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM);s.settimeout(2);s.sendto(b'wf-a2',(sys.argv[2],int(sys.argv[3])));assert s.recv(64)==b'wf-a2'"
+    def packet(f,proto,port=18080,expected=True):
+        if proto=='tcp':assert probe(f,port)==expected,(f,proto,port,expected)
+        else:
+            addr='198.18.0.1' if f==4 else '2001:db8:31::1'
+            result=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(socket.AF_INET if f==4 else socket.AF_INET6),addr,str(port),check=False)
+            if result.returncode:assert 'TimeoutError' in result.stderr or 'ConnectionRefusedError' in result.stderr,(result.returncode,result.stderr)
+            assert (result.returncode==0)==expected,(f,proto,port,expected,result.stderr)
+    try:
+        profile.write_bytes(raw);profile.chmod(0o644)
+        edited,count=re.subn(rb'(?m)^[ \t]*services[ \t]*:[^\r\n]*',b'services: files',original_nss);assert count==1;nss.write_bytes(edited)
+        for f,addr in ((4,'198.18.0.1'),(6,'2001:db8:31::1')):
+            for port in (18080,18081):
+                server=subprocess.Popen(['python3','-u','-c',udp_server,str(socket.AF_INET if f==4 else socket.AF_INET6),addr,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(server)
+                ready,_,_=select.select([server.stdout],[],[],5);assert ready and server.stdout.readline().strip()=='ready'
+        caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']['applicationProfileSelectors']
+        print(json.dumps(dict(profileRuleDiscovery=caps,stockLive=observe_route_stock_live())),flush=True)
+        assert caps['available'] and caps['catalogSha256']==admin.call(route)['catalogSha256'],caps
+        for f in (4,6):
+            for proto in ('tcp','udp'):
+                r=typed(f,proto);packet(f,proto,expected=False)
+                for invalid in (dict(r,profileDefinitionSha256='0'*64),dict(r,profileSourceSha256='0'*64),
+                                dict(r,logMode='none',comment=None),dict(r,logMode='log',comment='No profile annotations')):
+                    admin.preview(invalid,status=409)
+                    assert snapshot()==baseline and live()==original_live and not JOURNAL.exists()
+                cid=begin(admin,r);kernel(r);packet(f,proto);assert row(r)['rule']==r;admin.change('confirm',cid)
+                # An adjacent same-family numeric rule makes replacement non-tail.
+                adjacent=dict(rule(18081,f),protocol=proto);cid=begin(admin,adjacent);admin.change('confirm',cid)
+                packet(f,proto,18081);before=snapshot();before_live=live();position=row(r)['position']
+                changed=dict(r,action='deny' if f==4 else 'reject');cid=edit(r,'update',changed);admin.change('apply',cid)
+                kernel(changed);assert row(changed)['position']==position;packet(f,proto,expected=False);packet(f,proto,18081)
+                admin.change('rollback',cid);assert snapshot()==before and live()==before_live;kernel(r);packet(f,proto)
+                cid=edit(r,'rule-disable');admin.change('apply',cid);admin.change('confirm',cid);disabled=DISABLED.read_bytes();row(r,False);packet(f,proto,expected=False)
+                cid=edit(r,'rule-enable');admin.change('apply',cid);kernel(r);packet(f,proto);admin.change('rollback',cid)
+                assert DISABLED.read_bytes()==disabled;packet(f,proto,expected=False)
+                cid=edit(r,'rule-enable');admin.change('apply',cid);admin.change('confirm',cid);assert not DISABLED.exists();assert row(r)['position']==position
+                assert snapshot()==before and live()==before_live
+                cid=edit(adjacent,'delete');admin.change('apply',cid);admin.change('confirm',cid)
+                cid=edit(r,'delete');admin.change('apply',cid);admin.change('confirm',cid);packet(f,proto,expected=False)
+                assert snapshot()==baseline and live()==original_live
+        # Prior native four-family/protocol cases have already qualified the kernel tag
+        # and loaded ordinary required match modules; now exact browser baseline.
+        # The installed browser owns only its normal authorized rule transactions;
+        # root fixture owns trusted files, existing peer/listeners and pause.
+        if os.environ.get('WALLFORGE_A2_BROWSER_GATE')=='1':
+            import stat
+            gate=pathlib.Path('/var/tmp/wf-a2-browser-gate');gate.mkdir(mode=0o700)
+            ready_file=gate/'ready';done_file=gate/'done'
+            before_state=status_details_native_state()
+            services_before=pathlib.Path('/etc/services').read_bytes()
+            default_routes=[system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]
+            forwarding={str(p):p.read_text() for f in (4,6) for p in pathlib.Path(f'/proc/sys/net/ipv{f}/conf').glob('*/forwarding')}
+            assert snapshot()==baseline and live()==original_live and not JOURNAL.exists() and not DISABLED.exists()
+            try:
+                tmp=gate/'ready.tmp';tmp.write_text('READY\n');tmp.replace(ready_file)
+                wait_for(done_file.is_file,600) # Fixture coordination only; original independent 90s rollback remains.
+                info=done_file.lstat();assert stat.S_ISREG(info.st_mode) and info.st_uid==0 and info.st_size<=16
+                assert done_file.read_text()=='PASS\n','Installed native A2 browser gate did not pass'
+                assert snapshot()==baseline and live()==original_live and status_details_native_state()==before_state
+                assert profile.read_bytes()==raw and nss.read_bytes()==edited and pathlib.Path('/etc/services').read_bytes()==services_before
+                assert [system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]==default_routes
+                assert {str(p):p.read_text() for f in (4,6) for p in pathlib.Path(f'/proc/sys/net/ipv{f}/conf').glob('*/forwarding')}==forwarding
+                assert not JOURNAL.exists() and not DISABLED.exists()
+                evidence('mandatory installed A2 browser gate exact trusted definition, native tag/packet/desired lifecycle and restored baseline')
+            finally:
+                for name in ('ready','ready.tmp','done','done.tmp'):(gate/name).unlink(missing_ok=True)
+                gate.rmdir()
+        # Separate root test stage after potentially lengthy independent browser;
+        # explicit fresh PAM login, not a shortened or relaxed session timer.
+        admin.login('wf-safe-admin','admin',admin_password)
+        # Independently qualified native annotations and profiles may not
+        # coexist in this phase; neither guard may authorize the other's reload.
+        r=typed(4,'tcp')
+        annotation=dict(rule(18081),logMode='log',comment='A2 incompatibility')
+        cid=begin(admin,annotation);admin.change('confirm',cid)
+        annotation_files=snapshot();annotation_live=live()
+        cap=admin.call('/api/host/firewall/rules')['ruleCapabilities']
+        assert not cap['applicationProfileSelectors']['available'] and cap['annotationSelectors']['available']
+        admin.preview(r,status=409)
+        assert snapshot()==annotation_files and live()==annotation_live and not JOURNAL.exists()
+        cid=edit(annotation,'delete');admin.change('apply',cid);admin.change('confirm',cid)
+        assert snapshot()==baseline and live()==original_live
+        cid=begin(admin,r);admin.change('confirm',cid);kernel(r)
+        profile_files=snapshot();profile_live=live()
+        cap=admin.call('/api/host/firewall/rules')['ruleCapabilities']
+        assert cap['applicationProfileSelectors']['available'] and not cap['annotationSelectors']['available'] and not cap['routeSelectors']['available']
+        admin.preview(annotation,status=409)
+        assert snapshot()==profile_files and live()==profile_live and not JOURNAL.exists()
+        cid=edit(r,'delete');admin.change('apply',cid);admin.change('confirm',cid)
+        assert snapshot()==baseline and live()==original_live
+        evidence('actual native A2/P2C bidirectional mixed active rule rejection with exact unchanged preimages and unavailable incompatible capability')
+        # Inactive desired definitions may coexist, but cannot be enabled
+        # or discarded while the incompatible active mode is present.
+        for saved,active in ((r,annotation),(annotation,r)):
+            cid=begin(admin,saved);admin.change('confirm',cid)
+            cid=edit(saved,'rule-disable');admin.change('apply',cid);admin.change('confirm',cid)
+            desired=DISABLED.read_bytes()
+            cid=begin(admin,active);admin.change('confirm',cid)
+            inv=admin.call('/api/host/firewall/rules')
+            disabled=next(x for x in inv['rules'] if x['rule']==saved and not x['enabled'])
+            assert not disabled['manageable']
+            mixed_files=snapshot();mixed_live=live()
+            for op in ('rule-enable','rule-discard'):
+                admin.call(PREFIX+'preview',dict(operation=op,index=None,rule=None,snapshot=inv['snapshot'],identity=disabled['identity']),status=409)
+                assert snapshot()==mixed_files and live()==mixed_live and DISABLED.read_bytes()==desired and not JOURNAL.exists()
+            cid=edit(active,'delete');admin.change('apply',cid);admin.change('confirm',cid)
+            cid=edit(saved,'rule-enable');admin.change('apply',cid);admin.change('confirm',cid)
+            cid=edit(saved,'delete');admin.change('apply',cid);admin.change('confirm',cid)
+            assert snapshot()==baseline and live()==original_live and not JOURNAL.exists() and not DISABLED.exists()
+        evidence('actual native disabled desired profile/annotation coexist safely read-only during opposite active mode; exact desired preservation and eventual qualified restore')
+        # Cross-axis external persisted drift during each guarded transaction.
+        # Only the disposable root fixture creates/removes the external record;
+        # the product must restore durable preimage and retain live drift +
+        # sticky journal even if the historical pending afterimage returns.
+        for opposite in ('annotation','profile'):
+            own=r if opposite=='annotation' else annotation
+            cid=begin(admin,own);old_after_files=[p.read_bytes() for p in RULEFILES];old_after_live=live()
+            if opposite=='annotation':
+                system('ufw','allow','in','proto','tcp','from','198.18.0.2/32','to','198.18.0.1/32','port','18081','comment','A2 external annotation')
+                external_args=['ufw-user-input','-p','tcp','-s','198.18.0.2/32','-d','198.18.0.1/32','--dport','18081','-j','ACCEPT']
+                marker_name='unexpectedAnnotationDrift'
+            else:
+                system('ufw','allow','in','from','198.18.0.2/32','to','198.18.0.1/32','app','WF A2 Native TCP')
+                tag="'dapp_WF%20A2%20Native%20TCP'"
+                external_args=['ufw-user-input','-p','tcp','-s','198.18.0.2/32','-d','198.18.0.1/32','--dport','18080','-m','comment','--comment',tag,'-j','ACCEPT']
+                marker_name='unexpectedProfileDrift'
+            mixed_live=live();assert mixed_live!=old_after_live
+            for attempt in (1,2):
+                admin.change('rollback',cid,status=409)
+                marker=json.loads(JOURNAL.read_text())
+                assert marker[marker_name] and marker['profileRecoveryOnly']
+                assert snapshot()==baseline and live()==mixed_live
+            # Explicit root fixture restores historical afterimage only. This
+            # does not authorize confirmation or an automatic reload.
+            system('iptables','-D',*external_args)
+            assert live()==old_after_live
+            for path,data in zip(RULEFILES,old_after_files):path.write_bytes(data)
+            assert [p.read_bytes() for p in RULEFILES]==old_after_files
+            deadline=json.loads(JOURNAL.read_text())['deadline'];assert time.monotonic()<deadline
+            error=admin.change('confirm',cid,status=409)
+            assert error['error']=='Application profile recovery required; confirmation refused while journal is retained.',error
+            assert time.monotonic()<deadline and JOURNAL.exists()
+            admin.change('rollback',cid,status=409)
+            assert snapshot()==baseline and live()==old_after_live and JOURNAL.exists()
+            # Root fixture performs explicit console remediation to exact
+            # bound preimage; only then may agent clear journal.
+            system('ufw','reload');assert live()==original_live and snapshot()==baseline
+            admin.change('rollback',cid)
+            assert not JOURNAL.exists() and not DISABLED.exists() and snapshot()==baseline and live()==original_live
+        evidence('actual native cross profile/annotation guarded pending external drift: sticky durable-only restoration, old afterimage confirmation/automatic reload refused, exact console preimage required')
+        r=typed(4,'tcp');cid=admin.preview(r)['changeId'];profile.write_bytes(raw.replace(b'18080/tcp',b'18082/tcp',1))
+        admin.change('apply',cid,status=409);assert not JOURNAL.exists() and snapshot()==baseline and live()==original_live
+        profile.write_bytes(raw);cid=begin(admin,r);kernel(r);pending_live=live();profile.write_bytes(raw.replace(b'18080/tcp',b'18082/tcp',1))
+        admin.change('rollback',cid,status=409);assert snapshot()==baseline and live()==pending_live and json.loads(JOURNAL.read_text())['profileRecoveryOnly']
+        profile.write_bytes(raw);admin.change('confirm',cid,status=409);assert JOURNAL.exists()
+        admin.change('rollback',cid);assert not JOURNAL.exists() and snapshot()==baseline and live()==original_live
+        # Any ordinary change with an active profile requires the same reload proof.
+        cid=begin(admin,r);admin.change('confirm',cid);base_with_profile=snapshot();guarded_live=live()
+        cid=begin(admin,rule(18081));after=live();profile.write_bytes(raw.replace(b'18080/tcp',b'18082/tcp',1))
+        admin.change('rollback',cid,status=409);assert snapshot()==base_with_profile and live()==after and JOURNAL.exists()
+        profile.write_bytes(raw);admin.change('confirm',cid,status=409);admin.change('rollback',cid)
+        assert snapshot()==base_with_profile and live()==guarded_live;kernel(r)
+        cid=edit(r,'delete');admin.change('apply',cid);admin.change('confirm',cid)
+        # Initially unguarded ordinary pending: external persisted app insertion
+        # and a separate live-only tag may not trigger a destructive reload.
+        # Only disposable operator fixture actions below mutate the external
+        # record and perform explicit console remediation; product never does.
+        for persisted in (True,False):
+            cid=begin(admin,rule(18081));old_after_files=[p.read_bytes() for p in RULEFILES];old_after_live=live()
+            tag="'dapp_WF%20A2%20Native%20TCP'"
+            args=['ufw-user-input','-p','tcp','-s','198.18.0.2/32','-d','198.18.0.1/32','--dport','18080','-m','comment','--comment',tag,'-j','ACCEPT']
+            if persisted:system('ufw','allow','in','from','198.18.0.2/32','to','198.18.0.1/32','app','WF A2 Native TCP')
+            else:system('iptables','-A',*args)
+            drift=live();assert drift!=old_after_live
+            for attempt in (1,2):
+                admin.change('rollback',cid,status=409)
+                marker=json.loads(JOURNAL.read_text());assert marker['unexpectedProfileDrift'] and marker['profileRecoveryOnly']
+                assert snapshot()==baseline and live()==drift
+            # Return the exact pending afterimage, but sticky recovery-only
+            # must prohibit confirm within the original deadline.
+            system('iptables','-D',*args)
+            assert live()==old_after_live
+            for path,data in zip(RULEFILES,old_after_files):path.write_bytes(data)
+            assert [p.read_bytes() for p in RULEFILES]==old_after_files
+            deadline=json.loads(JOURNAL.read_text())['deadline']
+            assert time.monotonic()<deadline,'Sticky confirm test must precede actual pending deadline.'
+            error=admin.change('confirm',cid,status=409)
+            assert error['error']=='Application profile recovery required; confirmation refused while journal is retained.',error
+            assert time.monotonic()<deadline and JOURNAL.exists()
+            admin.change('rollback',cid,status=409);assert snapshot()==baseline and live()==old_after_live
+            # Console-only exact canonical durable rule-derived remediation;
+            # no claim about arbitrary external earlier/live-only chains.
+            system('ufw','reload');assert live()==original_live and snapshot()==baseline
+            admin.change('rollback',cid);assert not JOURNAL.exists() and not DISABLED.exists()
+        evidence('unexpected persisted and direct live-only app drift during ordinary pending: repeat durable-only recovery, sticky old-afterimage confirm refused, exact console canonical preimage required')
+        # Independent timer must restore exact live and durable profile image.
+        cid=begin(admin,r);kernel(r);packet(4,'tcp')
+        try:
+            system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
+            assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
+            wait_for(lambda:not JOURNAL.exists(),125);assert snapshot()==baseline and live()==original_live;packet(4,'tcp',expected=False)
+        finally:system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+        # Type=simple start does not imply HTTPS listener readiness. The prior
+        # exact run passed every A2 assertion then next API GET raced startup.
+        wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
+        # Integrated session registry intentionally invalidates old cookie on
+        # API restart. Require old-cookie rejection and fresh local PAM login.
+        admin.call('/api/auth/me',status=401)
+        admin.login('wf-safe-admin','admin',admin_password)
+        assert admin.call('/api/auth/me')['role']=='admin'
+        assert snapshot()==baseline and live()==original_live and profile.read_bytes()==raw and nss.read_bytes()==edited
+        evidence('actual A2 single-profile IPv4/IPv6 TCP/UDP tag/tuple packets, non-tail deny/reject and exact desired/file/live rollback, sticky definition drift and independent host timer')
+    finally:
+        for server in servers:server.terminate();server.wait(timeout=5)
+        if profile.exists():profile.unlink()
+        nss.write_bytes(original_nss)
+    assert snapshot()==baseline and live()==original_live and not JOURNAL.exists() and not DISABLED.exists()
+
+
 def expanded_protocol_acceptance(admin,baseline):
     # Only disposable isolated native fixture. No framework/profile/global policy changes.
     caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
@@ -1024,6 +1278,50 @@ assert s.recv(64)==b'wf-route'
         assert caps['routeSelectors']['available'] and caps['directionSelectors']['routeAvailable'],caps['routeSelectors']
         assert all(x['forwarding']=='enabled' and x['available'] for x in caps['routeSelectors']['families'])
         assert caps['routeSelectors']['reloadPolicyQualified'] and caps['routeSelectors']['liveReloadQualified'] and caps['routeSelectors']['configuredDefaultPolicy']=='drop'
+        # A2/P2B mixed actual native incompatibility in the existing safe,
+        # forwarding-enabled disposable route fixture (no product sysctl write).
+        pfile=pathlib.Path('/etc/ufw/applications.d/wf-a2-route-incompatibility')
+        nss=pathlib.Path('/etc/nsswitch.conf');nss_original=nss.read_bytes()
+        assert not pfile.exists() and not pfile.is_symlink()
+        mixed_profile_bytes=b'[WF A2 Route Incompatibility]\ntitle=Test\ndescription=VM only\nports=18095/tcp\n'
+        mixed_original_live=[system('iptables','-S').stdout,system('ip6tables','-S').stdout]
+        mixed_forwarding={str(p):p.read_text() for f in (4,6) for p in pathlib.Path(f'/proc/sys/net/ipv{f}/conf').glob('*/forwarding')}
+        try:
+            pfile.write_bytes(mixed_profile_bytes);pfile.chmod(0o644)
+            edited,count=re.subn(rb'(?m)^[ \t]*services[ \t]*:[^\r\n]*',b'services: files',nss_original);assert count==1;nss.write_bytes(edited)
+            catalog=admin.call('/api/host/firewall/application-profiles')
+            row=next(x for x in catalog['items'] if x['name']=='WF A2 Route Incompatibility')
+            assert catalog['available'] and row['available']
+            profile_rule=dict(rule(18095,4),applicationProfile=row['name'],profileDefinitionSha256=row['definitionSha256'],profileSourceSha256=row['sourceSha256'])
+            cap=admin.call('/api/host/firewall/rules')['ruleCapabilities']
+            assert cap['applicationProfileSelectors']['available'] and cap['routeSelectors']['available']
+            route=routed(4,'tcp')
+            cid=begin(admin,route);admin.change('confirm',cid);kernel(route,True)
+            routed_files=snapshot();routed_live=[system('iptables','-S').stdout,system('ip6tables','-S').stdout]
+            cap=admin.call('/api/host/firewall/rules')['ruleCapabilities']
+            assert cap['routeSelectors']['available'] and not cap['applicationProfileSelectors']['available']
+            admin.preview(profile_rule,status=409)
+            assert snapshot()==routed_files and [system('iptables','-S').stdout,system('ip6tables','-S').stdout]==routed_live and not JOURNAL.exists()
+            row_change(route,'delete')
+            assert snapshot()==baseline and [system('iptables','-S').stdout,system('ip6tables','-S').stdout]==mixed_original_live
+            cid=begin(admin,profile_rule);admin.change('confirm',cid)
+            tag="'dapp_WF%20A2%20Route%20Incompatibility'"
+            checked=system('iptables','-C','ufw-user-input','-p','tcp','-s',profile_rule['source'],'-d',profile_rule['destination'],'--dport','18095','-m','comment','--comment',tag,'-j','ACCEPT',check=False)
+            assert checked.returncode==0,checked.stderr
+            profile_files=snapshot();profile_live=[system('iptables','-S').stdout,system('ip6tables','-S').stdout]
+            cap=admin.call('/api/host/firewall/rules')['ruleCapabilities']
+            assert cap['applicationProfileSelectors']['available'] and not cap['routeSelectors']['available'] and not cap['directionSelectors']['routeAvailable']
+            admin.preview(route,status=409)
+            assert snapshot()==profile_files and [system('iptables','-S').stdout,system('ip6tables','-S').stdout]==profile_live and not JOURNAL.exists()
+            row_change(profile_rule,'delete')
+            assert snapshot()==baseline and [system('iptables','-S').stdout,system('ip6tables','-S').stdout]==mixed_original_live and not JOURNAL.exists()
+            assert pfile.read_bytes()==mixed_profile_bytes and nss.read_bytes()==edited
+        finally:
+            pfile.unlink(missing_ok=True);nss.write_bytes(nss_original)
+        assert not pfile.exists() and nss.read_bytes()==nss_original and snapshot()==baseline and not JOURNAL.exists()
+        assert [system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]==default_routes
+        assert {str(p):p.read_text() for f in (4,6) for p in pathlib.Path(f'/proc/sys/net/ipv{f}/conf').glob('*/forwarding')}==mixed_forwarding
+        evidence('actual native A2/P2B independently eligible profile and routed modes cannot coexist; both direction previews rejected with exact files/live/forwarding/routes unchanged')
         # The installed UI must operate while this exact independently-qualified
         # disposable dual-stack peer fixture is still live. The CI runner
         # publishes its private temporary relay only during the test pause,
@@ -1055,6 +1353,8 @@ assert s.recv(64)==b'wf-route'
                 done_file.unlink(missing_ok=True)
                 (browser_gate/'done.tmp').unlink(missing_ok=True)
                 browser_gate.rmdir()
+        assert snapshot()==baseline and not JOURNAL.exists() and not DISABLED.exists()
+        admin.login('wf-safe-admin','admin',admin_password)
         # Actual global forwarding and interface names are insufficient: one
         # forwarding-enabled non-loopback interface cannot form a safe pair.
         names=[i['name'] for i in caps['directionSelectors']['interfaces'] if i['name'] not in ('all','default')]
@@ -1464,15 +1764,27 @@ def annotation_acceptance(admin,baseline):
         system(bare[0],'-D',*bare[2:]);system(bare[0],'-D',*bare[2:])
     # Plain legacy pending mutation also cannot erase a newly inserted
     # bare RETURN in either the automatic or explicit recovery path.
-    cid=begin(admin,rule(18081))
+    cid=begin(admin,rule(18081));old_after_live=owned()
     system(*bare)
     try:
         admin.change('rollback',cid,status=409)
-        assert JOURNAL.exists() and snapshot()==baseline
+        assert JOURNAL.exists() and snapshot()==baseline and json.loads(JOURNAL.read_text())['unexpectedAnnotationDrift']
         assert '-A ufw-user-logging-input -j RETURN' in system('iptables','-S','ufw-user-logging-input').stdout
     finally:system(bare[0],'-D',*bare[2:])
+    # Stronger combined sticky guard: returning the old live afterimage
+    # is not permission to confirm or automatically reload.
+    assert owned()==old_after_live
+    deadline=json.loads(JOURNAL.read_text())['deadline'];assert time.monotonic()<deadline
+    refusal=admin.change('confirm',cid,status=409)
+    assert refusal['error']=='Unexpected annotation drift requires recovery; confirmation refused while journal is retained.',refusal
+    assert time.monotonic()<deadline and JOURNAL.exists()
+    admin.change('rollback',cid,status=409)
+    assert snapshot()==baseline and owned()==old_after_live and JOURNAL.exists() and json.loads(JOURNAL.read_text())['unexpectedAnnotationDrift']
+    # Explicit disposable console remediation only, exact baseline proof.
+    system('ufw','reload');assert snapshot()==baseline and owned()==original
     admin.change('rollback',cid)
     assert snapshot()==baseline and owned()==original and not JOURNAL.exists()
+    evidence('actual legacy pending live-only bare RETURN drift sticky; old afterimage confirm and automatic reload refused until explicit exact console preimage')
     cid=begin(admin,rule(18081))
     original_pending_after={p:p.read_bytes() for p in RULEFILES};after_hash=snapshot()
     external=['iptables','-C','ufw-user-input','-p','tcp','-s','198.18.0.2/32','--dport','18398','-j','ACCEPT']
@@ -1694,6 +2006,11 @@ def setup_and_validate():
         evidence('protected ports, protected rule and invalid input rejected without mutation')
         status_details_acceptance(admin,viewer,before)
         application_profiles_acceptance(admin,viewer,before)
+        # Explicit independent phase login at exact no-pending baseline;
+        # ordinary fixture reads do not extend the real inactivity lease.
+        assert snapshot()==before and not JOURNAL.exists() and not DISABLED.exists()
+        admin.login('wf-safe-admin','admin',admin_password)
+        single_profile_rule_acceptance(admin,before,admin_password)
         # External UFW edits deliberately use fixed benign disposable test ports.
         # This explicit-source IPv6 projection may omit (v6) beside its port.
         system('ufw','allow','in','proto','tcp','from','2001:db8:31::2','to','::/0','port','18092')
@@ -1741,7 +2058,11 @@ def setup_and_validate():
         fmt=__import__('importlib.util',fromlist=['module_from_spec']).module_from_spec(spec);spec.loader.exec_module(fmt);fmt.validate()
         expanded_protocol_acceptance(admin,before)
         typed_ports_acceptance(admin,before)
+        assert snapshot()==before and not JOURNAL.exists() and not DISABLED.exists()
+        admin.login('wf-safe-admin','admin',admin_password)
         host_direction_acceptance(admin,before,admin_password)
+        assert snapshot()==before and not JOURNAL.exists() and not DISABLED.exists()
+        admin.login('wf-safe-admin','admin',admin_password)
         routed_forwarding_acceptance(admin,before,admin_password)
         # Native installed browser joins stock host/peer fixture before P2C backend mutations.
         if os.environ.get('WALLFORGE_P2C_BROWSER_GATE')=='1':

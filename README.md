@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: provisional unpublished 0.3.13 D1 typed read-only UFW status details integration draft, after separate P2A/session, P2B, P2C and A1 candidates. Prior gates retained; actual installed D1 active/inactive/pending read-only browser and backend gates mandatory. Predecessor qualification and exact combined native, strict-resource and Windows qualification pending. Latest published stable is v0.3.0. No production use, publication or local replacement. [Scope and gates](docs/UFW_D1_INTEGRATED_CANDIDATE.md).
+> Current source: provisional unpublished 0.3.14 A2 native single-port application-profile rule integration draft after separate P2A/session, P2B, P2C, A1 and D1 candidates. Prior gates retained; exact constituent profile/annotation/routed safety composition has conservative mutually exclusive active modes. Actual native A2 browser/backend and cross-mode recovery gates mandatory. Predecessor qualification plus exact combined native/strict-resource/Windows pending. Latest published stable is v0.3.0. No production use, publication or local replacement. [Scope and gates](docs/UFW_A2_INTEGRATED_CANDIDATE.md).
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -18,6 +18,8 @@ WallForge is an early-stage, open-source web application for **safe Ubuntu firew
 A1 [installed application profiles catalogue](docs/UFW_A1_UI_CANDIDATE.md) (#94) is provisionally combined in experimental 0.3.12: bounded read-only trusted installed profile definitions, explicit numeric TCP/UDP expansion, source digests, UFW version and unavailable/protected/duplicate indicators. Exact local files NSS only; no profile selection for mutation, A2/update/add-new/default or firewall writes through the catalogue. Exact combined native/resource/Windows gates pending.
 
 D1 [typed read-only UFW status details](docs/UFW_D1_UI_CANDIDATE.md) provisionally integrates in 0.3.13. Separate configured values and managed chain presence, unknown/mismatch, provenance, config-only during pending rollback, on-demand cooldown/stale snapshot and no effective policy inference. No raw-style report, arbitrary command, new kernel probe or settings mutation. Native exact qualification and earlier gates pending.
+
+A2 [native singleton destination application rule](docs/UFW_A2_UI_CANDIDATE.md) provisionally integrates in 0.3.14: explicit single TCP/UDP destination port and host-IN networks, exact trusted definition/source/catalogue digests, independently qualified profile lifecycle with durable rollback. No app definition writes, no route/annotation combination on the same rule, and active profile mode cannot coexist with native annotations or routed rules. Inactive desired opposite-mode records remain saved read-only. No unsupported combinations or readiness claim.
 
 P2C [per-rule native logging and comments](docs/P2C_UI_CANDIDATE.md) (#89) is provisionally combined in experimental 0.3.11: stock-qualified host TCP/UDP only, typed none/log/log-all, bounded NFC comment metadata, explicit selected/result and independent rollback. Log NEW-only and log-all matching traffic reaching this rule, vendor rate 3/minute burst 10. Routed annotations, LIMIT, global logging or routing/NAT changes are not supported. Exact combined native/resource/Windows gates pending.
 

@@ -205,8 +205,13 @@ def normalized_comment(value):
             'Comment must be bounded plain text without reserved UFW keywords or unsupported characters.')
     return value
 
+PROFILE_RULE_FIELDS=('applicationProfile','profileDefinitionSha256','profileSourceSha256')
+
+def profile_rule(rule):
+    return rule is not None and 'applicationProfile' in rule
+
 def expanded_rule(rule):
-    return rule is not None and (annotated_rule(rule) or scoped_rule(rule) or 'sourcePorts' in rule or rule['protocol'] not in ('tcp','udp') or rule['portStart'] is None)
+    return rule is not None and (annotated_rule(rule) or profile_rule(rule) or scoped_rule(rule) or 'sourcePorts' in rule or rule['protocol'] not in ('tcp','udp') or rule['portStart'] is None)
 
 
 # Exact active assignments shipped in qualified Ubuntu UFW 0.36.2-6
@@ -720,6 +725,35 @@ def profile_catalogue(backend):
 
 
 
+def profile_rule_bindings(catalogue):
+    if not catalogue.get('available') or not catalogue.get('catalogSha256'):return None
+    profiles={}
+    for row in catalogue['items']:
+        expansion=row.get('numericExpansion')
+        if not row.get('available') or not isinstance(expansion,list) or len(expansion)!=1:continue
+        item=expansion[0];ports=item.get('ports')
+        if item.get('implicitProtocol') or item.get('protocol') not in ('tcp','udp') or not isinstance(ports,list) or len(ports)!=1 or ports[0][0]!=ports[0][1]:continue
+        name=row['name']
+        require(name not in profiles,'Ambiguous qualified application profile.')
+        profiles[name]=dict(applicationProfile=name,profileDefinitionSha256=row['definitionSha256'],
+                            profileSourceSha256=row['sourceSha256'],protocol=item['protocol'],portStart=ports[0][0],portEnd=ports[0][0])
+    return dict(catalogSha256=catalogue['catalogSha256'],profiles=profiles)
+
+
+def profile_binding_matches(rule,context):
+    if not profile_rule(rule):return True
+    if context is None:return False
+    expected=context['profiles'].get(rule['applicationProfile'])
+    return expected is not None and all(rule.get(k)==v for k,v in expected.items())
+
+
+def profile_tag(rule):
+    # The disposable native probe proved literal apostrophes in the kernel
+    # comment for both append and reload; -S escapes them for display.
+    return "'dapp_"+rule['applicationProfile'].replace(' ','%20')+"'"
+
+
+
 def normalized_rule(data, protected):
     legacy=('family','action','protocol','source','destination','portStart','portEnd')
     require(isinstance(data,dict),'Invalid request fields.')
@@ -727,7 +761,9 @@ def normalized_rule(data, protected):
     scoped='direction' in data or 'interface' in data
     routed='inputInterface' in data or 'outputInterface' in data
     annotated='logMode' in data or 'comment' in data
-    fields=legacy+ (('sourcePorts','destinationPorts') if extended else ())+(('direction','interface') if scoped else ())+(('inputInterface','outputInterface') if routed else ())+(('logMode','comment') if annotated else ())
+    profile=any(k in data for k in PROFILE_RULE_FIELDS)
+    require(not (annotated and profile),'Native application profiles and annotations cannot be combined.')
+    fields=legacy+ (('sourcePorts','destinationPorts') if extended else ())+(('direction','interface') if scoped else ())+(('inputInterface','outputInterface') if routed else ())+(('logMode','comment') if annotated else ())+(PROFILE_RULE_FIELDS if profile else ())
     keys(data,fields)
     if annotated:
         require(data['logMode'] in ANNOTATION_MODES,'Unsupported native rule logging mode.')
@@ -735,6 +771,12 @@ def normalized_rule(data, protected):
         if data['logMode']=='none' and comment is None:
             data={k:v for k,v in data.items() if k not in ('logMode','comment')}
             annotated=False
+    if profile:
+        name=data['applicationProfile']
+        require(isinstance(name,str) and PROFILE_NAME.fullmatch(name) and name==name.strip() and name.casefold() not in PROFILE_RESERVED and not name.isdigit() and
+                all(isinstance(data[k],str) and re.fullmatch(r'[0-9a-f]{64}',data[k]) for k in PROFILE_RULE_FIELDS[1:]),
+                'Invalid or unqualified native application profile identity.')
+        require(not extended and not routed,'Application profiles require a single explicit destination port.')
     if scoped:
         require(data['direction'] in ('in','out','route'),'Unsupported host or routed rule direction.')
         require(data['interface'] is None or valid_interface(data['interface']),'Invalid or unsupported interface.')
@@ -780,6 +822,11 @@ def normalized_rule(data, protected):
     if annotated:
         require(not route_rule(rule) and proto in ('tcp','udp') and selector_ports(rule,'destination'),
                 'Native annotation requires a bounded TCP/UDP host rule.')
+    if profile:
+        require(rule_direction(rule)=='in' and rule_interface(rule) is None and not route_rule(rule) and
+                proto in ('tcp','udp') and type(rule['portStart']) is int and rule['portStart']==rule['portEnd'] and
+                ipaddress.ip_network(rule['source']).prefixlen and ipaddress.ip_network(rule['destination']).prefixlen,
+                'Application profile requires explicit host IN networks and one bounded TCP/UDP destination port.')
     if route_rule(rule):
         source=ipaddress.ip_network(rule['source']);destination=ipaddress.ip_network(rule['destination'])
         require(rule['protocol'] in ('tcp','udp') and all(selector_ports(rule,side) for side in ('source','destination')) and
@@ -844,6 +891,11 @@ def projection_matches(line,rule):
         suffix=' ('+', '.join(attributes)+')'
         if not source.endswith(suffix):return False
         source=source[:-len(suffix)].rstrip(' ')
+    if profile_rule(rule):
+        suffix=' '+rule['applicationProfile']
+        if not dest.endswith(suffix):return False
+        try:return normalized_network(dest[:-len(suffix)],rule['family'])==rule['destination'] and normalized_network(source,rule['family'])==rule['source']
+        except (Rejected,ValueError):return False
     if route_rule(rule):
         ingress=' on '+rule['inputInterface'];egress=' on '+rule['outputInterface']
         if not source.endswith(ingress) or not dest.endswith(egress):return False
@@ -922,11 +974,12 @@ def expected_rule_bodies(rule,dport,dst,src):
             bodies.extend([log,matched+['-j','RETURN'],expected+['-j',logging]])
         expected+=['-j',{'allow':'ACCEPT','deny':'DROP','reject':'REJECT'}[action]]
         if action=='reject' and protocol=='tcp':expected+=['--reject-with','tcp-reset']
+        if profile_rule(rule):expected+=['-m','comment','--comment',profile_tag(rule)]
         bodies.append(expected)
     return bodies
 
 
-def tuple_candidate(family,entry,body):
+def tuple_candidate(family,entry,body,profiles=None):
     fields=entry.split()
     comment=None
     if len(fields)==8:
@@ -934,13 +987,21 @@ def tuple_candidate(family,entry,body):
         try:comment=normalized_comment(bytes.fromhex(fields[-1][8:]).decode('utf-8'))
         except (ValueError,Rejected):return None
         fields.pop()
-    if len(fields) not in (6,7):return None
+    if len(fields) not in (6,7,9):return None
     action,proto,dport,dst,sport,src=fields[:6]
     logmode='none'
     if '_' in action:
         action,logmode=action.split('_',1)
         if logmode not in ('log','log-all'):return None
-    scope=fields[6] if len(fields)==7 else 'in'
+    binding=None
+    if len(fields)==9:
+        dapp,sapp,scope=fields[6:]
+        if logmode!='none' or comment is not None or profiles is None or dapp=='-' or sapp!='-' or scope!='in' or sport!='any':return None
+        name=dapp.replace('%20',' ')
+        if name.replace(' ','%20')!=dapp:return None
+        binding=profiles.get(name)
+        if binding is None:return None
+    else:scope=fields[6] if len(fields)==7 else 'in'
     if action.startswith('route:'):
         action=action[len('route:'):]
         pair=re.fullmatch(r'in_([^!]+)!out_([^!]+)',scope)
@@ -969,6 +1030,9 @@ def tuple_candidate(family,entry,body):
         if source or len(dest)>1:
             data.update(sourcePorts=source,destinationPorts=dest)
         elif dest:data['portStart'],data['portEnd']=dest[0]
+        if binding is not None:
+            if not all(data.get(k)==binding[k] for k in ('protocol','portStart','portEnd')):return None
+            data.update({k:binding[k] for k in PROFILE_RULE_FIELDS})
         candidate=normalized_rule(data,set())
         expected=expected_rule_bodies(candidate,dport,dst,src)
         # UFW writer uses one space between tokens and quotes only the fixed
@@ -987,7 +1051,8 @@ def dry_run_matches(output,rule):
     """
     inside=False;entry=None;body=[];matches=0
     def matches_entry(entry,body):
-        return entry is not None and tuple_candidate(rule['family'],entry,body)==rule
+        binding={rule['applicationProfile']:{k:rule[k] for k in (*PROFILE_RULE_FIELDS,'protocol','portStart','portEnd')}} if profile_rule(rule) else None
+        return entry is not None and tuple_candidate(rule['family'],entry,body,binding)==rule
     for line in output.splitlines():
         if line=='### RULES ###':
             if inside:return False
@@ -1003,7 +1068,7 @@ def dry_run_matches(output,rule):
     return not inside and matches==1
 
 
-def tuple_rows(snapshot, lines):
+def tuple_rows(snapshot, lines, profiles=None):
     """Align UFW 0.36.2 persisted tuple records with its numbered projection.
 
     UFW groups named application rules, so a count mismatch is not safely
@@ -1034,11 +1099,26 @@ def tuple_rows(snapshot, lines):
         return [(None,None,None) for _ in lines]
     result=[]
     for (family,entry,body),line in zip(tuples,lines):
-        candidate=tuple_candidate(family,entry,body)
+        candidate=tuple_candidate(family,entry,body,profiles)
         rule=candidate if candidate is not None and projection_matches(line,candidate) else None
         result.append((family,rule,[entry,body]))
     return result
 
+
+
+def profile_references(snapshot):
+    """Include opaque native application tuple/body/tag references anywhere
+    in the durable files; never guess a group from numbered status."""
+    for name in FILES:
+        raw=base64.b64decode(snapshot[name]['data'],validate=True).decode('utf-8','strict')
+        for line in raw.splitlines():
+            stripped=line.strip()
+            if re.match(r'^###\s+tuple\s+###\s+',stripped):
+                entry=re.sub(r'^###\s+tuple\s+###\s+','',stripped).split(' comment=',1)[0].split()
+                if len(entry)>=8:return True
+            if stripped and not stripped.startswith(('#',':')) and re.search(r'(?<![A-Za-z0-9_-])ufw6?-user-(?:input|output|forward|logging-input|logging-output|logging-forward)(?![A-Za-z0-9_-])',stripped) and re.search(r'(?<!\S)(?:--comment|(?:-m|--match)\s+comment)(?!\S)',stripped):
+                return True
+    return False
 
 
 def route_references(snapshot):
@@ -1228,6 +1308,93 @@ def has_live_owned_route_entries(output):
     return False
 
 
+def has_live_owned_profile_entries(output):
+    """Refuse any direct native/custom comment match in UFW-owned user
+    primary chains without a qualified profile guard, even live-only."""
+    for line in output.splitlines():
+        tokens=line.split()
+        if len(tokens)>=2 and tokens[0] in ('-A','--append') and re.fullmatch(r'ufw6?-user-(?:input|output|forward|logging-input|logging-output|logging-forward)',tokens[1]):
+            if '--comment' in tokens or any(tokens[i] in ('-m','--match') and tokens[i+1]=='comment' for i in range(2,len(tokens)-1)):return True
+    return False
+
+
+def canonical_profile_host_body(family,tokens,live=False):
+    """Verified native body semantics only. Actual UFW0.36.2-6 probe proved
+    literal apostrophes in the app comment, escaped by iptables -S display;
+    decode only that exact vendor tag spelling, never arbitrary shell text."""
+    require(len(tokens)>=4 and len(tokens)%2==0 and tokens[0]=='-A','Unsupported owned host rule body.')
+    options={};modules=[]
+    known={'-s','-d','-i','-o','-p','--sport','--dport','--sports','--dports','-j','--reject-with','--comment'}
+    for i in range(2,len(tokens),2):
+        k,v=tokens[i:i+2]
+        if k=='-m':modules.append(v);continue
+        require(k in known and k not in options,'Unsupported or duplicate owned host match.')
+        if k in ('-s','-d'):v=normalized_network(v,family)
+        if k=='--comment':
+            if live:
+                require(v.startswith(chr(92)+"'dapp_") and v.endswith(chr(92)+"'"),'Unsupported live application tag display.')
+                v="'"+v[2:-2]+"'"
+            require(re.fullmatch(r"'dapp_[A-Za-z0-9_.+%\-]+'",v) is not None,'Unsupported application tag.')
+        options[k]=v
+    proto=options.get('-p')
+    if proto in ('tcp','udp') and proto in modules:
+        require(modules.count(proto)==1 and any(k in options for k in ('--sport','--dport')),
+                'Unexpected explicit protocol module.')
+        modules.remove(proto)
+    if options.get('-j')=='REJECT' and proto!='tcp' and options.get('--reject-with')==('icmp-port-unreachable' if family==4 else 'icmp6-port-unreachable'):
+        del options['--reject-with']
+    return [tokens[1],sorted(options.items()),modules]
+
+
+def profile_host_chains(family,output):
+    prefix='ufw' if family==4 else 'ufw6'
+    names=[prefix+'-user-'+d for d in ('input','output','logging-input','logging-output','logging-forward')]
+    actual={n:[] for n in names};declared=[]
+    for line in output.splitlines():
+        tokens=line.split()
+        if not tokens:continue
+        if tokens[0]=='-N' and len(tokens)==2 and tokens[1] in names:declared.append(tokens[1])
+        if tokens[0] in ('-A','--append') and len(tokens)>=2:
+            if tokens[1] in names:
+                require(tokens[0]=='-A' and len(line)<=1024,'Unsupported owned host chain listing.')
+                actual[tokens[1]].append(line)
+            # Direct jumps/gotos to user logging chains are outside A2.
+            if any(tokens[i] in ('-j','-g','--jump','--goto') and tokens[i+1] in names[2:] for i in range(2,len(tokens)-1)):
+                raise Rejected('Unverified per-rule logging reference; use local console.')
+    require(sorted(declared)==sorted(names) and all(len(lines)<=MAX_RULES*2 for lines in actual.values()),
+            'Owned host/logging chain unavailable.')
+    require(all(not actual[n] for n in names[2:]),'Per-rule logging is outside this application profile qualification.')
+    return actual
+
+
+def profile_host_snapshot(family,output,entries,snapshot):
+    """Verify every ordered owned host body, no opaque records or extra
+    persisted references. P2B FORWARD proof remains a separate check."""
+    actual=profile_host_chains(family,output)
+    expected={name:[] for name in actual};persisted=[]
+    for f,r,record in entries:
+        if f!=family:continue
+        require(r is not None,'Opaque UFW rule prevents application-profile reload qualification.')
+        if route_rule(r):continue
+        for line in record[1]:
+            body=line.split()
+            require(len(body)>=2 and body[1] in expected,'Unsupported persisted host chain.')
+            expected[body[1]].append(canonical_profile_host_body(family,body))
+            persisted.append(line)
+    raw=base64.b64decode(snapshot['user.rules' if family==4 else 'user6.rules']['data'],validate=True).decode('utf-8','strict')
+    refs=[]
+    for line in raw.splitlines():
+        stripped=line.strip()
+        if not stripped or stripped.startswith(('#',':')):continue
+        if any(re.search(r'(?<![A-Za-z0-9_-])'+re.escape(name)+r'(?![A-Za-z0-9_-])',stripped) for name in expected):
+            refs.append(line)
+    require(refs==persisted,'Unsupported persisted host/profile chain reference.')
+    for name in expected:
+        require([canonical_profile_host_body(family,shlex.split(l,comments=False),live=True) for l in actual[name]]==expected[name],
+                'Live host/application body or chain order differs from exact UFW preimage.')
+    return actual
+
+
 def stock_live_filter(family,output):
     """Read-only stock built-in policies + the generated default-policy
     chains, and return the exact ordered live user-forward body listing.
@@ -1359,8 +1526,12 @@ class Backend:
             result[name] = {'data':base64.b64encode(path.read_bytes()).decode('ascii'),'mode':stat.S_IMODE(info.st_mode),'gid':info.st_gid}
         return result
 
-    def entries(self,snapshot,lines):
-        return tuple_rows(snapshot,lines)
+    def profile_context(self):
+        return profile_rule_bindings(profile_catalogue(self))
+
+    def entries(self,snapshot,lines,profile_context=None):
+        if self.has_profiles(snapshot) and profile_context is None:profile_context=self.profile_context()
+        return tuple_rows(snapshot,lines,profile_context['profiles'] if profile_context is not None else None)
 
     def state(self):
         data = run_fixed('/usr/sbin/ufw', ['status','numbered'])
@@ -1388,23 +1559,40 @@ class Backend:
         try:return annotation_references(snapshot)
         except (Rejected,ValueError,TypeError,KeyError,UnicodeError):return True
 
+    @staticmethod
+    def has_profiles(snapshot):
+        try:return profile_references(snapshot)
+        except (Rejected,ValueError,TypeError,KeyError,UnicodeError):return True
+
+    def has_live_profiles(self):
+        return any(has_live_owned_profile_entries(run_fixed(binary,['-S'],timeout=5))
+                   for binary in ('/usr/sbin/iptables','/usr/sbin/ip6tables'))
+
+    def has_live_annotations(self):
+        return any(owned_logging_chains(f,run_fixed(binary,['-S'],timeout=5))
+                   for f,binary in ((4,'/usr/sbin/iptables'),(6,'/usr/sbin/ip6tables')))
+
+    def has_live_forward(self):
+        return any(has_live_owned_route_entries(run_fixed(binary,['-S'],timeout=5))
+                   for binary in ('/usr/sbin/iptables','/usr/sbin/ip6tables'))
+
     def has_live_routed_rules(self):
-        for binary in ('/usr/sbin/iptables','/usr/sbin/ip6tables'):
+        for f,binary in ((4,'/usr/sbin/iptables'),(6,'/usr/sbin/ip6tables')):
             output=run_fixed(binary,['-S'],timeout=5)
-            if has_live_owned_route_entries(output) or owned_logging_chains(4 if binary.endswith('/iptables') else 6,output):return True
+            if has_live_owned_route_entries(output) or owned_logging_chains(f,output) or has_live_owned_profile_entries(output):return True
         return False
 
     def require_no_live_routed_rules(self):
         try:present=self.has_live_routed_rules()
         except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
-            raise LiveRouteUnverified('Unable to verify live UFW user-forward or logging chains; use local console.') from exc
-        if present:raise LiveRouteUnverified('Unverified live UFW user-forward or per-rule logging entries; resolve via local console before mutation.')
+            raise LiveRouteUnverified('Unable to verify live UFW user-forward, logging or application profile chains; use local console.') from exc
+        if present:raise LiveRouteUnverified('Unverified live UFW user-forward, per-rule logging or application profile entries; resolve via local console before mutation.')
 
     def require_inactive_owned_chains_empty(self):
         for family,binary in ((4,'/usr/sbin/iptables'),(6,'/usr/sbin/ip6tables')):
             output=run_fixed(binary,['-S'],timeout=5)
-            require(not has_live_owned_route_entries(output) and not owned_logging_chains(family,output),
-                    'Inactive firewall still has owned routed or logging entries.')
+            require(not has_live_owned_route_entries(output) and not owned_logging_chains(family,output) and not has_live_owned_profile_entries(output),
+                    'Inactive firewall still has owned routed, logging or profile entries.')
             names={('ufw' if family==4 else 'ufw6')+'-user-'+d for d in ('input','output','forward','logging-input','logging-output','logging-forward')}
             for line in output.splitlines():
                 tokens=shlex.split(line,comments=False)
@@ -1530,31 +1718,67 @@ class Backend:
         outputs={str(f):run_fixed(binary,['-S'],timeout=5) for f,binary in ((4,'/usr/sbin/iptables'),(6,'/usr/sbin/ip6tables'))}
         routes={f:stock_live_filter(int(f),output) for f,output in outputs.items()}
         if host:return routes,outputs
-        require(not any(owned_logging_chains(int(f),output) for f,output in outputs.items()),
-                'Live logging chains require annotated reload qualification.')
+        require(not any(owned_logging_chains(int(f),output) or has_live_owned_profile_entries(output) for f,output in outputs.items()),
+                'Live logging or application profile chains require qualified host reload proof.')
         return routes
 
-    def route_guard(self,snapshot,lines,host=False):
+    def route_guard(self,snapshot,lines,host=False,profile=False):
+        require(not (host and profile),'Mixed annotation and application profile reload is unsupported.')
         policy=self.route_reload_policy()
-        if host:live,outputs=self.route_live_snapshot(policy,host=True)
-        else:live=self.route_live_snapshot(policy)
-        expected=route_snapshot_rules(snapshot,self.entries(snapshot,lines))
+        if profile:
+            require(not self.has_annotations(snapshot) and not self.has_routed_rules(snapshot),'Application profile cannot coexist with annotations or routed rules.')
+            context=self.profile_context()
+            require(context is not None,'Trusted application profile catalogue unavailable.')
+            live,outputs=self.route_live_snapshot(policy,host=True)
+            require(not any(live.values()),'Application profile cannot coexist with live routed rules.')
+            entries=self.entries(snapshot,lines,context)
+        elif host:
+            require(not self.has_profiles(snapshot),'Annotations cannot coexist with application profiles.')
+            live,outputs=self.route_live_snapshot(policy,host=True)
+            require(not any(has_live_owned_profile_entries(output) for output in outputs.values()),'Unqualified live application profile entries.')
+            entries=self.entries(snapshot,lines)
+        else:
+            require(not self.has_annotations(snapshot) and not self.has_profiles(snapshot),'Owned annotation or application profile requires exact host guard.')
+            live=self.route_live_snapshot(policy)
+            entries=self.entries(snapshot,lines)
+        expected=route_snapshot_rules(snapshot,entries)
         for family in (4,6):
             require([live_route_rule(family,line) for line in live[str(family)]]==expected[family],
                     'Live routed FORWARD chain/order differs from verified UFW rule preimage.')
         result=dict(reloadPolicyDigest=policy['digest'],chains=live)
-        if host:
-            entries=self.entries(snapshot,lines)
-            result['hostChains']={f:annotation_host_snapshot(int(f),output,entries,snapshot) for f,output in outputs.items()}
+        if profile:
+            result.update(profileCatalogSha256=context['catalogSha256'],hostChains={f:profile_host_snapshot(int(f),output,entries,snapshot) for f,output in outputs.items()})
+        elif host:result['hostChains']={f:annotation_host_snapshot(int(f),output,entries,snapshot) for f,output in outputs.items()}
         return result
+
+    def profile_console_preimage(self,snapshot,lines):
+        require(not self.has_profiles(snapshot),'Unqualified original application profile requires local recovery.')
+        policy=self.route_reload_policy()
+        routes,outputs=self.route_live_snapshot(policy,host=True)
+        entries=self.entries(snapshot,lines)
+        expected=route_snapshot_rules(snapshot,entries)
+        for family in (4,6):
+            require([live_route_rule(family,line) for line in routes[str(family)]]==expected[family],
+                    'Original routed chain not restored.')
+        return dict(reloadPolicyDigest=policy['digest'],chains=routes,
+                    hostChains={f:profile_host_snapshot(int(f),output,entries,snapshot) for f,output in outputs.items()})
+
 
     def verify_route_reload_guard(self,guard):
         policy=self.route_reload_policy()
         require(isinstance(guard,dict) and policy is not None and
                 guard.get('reloadPolicyDigest')==policy['digest'],
                 'UFW reload configuration changed or is unqualified.')
+        if 'profileCatalogSha256' in guard:
+            context=self.profile_context()
+            require(context is not None and context['catalogSha256']==guard['profileCatalogSha256'],
+                    'Trusted application profile catalogue changed; local recovery required.')
+            routes,outputs=self.route_live_snapshot(policy,host=True)
+            require(not any(routes.values()),'Unexpected live routed rules in application profile transaction.')
+            return dict(chains=routes,hostChains={f:profile_host_chains(int(f),output) for f,output in outputs.items()})
         if 'hostChains' in guard:
             routes,outputs=self.route_live_snapshot(policy,host=True)
+            require(not any(has_live_owned_profile_entries(output) for output in outputs.values()),'Unexpected live application profile entries.')
             host={}
             for f,chains in guard['hostChains'].items():
                 output=outputs[f]
@@ -1591,6 +1815,8 @@ class Backend:
         return [dict(family=f,inputInterface=i,outputInterface=o,forwarding=True,reloadPolicyDigest=policy['digest']) for f,i,o in pairs]
 
     def verify_protocol(self,rule):
+        if profile_rule(rule):
+            require(profile_binding_matches(rule,self.profile_context()),'Application profile definition, numeric selector or trusted catalogue changed.')
         if expanded_rule(rule):
             require(self.rule_version()==QUALIFIED_UFW_VERSION,
                     'Expanded protocol not qualified for installed UFW version.')
@@ -1616,6 +1842,10 @@ class Backend:
             else:
                 cmd.extend([rule['action'],rule_direction(rule)])
                 if rule_interface(rule) is not None:cmd.extend(['on',rule_interface(rule)])
+            if profile_rule(rule):
+                cmd.extend(['from',rule['source'],'to',rule['destination'],'app',rule['applicationProfile']])
+                commands.append(cmd)
+                return commands
             if rule.get('logMode','none')!='none':cmd.append(rule['logMode'])
             cmd.extend(['proto',rule['protocol'],'from',rule['source']])
             if selector_ports(rule,'source'):cmd.extend(['port',port_display(rule,'source')])
@@ -1654,10 +1884,12 @@ class Backend:
     def apply(self, operation, rule, index,before):
         for command in self.commands(operation,rule,index,self.replacement_tail(operation,rule,index,before)):
             if expanded_rule(rule) and command[0]!='--force':
+                if profile_rule(rule):self.verify_protocol(rule)
                 output=run_fixed('/usr/sbin/ufw',['--dry-run',*command])
                 require(dry_run_matches(output,rule),'Expanded UFW dry-run selector changed before apply.')
+                if profile_rule(rule):self.verify_protocol(rule)
             run_fixed('/usr/sbin/ufw',command)
-            if rule is not None and (annotated_rule(rule) or scoped_rule(rule) or 'sourcePorts' in rule) and command[0]!='--force':
+            if rule is not None and (annotated_rule(rule) or profile_rule(rule) or scoped_rule(rule) or 'sourcePorts' in rule) and command[0]!='--force':
                 self.verify_live_selector(rule)
 
     def verify_live_selector(self,rule):
@@ -1690,10 +1922,16 @@ class Backend:
             # If Apply completed, do not overwrite an external live route
             # change outside either exact observed image. Permit a retry after
             # a successful prior reload whose durable journal was retained.
-            if after_guard is None and 'hostChains' in guard:
-                require(current=={k:guard[k] for k in ('chains','hostChains')},
-                        'Unverified partial annotated live mutation; local recovery required.')
-            if after_guard is not None:
+            if 'hostChains' in guard:
+                before_image={k:guard[k] for k in ('chains','hostChains')}
+                if after_guard is None:
+                    require(current==before_image,'Unverified partial annotated or application-profile live mutation; local recovery required.')
+                else:
+                    require(after_guard.get('reloadPolicyDigest')==guard['reloadPolicyDigest'] and
+                            after_guard.get('profileCatalogSha256')==guard.get('profileCatalogSha256') and
+                            current in (before_image,{k:after_guard[k] for k in ('chains','hostChains')}),
+                            'Live annotated or application-profile chain changed after Apply; local recovery required.')
+            elif after_guard is not None:
                 require(after_guard.get('reloadPolicyDigest')==guard['reloadPolicyDigest'] and
                         current in (({k:guard[k] for k in ('chains','hostChains')},{k:after_guard[k] for k in ('chains','hostChains')}) if 'hostChains' in guard else (guard['chains'],after_guard['chains'])),
                         'Live routed chain changed after Apply; local recovery required.')
@@ -2094,18 +2332,31 @@ class SafeApply:
         interfaces=self.backend.rule_interfaces();forwarding=self.backend.global_forwarding();reload_policy=self.backend.route_reload_policy()
         eligible={f:{n:i for n,i in (interfaces or {}).items() if n not in ('all','default') and
                       self.backend.forwarding_state(f,n) is True} if forwarding.get(f) is True else {} for f in (4,6)}
-        has_routes=self.backend.has_routed_rules(snapshot);annotations=self.backend.has_annotations(snapshot)
-        live_qualified=False;annotation_qualified=False
+        has_routes=self.backend.has_routed_rules(snapshot);annotations=self.backend.has_annotations(snapshot);has_profiles=self.backend.has_profiles(snapshot)
+        live_qualified=False;annotation_qualified=False;profile_qualified=False;profile_context=None
         if version==QUALIFIED_UFW_VERSION and reload_policy is not None:
-            try:annotation_qualified=self.reload_guard(snapshot,lines,True)['reloadPolicyDigest']==reload_policy['digest']
-            except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):pass
-            if has_routes or any(len(v)>=2 for v in eligible.values()):
+            if not has_profiles:
+                try:annotation_qualified=self.reload_guard(snapshot,lines,True)['reloadPolicyDigest']==reload_policy['digest']
+                except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):pass
+            if not annotations and not has_routes:
+                try:profile_context=self.backend.profile_context()
+                except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):pass
+                if profile_context is not None and profile_context['profiles']:
+                    try:
+                        proof=self.reload_guard(snapshot,lines,profile=True)
+                        profile_qualified=proof['reloadPolicyDigest']==reload_policy['digest'] and proof['profileCatalogSha256']==profile_context['catalogSha256']
+                    except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):pass
+            if not has_profiles and (has_routes or any(len(v)>=2 for v in eligible.values())):
                 live_qualified=annotation_qualified
                 if not live_qualified and not annotations:
                     try:live_qualified=self.reload_guard(snapshot,lines)['reloadPolicyDigest']==reload_policy['digest']
                     except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):pass
         data['ruleCapabilities']=rule_capabilities(version,interfaces,forwarding,reload_policy,eligible,live_qualified)
         data['ruleCapabilities']['annotationSelectors']=dict(available=annotation_qualified,logModes=list(ANNOTATION_MODES),commentMaxUtf8Bytes=COMMENT_MAX_BYTES,protocols=['tcp','udp'],directions=['in','out'],rateLimitPerMinute=3,rateLimitBurst=10,commentMetadataOnly=True)
+        data['ruleCapabilities']['applicationProfileSelectors']=dict(available=profile_qualified,
+            catalogSha256=profile_context['catalogSha256'] if profile_context is not None else None,
+            directions=['in'],protocols=['tcp','udp'],singleDestinationPort=True,requiresExplicitNetworks=True,
+            requiresDefinitionDigest=True,requiresSourceDigest=True,profileDefinitionWrites=False)
         data['snapshot']=self.state_fingerprint(snapshot,lines,raw)
         # Named profiles can collapse tuple count. Preserve explicit read-only
         # inventory, but not toggle controls, when no existing state depends on mapping.
@@ -2119,6 +2370,10 @@ class SafeApply:
                             if route_rule(r:=item['rule'])})
         route_readiness={(family,ingress,egress):live_qualified and reload_policy is not None and forwarding.get(family) is True and
                          all(name in eligible.get(family,{}) for name in (ingress,egress)) for family,ingress,egress in route_pairs}
+        profile_rows=has_profiles or any(profile_rule(item['rule']) for item in logical)
+        if profile_rows:
+            data['snapshot']=hashlib.sha256(json.dumps([data['snapshot'],profile_context['catalogSha256'] if profile_context else None,profile_qualified],
+                sort_keys=True,separators=(',',':')).encode()).hexdigest()
         if names:
             relevant={name:(interfaces or {}).get(name) for name in names}
             snapshot_parts=[data['snapshot'],relevant]
@@ -2151,6 +2406,10 @@ class SafeApply:
                     row.update(manageable=False,reason='Existing forwarding or qualified live UFW reload policy unavailable. Use local console.')
             if (annotations or annotated_rule(row['rule'])) and not annotation_qualified:
                 row.update(manageable=False,reason='Annotated host reload preimage unqualified. Use local console.')
+            if profile_rule(row['rule']) and not (profile_qualified and profile_binding_matches(row['rule'],profile_context)):
+                row.update(manageable=False,reason='Application profile definition or live preimage unqualified. Use local console.')
+            if has_profiles and (not profile_qualified or annotated_rule(row['rule']) or route_rule(row['rule'])):
+                row.update(manageable=False,reason='Native application profile preimage unqualified or mixed rules unsupported. Use local console.')
             if has_routes and not live_qualified and not (annotations and annotation_qualified):
                 row.update(manageable=False,reason='Routed rules present but live reload preimage is unqualified. Use local console.')
             row['logicalPosition']=pos
@@ -2159,27 +2418,43 @@ class SafeApply:
         return data
 
     def mark_unqualified_annotation_drift(self,pending):
-        """A comment-only external insertion may have an ordinary live body,
-        so logging-chain inspection alone cannot detect it. Before overwriting
-        durable preimages, retain a sticky journal marker if annotations were
-        never qualified for this exact pending mutation."""
         if pending.get('unexpectedAnnotationDrift'):return True
         guard=pending.get('routeGuard')
-        if isinstance(guard,dict) and 'hostChains' in guard:return False
-        # Older already-annotated journals also lack the required proof.
-        try:
-            changed=self.backend.has_annotations(self.backend.snapshot())
-        except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):
-            changed=True
+        if isinstance(guard,dict) and 'hostChains' in guard and 'profileCatalogSha256' not in guard:return False
+        try:changed=self.backend.has_annotations(self.backend.snapshot()) or self.backend.has_live_annotations()
+        except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):changed=True
         if changed:
             pending['unexpectedAnnotationDrift']=True
             self.save(pending)
         return changed
 
-    def recover_unqualified_annotation_drift(self,pending):
-        """Never execute a reload after an unexpected annotation appeared.
-        A console/operator or boot may restore the effective preimage; only a
-        fresh exact read-only proof can then clear the sticky journal."""
+    def mark_profile_recovery_only(self,pending):
+        if pending.get('unexpectedProfileDrift'):return True
+        guard=pending.get('routeGuard')
+        if isinstance(guard,dict) and 'profileCatalogSha256' in guard:
+            if not pending.get('profileRecoveryOnly'):
+                pending['profileRecoveryOnly']=True
+                self.save(pending)
+            try:unexpected=self.backend.has_routed_rules(self.backend.snapshot()) or self.backend.has_live_forward()
+            except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):unexpected=True
+        else:
+            try:unexpected=self.backend.has_profiles(self.backend.snapshot()) or self.backend.has_live_profiles()
+            except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):unexpected=True
+        if unexpected:
+            pending['unexpectedProfileDrift']=True
+            pending['profileRecoveryOnly']=True
+            self.save(pending)
+        return unexpected
+
+    def mark_unqualified_owned_drift(self,pending):
+        annotation=self.mark_unqualified_annotation_drift(pending)
+        profile=self.mark_profile_recovery_only(pending)
+        return annotation or profile
+
+    def recover_unqualified_owned_drift(self,pending):
+        """Never reload an unqualified mixed/opaque live image. Restore the
+        durable preimage and require either the original bound exact image
+        or canonical durable-rule-derived ordered owned-chain console proof."""
         try:
             if pending.get('kind')=='toggle':
                 self.backend.restore_toggle_files(pending['snapshot'])
@@ -2187,27 +2462,34 @@ class SafeApply:
                         'Global preimage is not restored.')
                 if pending['before'][0]=='active':
                     snapshot=self.backend.snapshot();lines=self.backend.status()
-                    self.reload_guard(snapshot,lines,True)
-                else:
-                    self.backend.require_inactive_owned_chains_empty()
+                    if pending.get('unexpectedProfileDrift'):self.backend.profile_console_preimage(snapshot,lines)
+                    else:self.reload_guard(snapshot,lines,True)
+                else:self.backend.require_inactive_owned_chains_empty()
             else:
                 self.backend.restore_files(pending['snapshot'])
                 if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
                 require(self.backend.status()==pending['before'],'Original numbered rules not restored.')
-                proved=self.reload_guard(pending['snapshot'],pending['before'],True)
+                old=pending.get('routeGuard')
+                if isinstance(old,dict) and 'hostChains' in old:
+                    proved=self.reload_guard_for(pending['snapshot'],pending['before'],old)
+                    require(proved==old,'Original exact live host preimage not restored.')
+                elif pending.get('unexpectedProfileDrift'):
+                    proved=self.backend.profile_console_preimage(pending['snapshot'],pending['before'])
+                else:proved=self.reload_guard(pending['snapshot'],pending['before'],True)
                 old=pending.get('routeGuard')
                 if old is not None:
                     require(proved['reloadPolicyDigest']==old['reloadPolicyDigest'] and proved['chains']==old['chains'],
                             'Original routed reload preimage not restored.')
         except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
-            raise Rejected('Unexpected annotation drift: durable preimage restored, no live reload attempted. Use local console; journal retained until exact live preimage returns.') from exc
+            detail='application profile' if pending.get('unexpectedProfileDrift') else 'annotation'
+            raise Rejected('Unexpected '+detail+' drift: durable preimage restored, no live reload attempted. Use local console; journal retained until exact live preimage returns.') from exc
 
     def recover(self, force=False):
         pending = self.pending()
         if pending and (force or pending['boot'] != self.boot() or pending['deadline'] <= self.clock()):
             try:
-                if self.mark_unqualified_annotation_drift(pending):
-                    self.recover_unqualified_annotation_drift(pending)
+                if self.mark_unqualified_owned_drift(pending):
+                    self.recover_unqualified_owned_drift(pending)
                 elif pending.get('kind')=='toggle':
                     try:self.backend.require_no_live_routed_rules()
                     except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
@@ -2221,7 +2503,7 @@ class SafeApply:
                         raise Rejected('Global recovery restored durable files but live rollback unverified. Use local console; journal retained.') from exc
                 else:
                     guard=pending.get('routeGuard')
-                    guarded=guard is not None or bool(pending.get('routeBindings')) or self.backend.has_routed_rules(pending['snapshot']) or self.backend.has_annotations(pending['snapshot'])
+                    guarded=guard is not None or bool(pending.get('routeBindings')) or self.backend.has_routed_rules(pending['snapshot']) or self.backend.has_annotations(pending['snapshot']) or self.backend.has_profiles(pending['snapshot'])
                     if guarded:
                         # Even a host-only edit can require reloading an existing
                         # routed preimage. Restore both durable portions first;
@@ -2234,7 +2516,7 @@ class SafeApply:
                             require(guard is not None,'No qualified live routed preimage in journal.')
                             self.backend.reload_restored(pending['snapshot'],guard,pending.get('routeAfter'))
                             require(self.backend.status()==pending['before'] and
-                                    self.reload_guard(pending['snapshot'],pending['before'],'hostChains' in guard)==guard,
+                                    self.reload_guard_for(pending['snapshot'],pending['before'],guard)==guard,
                                     'Restored live routed chain differs from original preimage.')
                         except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
                             raise Rejected('Routed recovery restored durable files but live rollback unverified. Use local console; journal retained.') from exc
@@ -2270,8 +2552,13 @@ class SafeApply:
             return True
         return False
 
-    def reload_guard(self,snapshot,lines,annotated=False):
+    def reload_guard(self,snapshot,lines,annotated=False,profile=False):
+        require(not (annotated and profile),'Mixed annotation and application profile reload is unsupported.')
+        if profile:return self.backend.route_guard(snapshot,lines,profile=True)
         return self.backend.route_guard(snapshot,lines,host=True) if annotated else self.backend.route_guard(snapshot,lines)
+
+    def reload_guard_for(self,snapshot,lines,guard):
+        return self.reload_guard(snapshot,lines,'hostChains' in guard and 'profileCatalogSha256' not in guard,profile='profileCatalogSha256' in guard)
 
     def rule_inventory(self):
         snapshot=self.backend.snapshot()
@@ -2319,6 +2606,9 @@ class SafeApply:
                 if annotated_rule(selected['rule']):
                     require(isinstance(input_rule,dict) and {'logMode','comment'}<=input_rule.keys(),
                             'Updating an annotated rule requires explicit logging and comment fields; update the client.')
+                if profile_rule(selected['rule']):
+                    require(isinstance(input_rule,dict) and all(k in input_rule for k in PROFILE_RULE_FIELDS),
+                            'Updating a native application profile rule requires explicit typed profile identity; delete/create to convert.')
                 rule=normalized_rule(input_rule,protected)
                 require(rule['family']==selected['family'] and rule!=selected['rule'],'Changing address family requires separate delete and create; replacement must differ.')
                 logical[pos]=dict(selected,rule=rule)
@@ -2358,12 +2648,19 @@ class SafeApply:
         bindings=self.backend.interface_bindings(rule,selected_rule)
         routes=self.backend.route_bindings(rule,selected_rule)
         annotations=self.backend.has_annotations(snapshot) or annotated_rule(rule) or annotated_rule(selected_rule)
-        guarded=annotations or bool(routes) or self.backend.has_routed_rules(snapshot)
-        guard=self.reload_guard(snapshot,lines,annotations) if guarded else None
+        profile_guarded=self.backend.has_profiles(snapshot) or profile_rule(rule) or profile_rule(selected_rule)
+        routed=bool(routes) or self.backend.has_routed_rules(snapshot)
+        require(not (profile_guarded and (annotations or routed)),'Native application profile cannot coexist with annotations or routed rules.')
+        guarded=annotations or profile_guarded or routed
+        guard=self.reload_guard(snapshot,lines,annotations,profile=profile_guarded) if guarded else None
         if not guarded:self.backend.require_no_live_routed_rules()
         if annotations:
             require(inventory['ruleCapabilities']['annotationSelectors']['available'],'Annotated host reload preimage unavailable. Use local console.')
-        if guard is not None and not annotations:
+        if profile_guarded:
+            reported=inventory['ruleCapabilities']['applicationProfileSelectors']
+            require(reported['available'] and reported['catalogSha256']==guard['profileCatalogSha256'],
+                    'Application profile catalogue or exact host preimage changed; preview again.')
+        if guard is not None and not (annotations or profile_guarded):
             reported_policy=inventory['ruleCapabilities']['routeSelectors']
             require(reported_policy['liveReloadQualified'] and reported_policy['reloadPolicyDigest']==guard['reloadPolicyDigest'],
                     'Live routed reload preimage changed or is unsupported. Use local console.')
@@ -2375,7 +2672,7 @@ class SafeApply:
         if backend_op is not None:self.backend.validate_syntax(backend_op,rule,backend_index,lines)
         require(self.backend.interface_bindings(rule,selected['rule'] if selected else None)==bindings,'Network interface changed during preflight. Preview again.')
         require(self.backend.route_bindings(rule,selected_rule)==routes,'Forwarding changed during preflight. Preview again.')
-        if guarded:require(self.reload_guard(snapshot,lines,annotations)==guard,'Live routed reload preimage changed during preflight.')
+        if guarded:require(self.reload_guard_for(snapshot,lines,guard)==guard,'Live routed reload preimage changed during preflight.')
         else:self.backend.require_no_live_routed_rules()
         require(self.backend.snapshot()==snapshot and self.backend.status()==lines and self.disabled_preimage()==raw,
                 'Firewall changed during preflight. Preview again.')
@@ -2401,7 +2698,7 @@ class SafeApply:
         before=self.backend.state();target='active' if operation=='enable' else 'inactive'
         require(before!=target,'Firewall already has requested state.')
         snapshot=self.backend.toggle_snapshot()
-        require(not self.backend.has_routed_rules(snapshot) and not self.backend.has_annotations(snapshot),'Routed or annotated rules present; firewall-wide state changes require local console until global policy is qualified.')
+        require(not self.backend.has_routed_rules(snapshot) and not self.backend.has_annotations(snapshot) and not self.backend.has_profiles(snapshot),'Routed, annotated or application profile rules present; firewall-wide state changes require local console until global policy is qualified.')
         self.backend.require_no_live_routed_rules()
         now=self.clock();self.plans={k:v for k,v in self.plans.items() if v['expires']>now}
         require(len(self.plans)<64,'Too many active previews. Wait and retry.')
@@ -2412,7 +2709,7 @@ class SafeApply:
     def apply_toggle(self,actor,change_id,plan):
         require(self.disabled_preimage() is None,'Disabled-rule state changed; preview again.')
         before=[self.backend.state()];snapshot=self.backend.toggle_snapshot()
-        require(not self.backend.has_routed_rules(snapshot) and not self.backend.has_annotations(snapshot),'Routed or annotated rules present; use local console.')
+        require(not self.backend.has_routed_rules(snapshot) and not self.backend.has_annotations(snapshot) and not self.backend.has_profiles(snapshot),'Routed, annotated or application profile rules present; use local console.')
         self.backend.require_no_live_routed_rules()
         require(fingerprint(snapshot,before)==plan['fingerprint'],'Firewall changed since preview. Preview again.')
         pending=dict(kind='toggle',changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None,protectedPorts=sorted(self.backend.protected_ports()))
@@ -2452,9 +2749,10 @@ class SafeApply:
         require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
                 'Network interface changed since preview. Preview again.')
         require(self.backend.route_bindings(rule,plan['originalRule'])==plan['routeBindings'],'Forwarding changed since preview. Preview again.')
-        guard=plan.get('routeGuard');annotations=guard is not None and 'hostChains' in guard
-        guarded=guard is not None or bool(plan['routeBindings']) or self.backend.has_routed_rules(snapshot) or self.backend.has_annotations(snapshot)
-        if guarded:require(guard is not None and self.reload_guard(snapshot,before,annotations)==guard,'Live routed reload preimage changed since preview.')
+        guard=plan.get('routeGuard');profile_guarded=isinstance(guard,dict) and 'profileCatalogSha256' in guard
+        annotations=isinstance(guard,dict) and 'hostChains' in guard and not profile_guarded
+        guarded=guard is not None or bool(plan['routeBindings']) or self.backend.has_routed_rules(snapshot) or self.backend.has_annotations(snapshot) or self.backend.has_profiles(snapshot)
+        if guarded:require(guard is not None and self.reload_guard_for(snapshot,before,guard)==guard,'Live routed reload preimage changed since preview.')
         else:self.backend.require_no_live_routed_rules()
         require(self.backend.snapshot()==snapshot and self.backend.status()==before and self.disabled_preimage()==raw,
                 'Firewall changed immediately before apply. Preview again.')
@@ -2467,15 +2765,17 @@ class SafeApply:
             require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
                     'Network interface changed before mutation; rolling back.')
             require(self.backend.route_bindings(rule,plan['originalRule'])==plan['routeBindings'],'Forwarding changed before mutation; rolling back.')
-            if guarded:require(self.reload_guard(snapshot,before,annotations)==guard,'Live routed reload preimage changed before mutation; rolling back.')
+            if guarded:require(self.reload_guard_for(snapshot,before,guard)==guard,'Live routed reload preimage changed before mutation; rolling back.')
             else:self.backend.require_no_live_routed_rules()
             if plan['backendOp'] is not None:self.backend.apply(plan['backendOp'],rule,index,before)
             require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
                     'Network interface changed during mutation; rolling back.')
             require(self.backend.route_bindings(rule,plan['originalRule'])==plan['routeBindings'],'Forwarding changed during mutation; rolling back.')
             after=self.backend.status();after_snapshot=self.backend.snapshot()
-            after_guard=self.reload_guard(after_snapshot,after,annotations) if guarded else None
-            if guarded:require(after_guard['reloadPolicyDigest']==guard['reloadPolicyDigest'],'Live routed reload policy changed during mutation; rolling back.')
+            after_guard=self.reload_guard_for(after_snapshot,after,guard) if guarded else None
+            if guarded:
+                require(after_guard['reloadPolicyDigest']==guard['reloadPolicyDigest'],'Live routed reload policy changed during mutation; rolling back.')
+                if profile_guarded:require(after_guard['profileCatalogSha256']==guard['profileCatalogSha256'],'Application profile catalogue changed during mutation; rolling back.')
             else:self.backend.require_no_live_routed_rules()
             after_entries=self.backend.entries(after_snapshot,after)
             require([e[0] for e in after_entries]==plan['expectedFamilies'] and [e[1] for e in after_entries]==plan['expected'],
@@ -2484,7 +2784,7 @@ class SafeApply:
             require([(strip(line),entry[2]) for line,entry in zip(before,entries) if entry[1] is None]==
                     [(strip(line),entry[2]) for line,entry in zip(after,after_entries) if entry[1] is None],
                     'Unmanaged rules changed; rolling back.')
-            if annotations:
+            if annotations or profile_guarded:
                 pending['routeAfter']=after_guard
                 self.save(pending)
             if raw is not None or plan['disabled']:self.save_disabled(after_snapshot,after,plan['disabled'])
@@ -2492,7 +2792,7 @@ class SafeApply:
             self.logical_rows(after_snapshot,after,after_entries,after_raw)
             require(self.backend.snapshot()==after_snapshot and self.backend.status()==after and self.disabled_preimage()==after_raw,
                     'Firewall changed during state commit; rolling back.')
-            if guarded:require(self.reload_guard(after_snapshot,after,annotations)==after_guard,'Live routed state changed during commit; rolling back.')
+            if guarded:require(self.reload_guard_for(after_snapshot,after,guard)==after_guard,'Live routed state changed during commit; rolling back.')
             else:self.backend.require_no_live_routed_rules()
             pending['after']=after;pending['afterFingerprint']=self.state_fingerprint(after_snapshot,after,after_raw);pending['routeAfter']=after_guard
             self.save(pending)
@@ -2515,10 +2815,11 @@ class SafeApply:
     def confirm(self, actor, change_id):
         pending = self.pending()
         require(pending and pending['changeId']==change_id and pending['actor']==actor, 'No matching pending change for this administrator.')
+        require(not pending.get('profileRecoveryOnly') and not pending.get('unexpectedProfileDrift'),'Application profile recovery required; confirmation refused while journal is retained.')
         require(not pending.get('unexpectedAnnotationDrift'),'Unexpected annotation drift requires recovery; confirmation refused while journal is retained.')
         require(pending.get('afterFingerprint') and pending['deadline'] > self.clock() and pending['boot']==self.boot(), 'Confirmation window expired.')
         try:
-            if pending.get('interfaceBindings') or any(scoped_rule(pending.get(key)) or annotated_rule(pending.get(key)) for key in ('selectedRule','resultRule')):
+            if pending.get('interfaceBindings') or any(scoped_rule(pending.get(key)) or annotated_rule(pending.get(key)) or profile_rule(pending.get(key)) for key in ('selectedRule','resultRule')):
                 selected,result=pending.get('selectedRule'),pending.get('resultRule')
                 require(self.backend.interface_bindings(selected,result)==pending.get('interfaceBindings',{}),
                         'Network interface changed during confirmation.')
@@ -2532,9 +2833,9 @@ class SafeApply:
                 actual=fingerprint(self.backend.toggle_snapshot(),[self.backend.state()])
             else:
                 snapshot=self.backend.snapshot();lines=self.backend.status()
-                if pending.get('routeGuard') is not None or pending.get('routeBindings') or self.backend.has_routed_rules(pending['snapshot']) or self.backend.has_annotations(pending['snapshot']):
+                if pending.get('routeGuard') is not None or pending.get('routeBindings') or self.backend.has_routed_rules(pending['snapshot']) or self.backend.has_annotations(pending['snapshot']) or self.backend.has_profiles(pending['snapshot']):
                     require(pending.get('routeGuard') is not None and pending.get('routeAfter') is not None and
-                            self.reload_guard(snapshot,lines,'hostChains' in pending['routeGuard'])==pending['routeAfter'],'Live routed postimage changed; confirmation refused.')
+                            self.reload_guard_for(snapshot,lines,pending['routeGuard'])==pending['routeAfter'],'Live routed postimage changed; confirmation refused.')
                 else:self.backend.require_no_live_routed_rules()
                 actual=self.state_fingerprint(snapshot,lines,self.disabled_preimage())
         except (Rejected,OSError,ValueError):
@@ -2907,7 +3208,7 @@ def main():
         if options.restore_before_ufw:
             pending=agent.pending()
             if pending and pending['boot']!=agent.boot():
-                agent.mark_unqualified_annotation_drift(pending)
+                agent.mark_unqualified_owned_drift(pending)
                 if pending.get('kind')=='toggle':
                     agent.backend.restore_toggle_files(pending['snapshot'])
                 else:

@@ -17,14 +17,14 @@
     <div class="notice warning safe-pending-card" aria-labelledby="firewall-dialog-title">
       <div class="section-toolbar"><h3 id="firewall-dialog-title" #pendingHeading tabindex="-1">Confirmation pending · {{remaining()}} seconds remaining</h3><button type="button" class="button outline" (click)="hidePending()" [disabled]="busy()">Close review</button></div>
       <p>Change <span class="mono">{{pending()?.changeId}}</span> by {{pending()?.actor}}. Verify reachability before confirming.</p>
-      @if(pending();as p){@if(isLifecycle(p.operation)){<p role="status"><strong>{{operationLabel(p.operation)}} · order #{{p.logicalPosition}}</strong> · {{p.desiredTransition?.before}} → {{p.desiredTransition?.after}} @if(p.selectedRule;as r){@if(validLifecycle(p)){· {{ruleDescription(r)}}}}</p>@if(p.operation==='delete'){<p>Rule provisionally removed. Verify connectivity before confirming deletion or roll back.</p>}@if(p.operation==='rule-discard'){<p>Discard removes only the saved disabled rule; active UFW rules are unchanged.</p>}@if(!validLifecycle(p)){<p role="alert">Unverified lifecycle. Confirmation disabled; check status or roll back.</p>}}@else if(p.operation==='create'||p.operation==='update'||!validLifecycle(p)){@if(validLifecycle(p)&&p.resultRule){<p role="status"><strong>{{operationLabel(p.operation)}}</strong> · {{ruleDescription(p.resultRule)}}</p>}@else{<p role="alert">Unverified pending rule. Check status or roll back.</p>}}}
-      @if(pending();as p){@if(validLifecycle(p)&&hasAnnotations(p.selectedRule)&&p.operation==='update'){<p>Before: {{ruleDescription(p.selectedRule!)}}. After: {{annotationDescription(p.resultRule!)}}.</p>}}
-      <p class="text-small">Protected ports at apply: {{pending()?.protectedPorts?.join(', ')||'Unavailable in journal; review snapshots.'}}{{validLifecycle(pending()!)?bindingsText(pending()!):''}}</p>
+      @defer(on immediate){<wf-firewall-review-presentation [review]="pending()" [valid]="validLifecycle(pending()!)" [label]="operationLabel(pending()?.operation)" (shown)="pendingPresented.set($event)"/>}
+      @placeholder{<p role="status">Loading typed review…</p>}
+      @error{<p role="alert">Review unavailable. Check status or roll back.</p>}
       @if(!available()){<p role="alert">Current pending status could not be verified. Check pending change before confirming.</p>}
       @if(remaining()===0){<p role="status">Confirmation window expired. Check pending change to verify actual rollback status.</p>}
-      @if(pending()?.actor===actor()){<label class="checkline"><input type="checkbox" [ngModel]="verified()" (ngModelChange)="verified.set($event)" [disabled]="!available()||remaining()===0"> I verified external connectivity and want to keep this firewall change. @if(pending()?.operation==='delete'){I confirm that this rule should remain deleted.}</label>}
+      @if(pending()?.actor===actor()){<label class="checkline"><input type="checkbox" [ngModel]="verified()" (ngModelChange)="verified.set($event)" [disabled]="!available()||pendingPresented()!==pending()||remaining()===0"> I verified external connectivity and want to keep this firewall change. @if(pending()?.operation==='delete'){I confirm that this rule should remain deleted.}</label>}
       <div class="action-row">
-        @if(pending()?.actor===actor()){<button type="button" class="button primary" (click)="confirm()" [disabled]="busy()||!verified()||remaining()===0||!available()||!validLifecycle(pending()!)">{{pending()?.operation==='delete'?'Confirm deletion':'Confirm change'}}</button>}
+        @if(pending()?.actor===actor()){<button type="button" class="button primary" (click)="confirm()" [disabled]="busy()||!verified()||remaining()===0||!available()||!validLifecycle(pending()!)||pendingPresented()!==pending()">{{pending()?.operation==='delete'?'Confirm deletion':'Confirm change'}}</button>}
         <button type="button" class="button outline" (click)="rollback()" [disabled]="busy()">Roll back now</button><button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()">Check pending change</button>
       </div>
       @defer(on immediate){<wf-firewall-snapshot-details [before]="pending()?.before??[]" [after]="pending()?.after??[]"/>}
@@ -34,15 +34,10 @@
 }@else if(editorOpen()){
       <div class="firewall-editor">
       <div class="section-toolbar"><h3 id="firewall-dialog-title" #editorHeading tabindex="-1">{{operationLabel()}} @if(selected();as row){· #{{ruleNumber(row)}} · {{row.family==='ipv4'?'IPv4':'IPv6'}}}</h3><button class="button outline" type="button" (click)="closeEditor()" [disabled]="busy()">Cancel editing</button></div>
-      @if(selected();as row){<p class="muted">Target: {{ruleDescription(row.rule!)}}. The host verifies snapshot and row identity.</p>}
-      <form (ngSubmit)="requestPreview()">
-        @if(operation==='create'||operation==='update'){
-        @defer(on immediate){<wf-firewall-rule-editor [rule]="rule" [capabilities]="rows()?.ruleCapabilities" [busy]="busy()" [editing]="operation==='update'" (changed)="updateRule($event)"/>
-        <div class="action-row"><button type="submit" class="button outline" [disabled]="busy()||!ruleReady()">Preview change</button></div>}
-        @placeholder{<p class="state-message">Loading rule editor…</p>}
-        @error{<p role="alert">Rule editor unavailable. Cancel and refresh.</p>}
-        }@else{<div class="action-row"><button type="submit" class="button outline" [disabled]="busy()">Preview change</button></div>}
-      </form>
+      @if(selected();as row){@defer(on immediate){<wf-firewall-review-presentation [target]="row.rule"/>}@placeholder{<p class="muted">Loading selected rule details…</p>}@error{<p role="alert">Selected rule details unavailable. Cancel and refresh.</p>}}
+      @defer(on immediate){<wf-firewall-editor-presentation [rule]="rule" [capabilities]="rows()?.ruleCapabilities" [selected]="selected()?.rule??null" [operation]="operation" [busy]="busy()" [ready]="ruleReady()" (changed)="updateRule($event)" (profileLoaded)="profileLoaded($event)" (profileChosen)="profileChosen($event)" (preview)="requestPreview()"/>}
+      @placeholder{<p class="state-message">Loading rule editor…</p>}
+      @error{<p role="alert">Rule editor unavailable. Cancel and refresh.</p>}
       @if(preview();as plan){<div class="notice warning">
         <h3 #previewHeading tabindex="-1">Review {{operationLabel()}}</h3>
         @defer(on immediate){<wf-firewall-preview-details [plan]="plan" (shown)="reviewShown.set($event)"/>}
@@ -50,7 +45,7 @@
         @error{<p role="alert">Preview unavailable. Cancel and refresh.</p>}
         <p role="status">Preview expires in {{previewRemaining()}} seconds. Rollback window: {{plan.rollbackSeconds}} seconds.</p>
         @if(previewRemaining()===0){<p class="alert">Preview expired. Request another before applying.</p>}
-        <label class="checkline"><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)" [disabled]="previewRemaining()===0||reviewShown()!==plan.changeId"> I understand the risks and have out-of-band access.@if(hasAnnotations(plan.selectedRule)||hasAnnotations(plan.after)){ I acknowledge logging and comment changes.} @if(operation==='delete'){I agree to remove this exact rule.}</label>
+        <label class="checkline"><input type="checkbox" [ngModel]="acknowledged()" (ngModelChange)="acknowledged.set($event)" [disabled]="previewRemaining()===0||reviewShown()!==plan.changeId"> I understand the risks and have out-of-band access.@if(hasAnnotations(plan.selectedRule)||hasAnnotations(plan.after)){ I acknowledge logging and comment changes.}@if(hasProfile(plan.selectedRule)||hasProfile(plan.after)){ I acknowledge this exact native profile selector.} @if(operation==='delete'){I agree to remove this exact rule.}</label>
         <div class="action-row"><button type="button" class="button primary" (click)="apply()" [disabled]="!acknowledged()||busy()||previewRemaining()===0||reviewShown()!==plan.changeId">{{operation==='delete'?'Delete with rollback':'Apply with rollback'}}</button></div>
       </div>}
       </div>

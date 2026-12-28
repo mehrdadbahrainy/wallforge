@@ -1,5 +1,5 @@
 // Loaded only for authoritative inventory reads; pending recovery stays synchronous/eager.
-import { RuleCapabilities, RuleSnapshot, NativeProtocol, nativeProtocols, qualifiedVersion, ipv4Only, selector, validNormalizedRule, editableRule, portless, hasPortSets, selectorText, validInterface, ruleDirection, ruleInterface, LifecycleReview, validBindings, FirewallRule, sameRule, validRouteLink, routeFamily, hasAnnotations, annotationFields } from './firewall-rules-view';
+import { RuleCapabilities, RuleSnapshot, NativeProtocol, nativeProtocols, qualifiedVersion, ipv4Only, selector, validNormalizedRule, editableRule, portless, hasPortSets, selectorText, validInterface, ruleDirection, ruleInterface, LifecycleReview, validBindings, FirewallRule, sameRule, validRouteLink, routeFamily, hasAnnotations, annotationFields, hasProfile, profileReview } from './firewall-rules-view';
 export function validCapabilities(v:unknown):v is RuleCapabilities{
   if(!v||typeof v!=='object')return false;
   const c=v as RuleCapabilities;
@@ -7,7 +7,7 @@ export function validCapabilities(v:unknown):v is RuleCapabilities{
      c.expandedAvailable!==(c.observedUfwVersion===qualifiedVersion)||c.direction!=='in'||!Array.isArray(c.actions)||c.actions.length!==3||c.actions[0]!=='allow'||c.actions[1]!=='deny'||c.actions[2]!=='reject'||
      !Array.isArray(c.broadPortlessProtected)||c.broadPortlessProtected.length!==3||c.broadPortlessProtected[0]!=='any'||c.broadPortlessProtected[1]!=='tcp'||c.broadPortlessProtected[2]!=='udp'||typeof c.warning!=='string'||c.warning.length>1024||
      !Array.isArray(c.protocols)||c.protocols.length!==nativeProtocols.length||
-     c.portSelectors!==undefined&&!validPortSelectors(c.portSelectors,c.expandedAvailable)||c.directionSelectors!==undefined&&(!validDirectionSelectors(c.directionSelectors,c.expandedAvailable)||c.directionSelectors.available&&!c.portSelectors?.available)||!validRouteCapability(c)||!validAnnotationCapability(c))return false;
+     c.portSelectors!==undefined&&!validPortSelectors(c.portSelectors,c.expandedAvailable)||c.directionSelectors!==undefined&&(!validDirectionSelectors(c.directionSelectors,c.expandedAvailable)||c.directionSelectors.available&&!c.portSelectors?.available)||!validRouteCapability(c)||!validAnnotationCapability(c)||!validProfileCapability(c))return false;
   const seen=new Set<NativeProtocol>();
   for(const p of c.protocols){
     if(!p||!nativeProtocols.includes(p.protocol)||seen.has(p.protocol)||!Array.isArray(p.families)||p.families.length!==(ipv4Only(p.protocol)?1:2)||p.families[0]!==4||!ipv4Only(p.protocol)&&p.families[1]!==6||
@@ -15,6 +15,10 @@ export function validCapabilities(v:unknown):v is RuleCapabilities{
     seen.add(p.protocol);
   }
   return true;
+}
+function validProfileCapability(c:RuleCapabilities):boolean{
+ const p=c.applicationProfileSelectors;if(p===undefined)return true;
+ return !!p&&Object.keys(p).length===9&&typeof p.available==='boolean'&&(p.catalogSha256===null||digest(p.catalogSha256))&&(!p.available||c.expandedAvailable&&c.routeSelectors?.reloadPolicyQualified===true&&digest(p.catalogSha256))&&JSON.stringify(p.directions)==='["in"]'&&JSON.stringify(p.protocols)==='["tcp","udp"]'&&p.singleDestinationPort===true&&p.requiresExplicitNetworks===true&&p.requiresDefinitionDigest===true&&p.requiresSourceDigest===true&&p.profileDefinitionWrites===false;
 }
 function validAnnotationCapability(c:RuleCapabilities):boolean{
  const a=c.annotationSelectors;if(a===undefined)return true;
@@ -72,11 +76,14 @@ export function validRuleSnapshot(value:unknown):value is RuleSnapshot{
     }else if(r.manageable||r.direction!==undefined&&(r.direction!==null||r.interface!==null))return false;
     if(r.enabled){if(r.position!==positions.size+1)return false;positions.add(r.position);}else if(!r.rule)return false;seen.add(r.identity);
   }
+  const cap=s.ruleCapabilities;
+  if(s.rules.some(r=>r.enabled&&hasProfile(r.rule))&&(cap?.annotationSelectors?.available||cap?.routeSelectors?.available))return false;
+  if(s.rules.some(r=>r.enabled&&(hasAnnotations(r.rule)||r.direction==='route'))&&cap?.applicationProfileSelectors?.available)return false;
   return true;
 }
 
 // The already lazy inventory module compares exact preview binding to the UI-observed
 // name/index, including both selected and resulting interfaces after a replacement.
 export function previewBindingsMatch(p:LifecycleReview,cap:RuleCapabilities|undefined,selected?:FirewallRule|null):boolean{
- return (!selected||!selected.direction&&!p.resultRule?.direction&&!hasAnnotations(selected)&&!hasAnnotations(p.resultRule)||sameRule(selected,p.selectedRule))&&validBindings(p)&&(p.routeBindings??[]).every(b=>cap?.routeSelectors?.liveReloadQualified===true&&b.reloadPolicyDigest===cap.routeSelectors.reloadPolicyDigest&&[b.inputInterface,b.outputInterface].every(n=>routeFamily(cap,b.family)?.eligibleInterfaces.some(i=>i.name===n&&i.index===p.interfaceBindings?.[n])))&&Object.entries(p.interfaceBindings??{}).every(([name,index])=>cap?.directionSelectors?.interfaceAvailable===true&&cap.directionSelectors.interfaces.some(i=>i.name===name&&i.index===index));
+ return (!selected||!selected.direction&&!p.resultRule?.direction&&!hasAnnotations(selected)&&!hasAnnotations(p.resultRule)&&!hasProfile(selected)&&!hasProfile(p.resultRule)||sameRule(selected,p.selectedRule))&&validBindings(p)&&(p.routeBindings??[]).every(b=>cap?.routeSelectors?.liveReloadQualified===true&&b.reloadPolicyDigest===cap.routeSelectors.reloadPolicyDigest&&[b.inputInterface,b.outputInterface].every(n=>routeFamily(cap,b.family)?.eligibleInterfaces.some(i=>i.name===n&&i.index===p.interfaceBindings?.[n])))&&Object.entries(p.interfaceBindings??{}).every(([name,index])=>cap?.directionSelectors?.interfaceAvailable===true&&cap.directionSelectors.interfaces.some(i=>i.name===name&&i.index===index));
 }
