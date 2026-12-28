@@ -3,7 +3,7 @@
 This combined experimental branch retains the independently qualified and
 owner-installed 0.3.8 P2A direction/interface source (#84), its evidence (#86),
 and the independent #81 session implementation. Exact combined qualification
-remains mandatory; prior evidence applies only to its original artifact.
+was mandatory and now passed native Ubuntu, strict comparison and authored coverage on exact 7e7b8a0. Fresh Windows acceptance remains outstanding while the owner's PC is offline; prior evidence applies only to its original artifact. [Exact qualification](LOCAL_CANDIDATE_0.3.9.md).
 No public release, main merge, migration, production use or replacement of
 the current local lab is authorized merely by building this draft.
 
@@ -93,8 +93,7 @@ PAM real integration separately checks active account lock/expiry, renewal,
 CSRF and unavailable broker recovery. The prior native test now demonstrates
 API 401 plus the independent root agent locked-account guard directly; existing
 reboot and performance fixtures assert invalidated cookies after API restart
-and sign in again before their unchanged measurement warmup/gates. Qualification is pending until the exact artifact, native/Windows and
-independent review evidence is available. #7/#11/#17 remain open.
+and sign in again before their unchanged measurement warmup/gates. Exact full native/strict/coverage and scoped independent review are complete; fresh Windows acceptance remains pending. [Exact evidence](LOCAL_CANDIDATE_0.3.9.md). #7/#11/#17 remain open.
 
 
 ### Native resource regression investigation (candidate 0c8044a)

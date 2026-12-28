@@ -1,8 +1,8 @@
 # Changelog
 
-## [Development — unpublished experimental 0.3.9 P2A and session candidate]
+## [Native/strict/coverage verified — unpublished experimental 0.3.9 P2A and session candidate]
 
-- Session improvement #81: server-authoritative 20-minute idle renewal, explicit Continue above an open action dialog, 8-hour absolute cap, bounded trusted input, no passive extension, account lock/revocation, CSRF, cross-tab authoritative verification and independent rollback. Includes accepted 0.3.8 P2A; combined qualification pending. [Scope and gates](docs/SESSION_IDLE_CANDIDATE.md).
+- Session improvement #81: server-authoritative 20-minute idle renewal, explicit Continue above an open action dialog, 8-hour absolute cap, bounded trusted input, no passive extension, account lock/revocation, CSRF, cross-tab authoritative verification and independent rollback. Includes accepted 0.3.8 P2A; exact native includes both genuine 20-minute paths, actual old-cookie 401 and independent host rollback. Strict comparison 3/3 and authored coverage passed. Fresh Windows acceptance pending while offline; 0.3.8 sole active. [Exact evidence](docs/LOCAL_CANDIDATE_0.3.9.md) · [Scope and gates](docs/SESSION_IDLE_CANDIDATE.md).
 
 ## [Locally and natively verified — unpublished experimental 0.3.8 P2A host direction and interface]
 
