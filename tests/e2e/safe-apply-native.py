@@ -280,6 +280,161 @@ def application_profiles_acceptance(admin,viewer,baseline):
     assert snapshot()==baseline and live()==original_live and config()==original_config and not JOURNAL.exists() and not DISABLED.exists()
 
 
+def o1_order_research(admin,baseline):
+    """Disposable research only: direct native CLI, NOT a WallForge move API.
+
+    Intentionally demonstrate the intermediate loss of an otherwise allowed
+    packet path, then actual independent root recovery from full/partial order
+    changes. No product mutation method or unsupported external edit permission.
+    """
+    assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and os.geteuid()==0 and socket.gethostname()=='wf-native'
+    assert system('systemd-detect-virt',check=False).returncode==0 and not JOURNAL.exists() and not DISABLED.exists()
+    assert system('dpkg-query','-W','-f=${Version}','ufw').stdout=='0.36.2-6'
+    config_paths=[pathlib.Path(p) for p in ('/etc/default/ufw','/etc/ufw/ufw.conf','/etc/ufw/sysctl.conf')]
+    def files():return tuple((p.read_bytes(),p.stat().st_mode,p.stat().st_uid,p.stat().st_gid) for p in [*RULEFILES,*config_paths])
+    def kernel():return {f:system('iptables' if f==4 else 'ip6tables','-S').stdout.splitlines() for f in (4,6)}
+    def ufw(*args):return system('ufw',*args,env={**os.environ,'LC_ALL':'C'})
+    def numbered():
+        rows=[];lines=ufw('status','numbered').stdout.splitlines();assert lines[0]=='Status: active'
+        for line in lines[1:]:
+            if match:=re.fullmatch(r'\[\s*(\d+)\]\s*(.*)',line):
+                assert int(match[1])==len(rows)+1;rows.append(match[2].rstrip())
+        return rows
+    def cli(port,f):
+        r=rule(port,f)
+        return ('allow','in','proto','tcp','from',r['source'],'to',r['destination'],'port',str(port))
+    def packet(f,port,expected):assert probe(f,port,expected=expected),(f,port,expected)
+    def unique_index(rows,item):
+        assert rows.count(item)==1,(item,rows);return rows.index(item)
+    initial_files,initial_kernel,initial_numbered=files(),kernel(),numbered()
+    for f in (4,6):
+        for port in (18080,18081,18082):packet(f,port,False)
+    # Four typed fixture rules use the existing preview/apply/confirm path,
+    # with each family pair adjacent and no protected/unknown/cross-chain row.
+    for f in (4,6):
+        for port in (18080,18081):admin.change('confirm',begin(admin,rule(port,f)))
+    inventory=admin.call('/api/host/firewall/rules')['rules'];original_rows=numbered();original_kernel=kernel();original_files=files()
+    text={};body={}
+    for f in (4,6):
+        for port in (18080,18081):
+            selected=[x for x in inventory if x['rule']==rule(port,f)]
+            assert len(selected)==1 and selected[0]['enabled'] and selected[0]['manageable'] and not selected[0]['protected']
+            index=selected[0]['position'];text[f,port]=original_rows[index-1]
+            chain='ufw-user-input' if f==4 else 'ufw6-user-input'
+            match=[line for line in original_kernel[f] if line.startswith('-A '+chain+' ') and re.search(r'--dport '+str(port)+r'(?: |$)',line)]
+            assert len(match)==1 and match[0].endswith(' -j ACCEPT');body[f,port]=match[0]
+            packet(f,port,True)
+        assert unique_index(original_rows,text[f,18081])==unique_index(original_rows,text[f,18080])+1
+        assert unique_index(original_kernel[f],body[f,18081])==unique_index(original_kernel[f],body[f,18080])+1
+        packet(f,18082,False)
+    # A duplicate explicit insert does not move an existing rule. Actual vendor
+    # source can create temporary capability chains; this is isolated CI only.
+    for f in (4,6):
+        index=unique_index(original_rows,text[f,18080])+1
+        skipped=ufw('insert',str(index),*cli(18081,f)).stdout
+        assert 'Skipping inserting existing rule' in skipped,(f,skipped)
+        assert numbered()==original_rows and kernel()==original_kernel and files()==original_files
+    evidence('O1 research exact native IPv4/IPv6 existing-rule insert skips, no duplicate reorder, exact preimage unchanged')
+    # Arm the EXISTING genuine Safe Apply root timer from exact A/B preimage
+    # with one separate benign fixture C. No fabricated journal, no move op.
+    # All following external direct edits intentionally violate the product
+    # ordinary no-external-edits contract inside this disposable VM only.
+    pending_id=begin(admin,rule(18082,4));journal_bytes=JOURNAL.read_bytes();journal=json.loads(journal_bytes)
+    assert journal['changeId']==pending_id and journal['operation']=='create' and journal['resultRule']==rule(18082,4) and journal['disabledBefore'] is None
+    assert journal['deadline']>time.monotonic() and journal['before']==admin.pending()['before']
+    rows=numbered();live=kernel();pending_files=files()
+    ctext=[x for x in rows if '18082/tcp' in x];assert len(ctext)==1;ctext=ctext[0]
+    cbody=[x for x in live[4] if x.startswith('-A ufw-user-input ') and re.search(r'--dport 18082(?: |$)',x)]
+    assert len(cbody)==1;cbody=cbody[0]
+    assert [x for x in rows if x!=ctext]==original_rows and [x for x in live[4] if x!=cbody]==original_kernel[4] and live[6]==original_kernel[6]
+    assert pending_files[1:]==original_files[1:];packet(4,18082,True);packet(6,18082,False)
+    def verify(expected_rows,expected_kernel):
+        observed_rows=numbered();observed_kernel=kernel()
+        assert observed_rows==expected_rows,(observed_rows,expected_rows)
+        assert observed_kernel==expected_kernel
+        assert JOURNAL.read_bytes()==journal_bytes and not DISABLED.exists()
+        assert files()[2:]==original_files[2:]  # no global/config edits
+    def remove(f,port,peer):
+        nonlocal rows,live
+        index=unique_index(rows,text[f,port]);chain_index=unique_index(live[f],body[f,port])
+        before_other=files()[1 if f==4 else 0]
+        # Authoritative current numbered position, not a stale original number.
+        ufw('--force','delete',str(index+1))
+        rows=rows[:index]+rows[index+1:]
+        live={**live,f:live[f][:chain_index]+live[f][chain_index+1:]}
+        verify(rows,live);assert files()[1 if f==4 else 0]==before_other
+        # NON-ATOMIC: actual moved allowed path temporarily fails, disjoint
+        # peer remains reachable. This rules out a seamless product reorder.
+        packet(f,port,False);packet(f,peer,True)
+    def insert_before(f,port,anchor,anchor_body):
+        nonlocal rows,live
+        index=unique_index(rows,anchor);chain_index=unique_index(live[f],anchor_body)
+        before_other=files()[1 if f==4 else 0]
+        expected_rows=rows[:index]+[text[f,port]]+rows[index:]
+        expected_live={**live,f:live[f][:chain_index]+[body[f,port]]+live[f][chain_index:]}
+        result=ufw('insert',str(index+1),*cli(port,f)).stdout
+        assert 'Skipping' not in result,(f,port,result)
+        rows,live=expected_rows,expected_live;verify(rows,live)
+        assert files()[1 if f==4 else 0]==before_other
+        packet(f,port,True)
+    def append_ipv6_tail(port):
+        nonlocal rows,live
+        assert rows[-1]==text[6,18080] and live[6].count(body[6,18081])==0
+        before_other=files()[0];index=unique_index(live[6],body[6,18080])+1
+        expected_rows=rows+[text[6,port]];expected_live={**live,6:live[6][:index]+[body[6,port]]+live[6][index:]}
+        result=ufw(*cli(port,6)).stdout;assert 'Skipping' not in result,result
+        rows,live=expected_rows,expected_live;verify(rows,live);assert files()[0]==before_other
+        packet(6,port,True)
+    # IPv4 lower->higher before explicit existing C anchor (not a guessed
+    # end index). IPv6 higher->lower insert, then reverse at true family tail
+    # using append. Verify actual order and unaffected other-family records.
+    remove(4,18080,18081);insert_before(4,18080,ctext,cbody)
+    assert unique_index(rows,text[4,18080])==unique_index(rows,text[4,18081])+1
+    packet(4,18081,True);packet(4,18082,True)
+    remove(6,18081,18080);insert_before(6,18081,text[6,18080],body[6,18080])
+    assert unique_index(rows,text[6,18080])==unique_index(rows,text[6,18081])+1
+    packet(6,18080,True)
+    remove(6,18081,18080);append_ipv6_tail(18081)
+    assert unique_index(rows,text[6,18081])==unique_index(rows,text[6,18080])+1
+    packet(6,18080,True);packet(6,18082,False)
+    evidence('O1 research actual native non-tail IPv4 insert and IPv6 prepend-relative/true-family tail append exact numbered/kernel order; confirmed transient moved-allow drop during delete/insert, disjoint peer remains allowed (NOT atomic)')
+    # Simulate interruption strictly between delete and insert; original IPv4
+    # remains fully reversed, IPv6 is partial, C is still the existing pending
+    # transaction. The REAL independent root timer must restore A/B order,
+    # remove C, and restore both family bytes with API and agent stopped.
+    remove(6,18080,18081)
+    assert JOURNAL.read_bytes()==journal_bytes and time.monotonic()<journal['deadline']-10,'O1 fixture exceeded unshortened pending window'
+    try:
+        system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
+        assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
+        assert system('systemctl','is-active','--quiet','wallforge-api.service',check=False).returncode!=0
+        assert system('systemctl','is-active','--quiet','wallforge-agent.service',check=False).returncode!=0
+        wait_for(lambda:not JOURNAL.exists(),125)
+        assert files()==original_files and numbered()==original_rows and kernel()==original_kernel
+        assert not DISABLED.exists()
+        for f in (4,6):
+            for port in (18080,18081):packet(f,port,True)
+            packet(f,18082,False)
+        audit=[json.loads(line) for line in pathlib.Path('/var/lib/wallforge-agent/audit.ndjson').read_text().splitlines()]
+        events=[x['event'] for x in audit if x.get('changeId')==pending_id]
+        assert events.count('rolled-back')==1 and 'confirmed' not in events and 'confirm-validated' not in events,events
+    finally:system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+    wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
+    assert [re.sub(r'^\[\s*\d+\]\s*','',line) for line in admin.rules()]==original_rows and numbered()==original_rows
+    evidence('O1 research independent real root timer restored exact original A/B bytes, ordered kernel/numbered state and packets after full reorder plus interrupted partial delete; no confirm/replay, API/agent stopped')
+    # Cleanup only the four fixture rules through the existing qualified
+    # product delete/confirm path; never reorder, reset or change host config.
+    for f in (6,4):
+        for port in (18081,18080):
+            selected=[x for x in admin.call('/api/host/firewall/rules')['rules'] if x['rule']==rule(port,f)]
+            assert len(selected)==1 and selected[0]['manageable'] and not selected[0]['protected']
+            plan=admin.preview(None,'delete',selected[0]['position']);admin.change('apply',plan['changeId']);admin.change('confirm',plan['changeId'])
+    assert snapshot()==baseline and files()==initial_files and numbered()==initial_numbered and kernel()==initial_kernel and not JOURNAL.exists() and not DISABLED.exists()
+    for f in (4,6):
+        for port in (18080,18081,18082):packet(f,port,False)
+    evidence('O1 test-only fixture cleanup exact original native state; no product reorder capability')
+
+
 def expanded_protocol_acceptance(admin,baseline):
     # Only disposable isolated native fixture. No framework/profile/global policy changes.
     caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
@@ -1264,6 +1419,7 @@ def setup_and_validate():
         evidence('protected ports, protected rule and invalid input rejected without mutation')
         status_details_acceptance(admin,viewer,before)
         application_profiles_acceptance(admin,viewer,before)
+        o1_order_research(admin,before)
         # External UFW edits deliberately use fixed benign disposable test ports.
         # This explicit-source IPv6 projection may omit (v6) beside its port.
         system('ufw','allow','in','proto','tcp','from','2001:db8:31::2','to','::/0','port','18092')
