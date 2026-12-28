@@ -15,9 +15,9 @@ interface Pending extends LifecycleReview { pending: boolean; changeId?: string;
 const emptyRule = (): FirewallRule => ({ family:4, action:'allow', protocol:'tcp', source:'0.0.0.0/0', destination:'0.0.0.0/0', portStart:443, portEnd:443 });
 // A mismatched apply response cannot become confirmable by rereading a stripped journal.
 // Keep recovery-only status across view destruction until the host reports no pending change.
-let recoveryOnly=false;
-function recoveryFlag(value:boolean):void{recoveryOnly=value;try{sessionStorage.setItem('wf-recovery-only',value?'1':'');}catch{}}
-try{recoveryOnly=sessionStorage.getItem('wf-recovery-only')==='1';}catch{recoveryOnly=true;}
+let recoveryOnly=false,annotationExpected=false;
+function recoveryFlag(value:boolean,deny=value):void{annotationExpected=value;recoveryOnly=deny;try{sessionStorage.setItem('wf-recovery-only',value?'1':'');}catch{}}
+try{annotationExpected=recoveryOnly=sessionStorage.getItem('wf-recovery-only')==='1';}catch{recoveryOnly=true;}
 const annotatedReview=(p:LifecycleReview)=>hasAnnotations(p.selectedRule)||hasAnnotations(p.resultRule);
 function exactJournal(a:LifecycleReview,result:FirewallRule|null|undefined,b:LifecycleReview):boolean{
  return validLifecycle(b)&&bindingsText(a)===bindingsText(b)&&a.operation===b.operation&&a.logicalPosition===b.logicalPosition&&(a.selectedRule?sameRule(a.selectedRule,b.selectedRule):b.selectedRule===null)&&(result?sameRule(result,b.resultRule):b.resultRule===null);
@@ -50,7 +50,7 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     }
   }
   ngOnInit():void{
-    this.initialized=true;
+    recoveryOnly||=annotationExpected;this.initialized=true;
     if(this.readOnly()){void this.refreshRules();return;}
     void this.refreshPending();
     this.timer=setInterval(()=>{this.now.set(Date.now());if(this.pending()?.pending&&this.remaining()===0&&this.now()-this.lastRefresh>5000)void this.refreshPending();},1000);
@@ -98,7 +98,7 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     if(this.readOnly()||this.busy()||this.rowsLoading()||this.destroyed)return;
     this.lastRefresh=Date.now();this.busy.set(true);
     try{const p=await firstValueFrom(this.http.get<Pending>('/api/host/firewall/changes/pending'));if(this.destroyed)return;
-      const previous=this.pending();if(p.pending&&previous&&previous.changeId===p.changeId&&annotatedReview(previous)&&!exactJournal(previous,previous.resultRule,p))recoveryFlag(true);this.pending.set(p);if(p.pending===false)recoveryFlag(false);this.available.set(!recoveryOnly);this.error.set('');
+      const previous=this.pending();if(p.pending&&previous&&previous.changeId===p.changeId&&annotatedReview(previous)&&!exactJournal(previous,previous.resultRule,p))recoveryFlag(true);this.pending.set(p);if(p.pending===false)recoveryFlag(false);else if(p.pending&&annotatedReview(p)&&validLifecycle(p))recoveryFlag(true,recoveryOnly);this.available.set(!recoveryOnly);this.error.set('');
       if(previous?.changeId!==p.changeId)this.verified.set(false);
       if(p.pending){this.rows.set(null);this.closeEditor(false);if(!previous?.pending)this.openPending();}
       if(previous?.pending&&!p.pending){this.modalVisible.set(false);this.focusNext='table';this.resolution.set('The host reports no pending firewall change. Review the refreshed rules and audit history to establish the outcome.');this.changed.emit();}
@@ -119,13 +119,13 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     finally{this.busy.set(false);}
     if(!this.destroyed&&!this.rows()&&(isRow||this.operation==='create'))await this.refreshRules();
   }
-  async apply():Promise<void>{const p=this.preview();if(!p||this.reviewShown()!==p.changeId||!this.acknowledged()||!this.canEdit()||this.previewRemaining()===0)return;this.verified.set(false);await this.perform('apply',p.changeId);}
+  async apply():Promise<void>{const p=this.preview();if(!p||this.reviewShown()!==p.changeId||!this.acknowledged()||!this.canEdit()||this.previewRemaining()===0)return;if(hasAnnotations(p.after)||hasAnnotations(p.selectedRule))recoveryFlag(true,recoveryOnly);this.verified.set(false);await this.perform('apply',p.changeId);}
   async confirm():Promise<void>{const p=this.pending();if(this.readOnly()||!this.available()||p?.actor!==this.actor()||!p.changeId||!validLifecycle(p)||!this.verified()||this.remaining()===0||this.busy())return;await this.perform('confirm',p.changeId);}
   async rollback():Promise<void>{const id=this.pending()?.changeId;if(this.readOnly()||!id||this.busy())return;await this.perform('rollback',id);}
   private async perform(operation:string,changeId:string):Promise<void>{
     this.busy.set(true);this.error.set('');let failed=false;
     try{const p=await this.post<Pending>(operation,{changeId});if(!this.destroyed){const plan=this.preview();if(operation==='apply'&&plan&&(plan.after?.direction||plan.selectedRule?.direction||hasAnnotations(plan.after)||hasAnnotations(plan.selectedRule))&&(!validLifecycle(p)||bindingsText(p)!==bindingsText(plan)||(plan.after&&!sameRule(plan.after,p.resultRule))||((plan.after?.direction==='route'||plan.selectedRule?.direction==='route'||hasAnnotations(plan.after)||hasAnnotations(plan.selectedRule))&&!exactJournal(plan,plan.after,p)))){recoveryFlag(true);this.available.set(false);this.error.set('Pending scope could not be verified. Check pending change or roll back.');}if(operation!=='apply'&&p.pending===false){recoveryFlag(false);this.available.set(true);}this.pending.set(p);this.closeEditor(false);this.modalVisible.set(p.pending);this.verified.set(false);this.rows.set(null);this.focusNext=p.pending?'pending':'table';this.changed.emit();}}
-    catch(e){failed=true;this.closeEditor(false);this.showError(e);}finally{this.busy.set(false);}
+    catch(e){failed=true;if(operation==='apply'&&annotationExpected)recoveryFlag(true);this.closeEditor(false);this.showError(e);}finally{this.busy.set(false);}
     if(failed&&!this.destroyed){const warning=this.error();await this.refreshPending();if(!this.destroyed)this.error.set(warning);}
     else if(!this.destroyed&&!this.pending()?.pending)await this.refreshRules();
   }

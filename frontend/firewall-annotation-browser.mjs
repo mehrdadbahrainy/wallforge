@@ -62,6 +62,7 @@ try{
    else if(plan.operation==='delete'||plan.operation==='rule-discard')rows.splice(pos,1);else rows[pos].enabled=plan.operation==='rule-enable';
    rev++;
    pending={previous,state:{pending:true,operation:plan.operation,selectedRule:plan.selectedRule,resultRule:plan.after,logicalPosition:plan.logicalPosition,desiredTransition:plan.desiredTransition,actor:'fixture',changeId:plan.changeId,deadlineUtc:Date.now()/1000+90,protectedPorts:[22,5443],interfaceBindings:plan.interfaceBindings,routeBindings:plan.routeBindings,before,after:raw()}};
+   if(bad==='lostApply'){bad='strippedPending';return route.abort('failed');}
    return reply(200,bad==='pending'?{...pending.state,resultRule:{...pending.state.resultRule,comment:undefined}}:bad==='strippedPending'?{...pending.state,selectedRule:fixture.base,resultRule:fixture.base}:pending.state);
   }
   if(path.endsWith('/rollback')){rows=pending.previous;rev++;pending=null;return reply(200,{pending:false});}
@@ -106,15 +107,31 @@ try{
  await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);assert.equal(await modal.getByLabel(/verified external connectivity/).isEnabled(),false);
  await modal.getByRole('button',{name:'Close review',exact:true}).click();await button('Overview').click();await button('Firewall').click();await page.getByText(/Confirmation pending/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);
  await page.reload();await button('Firewall').click();await page.getByText(/Confirmation pending/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);
- await page.addInitScript(()=>{const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){if(key==='wf-recovery-only')throw Error('Storage unavailable');return read.call(this,key);};});
+ await page.addInitScript(()=>{if(window.name!=='wf-storage-block')return;window.name='';const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){if(key==='wf-recovery-only')throw Error('Storage unavailable');return read.call(this,key);};});await page.evaluate(()=>window.name='wf-storage-block');
  await page.reload();await button('Firewall').click();await page.getByText(/Confirmation pending/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);
  bad='';const exactRead=page.waitForResponse(r=>r.url().endsWith('/changes/pending'));await modal.getByRole('button',{name:'Check pending change',exact:true}).click();assert.equal((await exactRead).status(),200);
  // Deliberately recovery-only even after a correct response: explicit rollback.
- await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();
+ await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();await page.reload();await button('Firewall').click();await ready();
  // A valid annotated apply may also be corrupted only on a later GET.
  await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');
  await preview();await apply();bad='strippedPending';const late=page.waitForResponse(r=>r.url().endsWith('/changes/pending'));await modal.getByRole('button',{name:'Check pending change',exact:true}).click();assert.equal((await late).status(),200);
  await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();bad='';
+ // Valid apply, no prior corrupted response: a remount/reload must not
+ // lose the annotated expectation before the first stripped GET.
+ for(const remount of ['view','reload']){
+   await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');
+   await preview();await apply();assert.equal(await page.evaluate(()=>sessionStorage.getItem('wf-recovery-only')),'1');bad='strippedPending';await modal.getByRole('button',{name:'Close review',exact:true}).click();
+   if(remount==='view'){await button('Overview').click();await button('Firewall').click();}else{await page.reload();await button('Firewall').click();}
+   await page.getByText(/Confirmation pending/).waitFor();await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();bad='';
+ }
+ // Lost HTTP reply after the host applies: subsequent stripped GET cannot
+ // authorize, and the actual apply POST must not be replayed.
+ await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');
+ await preview();const appliesBefore=posts.filter(p=>p.path.endsWith('/apply')).length;bad='lostApply';
+ await button('Apply with rollback').waitFor();await modal.getByLabel(/understand the risks/).check();await button('Apply with rollback').click();
+ await page.getByRole('heading',{name:'Session verification required'}).waitFor();await button('Retry session check').click();await button('Firewall').click();await page.getByText(/Confirmation pending/).waitFor();
+ await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);
+ assert.equal(posts.filter(p=>p.path.endsWith('/apply')).length,appliesBefore+1);await rollback();bad='';
  // Unknown/missing operation on a refreshed pending GET must never become confirmable.
  await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');
  await preview();await apply();
