@@ -537,9 +537,9 @@ def single_profile_rule_acceptance(admin,baseline,admin_password):
             desired_before=json.loads(DISABLED.read_bytes())
             assert len(desired_before['disabled'])==1 and desired_before['disabled'][0]['rule']==saved
             cid=begin(admin,active);admin.change('confirm',cid)
-            # A legitimate active mutation rebinds the fingerprint, and may
-            # shift the logical position. The stored identity and rule must
-            # survive; only the rejected operations must be byte-exact no-ops.
+            # Both rules are IPv4; create appends after all existing rules
+            # of that family, including the disabled row. Its fingerprint
+            # rebinds but its identity, rule and logical position stay exact.
             desired=DISABLED.read_bytes();desired_mixed=json.loads(desired)
             assert desired_mixed['version']==desired_before['version']==1
             assert desired_mixed['activeFingerprint']!=desired_before['activeFingerprint']
@@ -549,6 +549,9 @@ def single_profile_rule_acceptance(admin,baseline,admin_password):
             inv=admin.call('/api/host/firewall/rules')
             disabled=next(x for x in inv['rules'] if x['rule']==saved and not x['enabled'])
             assert not disabled['manageable']
+            assert desired_mixed['disabled'][0]['position']==desired_before['disabled'][0]['position']==disabled['logicalPosition']
+            opposite=next(x for x in inv['rules'] if x['rule']==active and x['enabled'])
+            assert opposite['logicalPosition']==disabled['logicalPosition']+1
             mixed_files=snapshot();mixed_live=live()
             for op in ('rule-enable','rule-discard'):
                 admin.call(PREFIX+'preview',dict(operation=op,index=None,rule=None,snapshot=inv['snapshot'],identity=disabled['identity']),status=409)
