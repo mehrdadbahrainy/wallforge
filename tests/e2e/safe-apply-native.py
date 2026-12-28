@@ -358,7 +358,11 @@ def single_profile_rule_acceptance(admin,baseline):
             assert live()==old_after_live
             for path,data in zip(RULEFILES,old_after_files):path.write_bytes(data)
             assert [p.read_bytes() for p in RULEFILES]==old_after_files
-            admin.change('confirm',cid,status=409);assert JOURNAL.exists()
+            deadline=json.loads(JOURNAL.read_text())['deadline']
+            assert time.monotonic()<deadline,'Sticky confirm test must precede actual pending deadline.'
+            error=admin.change('confirm',cid,status=409)
+            assert error['error']=='Application profile recovery required; confirmation refused while journal is retained.',error
+            assert time.monotonic()<deadline and JOURNAL.exists()
             admin.change('rollback',cid,status=409);assert snapshot()==baseline and live()==old_after_live
             # Console-only exact canonical durable rule-derived remediation;
             # no claim about arbitrary external earlier/live-only chains.
