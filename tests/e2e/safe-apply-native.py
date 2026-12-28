@@ -1087,6 +1087,29 @@ def annotation_acceptance(admin,baseline):
         admin.preview(dict(rule(),logMode='log',comment='Fixture 1'),status=409)
         assert not JOURNAL.exists() and snapshot()==baseline
     finally:system(direct[0],'-D',*direct[2:])
+    # A bare RETURN is not safely distinguishable from a global-off sentinel
+    # without exact global policy qualification. On low, even an apparently
+    # harmless direct RETURN (including duplicates) must block regular preview.
+    bare=['iptables','-A','ufw-user-logging-input','-j','RETURN']
+    system(*bare);system(*bare)
+    try:
+        admin.preview(rule(18081),status=409)
+        admin.preview(dict(rule(),logMode='log',comment='Fixture 1'),status=409)
+        assert not JOURNAL.exists() and snapshot()==baseline
+        assert system('iptables','-S','ufw-user-logging-input').stdout.count('-A ufw-user-logging-input -j RETURN')==2
+    finally:
+        system(bare[0],'-D',*bare[2:]);system(bare[0],'-D',*bare[2:])
+    # Plain legacy pending mutation also cannot erase a newly inserted
+    # bare RETURN in either the automatic or explicit recovery path.
+    cid=begin(admin,rule(18081))
+    system(*bare)
+    try:
+        admin.change('rollback',cid,status=409)
+        assert JOURNAL.exists() and snapshot()==baseline
+        assert '-A ufw-user-logging-input -j RETURN' in system('iptables','-S','ufw-user-logging-input').stdout
+    finally:system(bare[0],'-D',*bare[2:])
+    admin.change('rollback',cid)
+    assert snapshot()==baseline and owned()==original and not JOURNAL.exists()
     # Pre-existing loglevel change (disk only) fails closed; no global policy write.
     config=pathlib.Path('/etc/ufw/ufw.conf');config_bytes=config.read_bytes();assert b'LOGLEVEL=low' in config_bytes
     try:

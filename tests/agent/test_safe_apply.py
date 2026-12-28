@@ -198,10 +198,14 @@ class AuthoritativeTupleTests(unittest.TestCase):
         self.assertEqual(len(chains['ufw-user-logging-input']),2)
         for drift in (output+'\n-A ufw-user-logging-input -j RETURN',output.replace(' --ctstate NEW',' --ctstate ESTABLISHED'),
                       output.replace(bodies[3].replace('-p tcp --dport','-p tcp -m tcp --dport'),''),
-                      output+'\n-A unknown -j ufw-user-logging-input'):
+                      output+'\n-A unknown -j ufw-user-logging-input',output+'\n-A unknown -g ufw-user-logging-input',
+                      output.replace('-m conntrack --ctstate NEW -m limit --limit 3/min --limit-burst 10','-m limit --limit 3/min --limit-burst 10 -m conntrack --ctstate NEW')):
             with self.assertRaises(a.Rejected):a.annotation_host_snapshot(4,drift,entries,snap)
         self.assertTrue(a.overlaps(base,r))
-        self.assertEqual(a.owned_logging_chains(4,'-A ufw-user-logging-input -j RETURN',ignore_global_off=True),[])
+        self.assertEqual(a.owned_logging_chains(4,'-A ufw-user-logging-input -j RETURN'),['-A ufw-user-logging-input -j RETURN'])
+        self.assertEqual(len(a.owned_logging_chains(4,'-A ufw-user-logging-input -j RETURN\n-A ufw-user-logging-input -j RETURN')),2)
+        self.assertEqual(a.owned_logging_chains(4,'-A external -g ufw-user-logging-input'),['-A external -g ufw-user-logging-input'])
+        self.assertTrue(a.Backend.has_annotations(self.config(['-I ufw-user-logging-input -j RETURN'],[])))
 
     def test_route_snapshot_opaque_reference_and_live_body_order(self):
         v4=['### tuple ### route:allow tcp 18080 198.19.0.2/32 23000:23002 198.18.0.2/32 in_eth0!out_wf-other',

@@ -706,25 +706,21 @@ def annotation_references(snapshot):
                 re.match(r'^###\s+tuple\s+###\s',line) and re.search(r'\scomment\s*=',line)):
                 return True
             if line and not line.startswith(('#',':')) and re.search(r'(?<![A-Za-z0-9_-])ufw6?-user-logging-(?:input|output|forward)(?![A-Za-z0-9_-])',line):
-                # Native logging-off sentinel is global state, not a per-rule
-                # logging entry. Actual guarded mode still rejects it.
-                if re.fullmatch(r'-I ufw6?-user-logging-(?:input|output|forward) -j RETURN',line):continue
                 return True
     return False
 
 
-def owned_logging_chains(family,output,ignore_global_off=False):
+def owned_logging_chains(family,output):
     prefix='ufw' if family==4 else 'ufw6'
     names={prefix+'-user-logging-'+d for d in ('input','output','forward')}
     return [line for line in output.splitlines() if '-user-logging-' in line and (tokens:=shlex.split(line,comments=False)) and
             tokens[0] in ('-A','--append') and len(tokens)>1 and
-            (tokens[1] in names or any(tokens[i]=='-j' and tokens[i+1] in names for i in range(2,len(tokens)-1))) and
-            not (ignore_global_off and len(tokens)==4 and tokens[1] in names and tokens[2:]==['-j','RETURN'])]
+            (tokens[1] in names or any(tokens[i] in ('-j','-g','--jump','--goto') and tokens[i+1] in names for i in range(2,len(tokens)-1)))]
 
 
 def canonical_host_body(family,tokens):
-    """Compare exact match options and modules independent of kernel printing
-    order, retaining the ordering between every actual rule in a chain."""
+    """Compare exact match options, retaining match-module order (notably
+    NEW before stateful rate limit) and every actual rule's chain order."""
     require(tokens[0]=='-A' and len(tokens)>=4 and len(tokens)%2==0,'Unsupported owned host rule body.')
     options={};modules=[]
     allowed={'-s','-d','-i','-o','-p','--sport','--dport','--sports','--dports','-j','--reject-with','--ctstate','--limit','--limit-burst','--log-prefix'}
@@ -742,7 +738,7 @@ def canonical_host_body(family,tokens):
         modules.remove(proto)
     if options.get('-j')=='REJECT' and proto!='tcp' and options.get('--reject-with')==('icmp-port-unreachable' if family==4 else 'icmp6-port-unreachable'):
         del options['--reject-with']
-    return [tokens[1],sorted(options.items()),sorted(modules)]
+    return [tokens[1],sorted(options.items()),modules]
 
 
 def annotation_host_snapshot(family,output,entries,snapshot):
@@ -965,7 +961,7 @@ class Backend:
     def has_live_routed_rules(self):
         for binary in ('/usr/sbin/iptables','/usr/sbin/ip6tables'):
             output=run_fixed(binary,['-S'],timeout=5)
-            if has_live_owned_route_entries(output) or owned_logging_chains(4 if binary.endswith('/iptables') else 6,output,ignore_global_off=True):return True
+            if has_live_owned_route_entries(output) or owned_logging_chains(4 if binary.endswith('/iptables') else 6,output):return True
         return False
 
     def require_no_live_routed_rules(self):
