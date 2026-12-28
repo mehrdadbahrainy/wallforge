@@ -121,7 +121,7 @@ export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterVi
     finally{this.busy.set(false);}
     if(!this.destroyed&&!this.rows()&&(isRow||this.operation==='create'))await this.refreshRules();
   }
-  async apply():Promise<void>{const p=this.preview();if(!p||this.reviewShown()!==p.changeId||!this.acknowledged()||!this.canEdit()||this.previewRemaining()===0)return;if(hasAnnotations(p.after)||hasAnnotations(p.selectedRule)){recoveryFlag(true,recoveryOnly);if(recoveryOnly)this.available.set(false);}this.verified.set(false);await this.perform('apply',p.changeId);}
+  async apply():Promise<void>{const p=this.preview();if(!p||this.reviewShown()!==p.changeId||!this.acknowledged()||!this.canEdit()||this.previewRemaining()===0)return;if(hasAnnotations(p.after)||hasAnnotations(p.selectedRule)){if(!storeMarker(true)){this.invalidate();this.error.set('Recovery marker unavailable. No change applied; retry preview.');return;}annotationExpected=true;}this.verified.set(false);await this.perform('apply',p.changeId);}
   async confirm():Promise<void>{const p=this.pending();if(this.readOnly()||!this.available()||p?.actor!==this.actor()||!p.changeId||!validLifecycle(p)||!this.verified()||this.remaining()===0||this.busy())return;await this.perform('confirm',p.changeId);}
   async rollback():Promise<void>{const id=this.pending()?.changeId;if(this.readOnly()||!id||this.busy())return;await this.perform('rollback',id);}
   private async perform(operation:string,changeId:string):Promise<void>{

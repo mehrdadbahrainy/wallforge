@@ -16,7 +16,6 @@ p{margin-bottom:var(--gap)}
 .topbar,.sidebar{background:var(--shell)}
 .topbar{flex:none;min-height:76px;display:flex;justify-content:space-between;align-items:center;gap:20px;padding:8px 24px;border-bottom:1px solid var(--border)}
 .header-brand,.header-controls,.account{display:flex;align-items:center;min-width:0}
-.header-controls{gap:16px}
 .header-session-note,.account-role,.text-small,.hint,.footer{color:var(--subtle);font-size:.8rem}
 .account-expiry{color:var(--subtle);font-size:.72rem;white-space:nowrap;font-variant-numeric:tabular-nums}
 .account-expiry.session-warning{color:var(--text);font-weight:650}
@@ -86,12 +85,11 @@ input[type=checkbox]{width:18px;height:18px;margin:2px 0 0;flex-shrink:0;accent-
  .app-shell.authenticated .sidebar{min-height:0;overflow:auto}
  .app-shell.authenticated .content{min-height:0;overflow:auto;scrollbar-gutter:stable;scrollbar-color:var(--control) var(--shell);overscroll-behavior:contain;overflow-anchor:none}
 }
-@media(min-width:701px) and (max-width:1050px){.header-context,.header-session-note{display:none}.header-controls{gap:12px}}
+@media(min-width:701px) and (max-width:1050px){.header-context,.header-session-note{display:none}}
 @media(max-width:700px){
  :root{font-size:14px;--pad:16px}
  .topbar{min-height:64px;padding:6px 12px;gap:10px}
  .header-context,.header-session-note,.topbar.authenticated .environment,.nav-heading,.nav-note{display:none}
- .header-controls{gap:8px}
  .topbar .sign-out{margin-left:0;padding:7px 9px}
  .workspace{display:block}
  .sidebar{display:flex;overflow:auto;align-items:stretch;gap:4px;padding:7px 10px;border-right:0;border-bottom:1px solid var(--border)}
@@ -99,7 +97,6 @@ input[type=checkbox]{width:18px;height:18px;margin:2px 0 0;flex-shrink:0;accent-
  .notice{padding:12px 16px}
  .center{padding:24px 16px}.login{padding:24px}
 }
-@media(max-width:360px){.environment{padding:5px 8px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important}}
 
 .session-dialog{color:var(--text);max-height:90dvh}

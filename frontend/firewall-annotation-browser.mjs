@@ -132,12 +132,18 @@ try{
    if(remount==='view'){await button('Overview').click();await button('Firewall').click();}else{await page.reload();await button('Firewall').click();}
    await page.getByText(/Confirmation pending/).waitFor();await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();bad='';
  }
- // Readable get with denied write quota: a valid apply cannot be confirmed
- // when the expectation cannot persist, even after a reload seeing marker 0.
+ // Transient dispatch-only storage write denial: no mutation sent at all.
  await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');await preview();
- await page.evaluate(()=>{const write=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='wf-recovery-only')throw Error('Quota exceeded');return write.call(this,key,value);};window.name='wf-storage-write-block';});
+ await page.evaluate(()=>{const write=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='wf-recovery-only')throw Error('Quota exceeded');return write.call(this,key,value);};});
+ const refusedBefore=posts.filter(p=>p.path.endsWith('/apply')).length;await modal.getByLabel(/understand the risks/).check();await button('Apply with rollback').click();
+ await modal.getByText('Recovery marker unavailable. No change applied; retry preview.').waitFor();assert.equal(posts.filter(p=>p.path.endsWith('/apply')).length,refusedBefore);assert.equal(await page.evaluate(()=>sessionStorage.getItem('wf-recovery-only')),'0');assert.equal(await button('Preview change').isEnabled(),true);
+ // Reload restores writable storage, and no pending mutation exists.
+ await page.reload();await button('Firewall').click();await ready();assert.equal(posts.filter(p=>p.path.endsWith('/apply')).length,refusedBefore);
+ // Existing pending journal with readable marker storage but unavailable
+ // writes at startup must be recovery-only even if the marker is absent.
+ await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');await preview();await apply();
+ await page.evaluate(()=>{sessionStorage.setItem('wf-recovery-only','0');window.name='wf-storage-write-block';});
  await page.addInitScript(()=>{if(window.name!=='wf-storage-write-block')return;window.name='';const write=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='wf-recovery-only')throw Error('Quota exceeded');return write.call(this,key,value);};});
- await apply();assert.equal(await page.evaluate(()=>sessionStorage.getItem('wf-recovery-only')),'0');assert.equal(await button('Confirm change').isEnabled(),false);
  bad='strippedPending';await page.reload();await button('Firewall').click();await page.getByText(/Confirmation pending/).waitFor();await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();bad='';await page.reload();await button('Firewall').click();await ready();
  // Lost HTTP reply after the host applies: subsequent stripped GET cannot
  // authorize, and the actual apply POST must not be replayed.
