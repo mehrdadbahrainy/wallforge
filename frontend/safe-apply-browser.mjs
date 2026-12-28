@@ -20,7 +20,7 @@ try{
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;const body=()=>route.request().postDataJSON();
   const reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token',instance:signed?authenticationFixture.instance:null});
   if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});

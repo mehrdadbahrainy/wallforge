@@ -63,26 +63,26 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
   }
 
   private async renewSession(): Promise<Session> {
-    const revision = this.lifecycle.revision;
+    const revision = this.lifecycle.revision, instance = this.session()?.instance;
     if (!this.csrf) await this.ensureCsrf();
     if (!this.csrf || revision !== this.lifecycle.revision) throw new Error();
-    return firstValueFrom(this.http.post<Session>('/api/auth/renew', {},
+    return firstValueFrom(this.http.post<Session>('/api/auth/renew', {instance},
       {headers: {'X-WallForge-CSRF': this.csrf}, withCredentials:true}).pipe(timeout({first:5000})));
   }
   async ngOnInit(): Promise<void> {
     this.lifecycle.start(() => this.readSession(), () => this.renewSession());
-    await this.ensureCsrf();
     await this.checkSession();
+    if (!this.session()) await this.ensureCsrf();
     this.loading.set(false);
   }
   private async ensureCsrf(): Promise<void> {
     const revision = this.lifecycle.revision;
     this.csrf = '';
     try {
-      const response = await firstValueFrom(this.http.get<{token: string}>('/api/auth/csrf', { withCredentials: true }).pipe(timeout({first:5000})));
+      const response = await firstValueFrom(this.http.get<{token: string; instance: string | null}>('/api/auth/csrf', { withCredentials: true }).pipe(timeout({first:5000})));
       if (revision !== this.lifecycle.revision) return;
       const token = response?.token;
-      if (typeof token !== 'string' || !token.trim()) throw new Error();
+      if (typeof token !== 'string' || !token.trim() || (this.session() && response.instance !== this.session()?.instance)) throw new Error();
       this.csrf = token;
     } catch {
       if (revision === this.lifecycle.revision) this.error.set('Cannot connect to WallForge API over a trusted HTTPS connection.');
@@ -100,8 +100,7 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
       const requestedAt = performance.now();
       const user = await this.readSession();
       if (!this.lifecycle.accept(user, requestedAt)) throw new Error('Invalid session metadata');
-      if (!this.csrf) await this.restoreAccess();
-      else await this.refresh();
+      await this.restoreAccess();
     } catch {
       this.lifecycle.end();
     }
@@ -137,7 +136,7 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
       if (!this.csrf) await this.ensureCsrf();
       if (this.session()?.instance !== instance) return;
       if (!this.csrf) throw new Error();
-      await firstValueFrom(this.http.post('/api/auth/logout', {},
+      await firstValueFrom(this.http.post('/api/auth/logout', {instance},
         { headers: { 'X-WallForge-CSRF': this.csrf }, withCredentials: true }));
     } catch (e) {
       // Never clear a newer identity because an older logout completed.

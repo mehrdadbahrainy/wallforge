@@ -17,7 +17,7 @@ try{
  const entries=unit=>Array.from({length:50},(_,i)=>({timestamp:i===0?'1798380000123456':i===1?'invalid':'1798380001000000',message:i===0?`Unique ${unit} STARTED`:i===2?'<img src=x onerror=alert(1)> '+('long-word'.repeat(100)): `${unit} fixture entry ${i}`}));
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname,method=route.request().method(),reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture'});
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture',instance:signed?authenticationFixture.instance:null});
   if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});

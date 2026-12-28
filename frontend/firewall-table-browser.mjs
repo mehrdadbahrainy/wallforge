@@ -13,7 +13,7 @@ try{
  const raw=base.map(r=>r.raw??`[ ${r.position}] ${r.destinationPort}/tcp ALLOW IN Anywhere`);
  const id='a'.repeat(48);const pendingState=()=>pending?{pending:true,changeId:id,actor:'fixture',deadlineUtc:deadline,protectedPorts:[22,5443],before:raw.slice(0,51),after:raw}:{pending:false};
  await page.route('**/api/**',async route=>{const url=new URL(route.request().url()),path=url.pathname,method=route.request().method(),body=()=>route.request().postDataJSON();const reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture'});
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture',instance:signed?authenticationFixture.instance:null});
   if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});

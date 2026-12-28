@@ -37,7 +37,7 @@ try{
   try{
   if(key&&stressReads)await new Promise(r=>setTimeout(r,80));
   if(key&&readBusy[key]>0){readBusy[key]--;return await reply(409,{error:'Another firewall request is in progress.'});}
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token',instance:signed?authenticationFixture.instance:null});
   if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});

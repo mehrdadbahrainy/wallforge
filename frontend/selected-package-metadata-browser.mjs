@@ -12,7 +12,7 @@ const browser=await chromium.launch({headless:true,...(process.env.WF_LOCAL_CHRO
 try{
  page=await browser.newPage({viewport:{width:1280,height:800}});let signed=false,state='retryable',mutation=0,legacyInstalled=false,legacyRequest=null;
  await page.route('**/api/**',route=>{const p=new URL(route.request().url()).pathname;const reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
-  if(p.endsWith('/csrf'))return reply(200,{token:'fixture'});
+  if(p.endsWith('/csrf'))return reply(200,{token:'fixture',instance:signed?authenticationFixture.instance:null});
   if(p.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture','admin','native');return reply(200,authenticationFixture);}
   if(!signed)return reply(401,{});
   if(p.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));if(p.endsWith('/renew'))return reply(200,authenticationFixture=renewFixtureSession(authenticationFixture));

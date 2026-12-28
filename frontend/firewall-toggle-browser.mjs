@@ -16,7 +16,7 @@ try{
  const transitions={delete:{before:'active',after:'absent'},'rule-disable':{before:'active',after:'disabled'},'rule-enable':{before:'disabled',after:'active'},'rule-discard':{before:'disabled',after:'absent'}};
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname,method=route.request().method(),body=()=>route.request().postDataJSON();const reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture'});if(path.endsWith('/login')){auth=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture',instance:auth?authenticationFixture.instance:null});if(path.endsWith('/login')){auth=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){auth=false;return route.fulfill({status:204});}if(!auth)return reply(401,{});if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));if(path.endsWith('/renew'))return reply(200,authenticationFixture=renewFixtureSession(authenticationFixture));
   if(path.endsWith('/firewall/rules')){assert.equal(method,'GET');if(role!=='admin'||mode!=='native')return reply(403,{error:'Read-only'});if(drift)return reply(409,{error:'Disabled-rule state drift. Local console review required.'});return reply(200,snapshot());}
   if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:raw(),error:null});

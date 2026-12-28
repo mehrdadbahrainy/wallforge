@@ -26,6 +26,10 @@ the current local lab is authorized merely by building this draft.
   recovery obtain a new authenticated CSRF token before exposing host controls;
   missing/malformed tokens fail closed, and explicit renew/logout obtains a
   fresh token when absent without replaying a failed request or crossing identity.
+  The CSRF response and explicit renew/logout carry the same public continuity
+  label, checked against the registry-bound cookie (never an authenticator).
+  An invisible replacement cookie in another tab cannot let a stale tab adopt
+  that lease's token or renew/revoke the replacement lease.
 - Login expiry does not confirm, replay or roll back a server operation
   automatically. Safe Apply's separate root-owned recovery timer still
   enforces the existing deadline, whether a session expires, the browser

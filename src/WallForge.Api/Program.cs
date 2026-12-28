@@ -110,12 +110,16 @@ app.UseAuthorization();
 
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok", version = typeof(DeploymentMode).Assembly.GetName().Version?.ToString(3) ?? "unknown", channel = "local-candidate" }));
 
-app.MapGet("/api/auth/csrf", (HttpContext context, IAntiforgery antiforgery) =>
+app.MapGet("/api/auth/csrf", async (HttpContext context, IAntiforgery antiforgery, SessionRegistry registry) =>
 {
     if (!context.Request.IsHttps) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    // The label describes this request's validated cookie identity, never
+    // authenticates by itself. A stale tab must not accept another lease's CSRF.
+    var ticket = await context.AuthenticateAsync("WallForgeCookie");
+    var lease = registry.Read(context.User, ticket.Properties);
     var tokens = antiforgery.GetAndStoreTokens(context);
     context.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(new { token = tokens.RequestToken });
+    return Results.Ok(new { token = tokens.RequestToken, instance = lease?.Instance });
 }).RequireRateLimiting("csrf");
 
 app.MapPost("/api/auth/login", async (
@@ -156,12 +160,13 @@ session.MapGet("/auth/me", async (HttpContext context, DeploymentMode mode, Sess
     return observed is { } current ? Results.Ok(current.Public((string)context.Items["wallforge-role"]!, mode.Name)) : Results.Unauthorized();
 });
 
-session.MapPost("/auth/renew", async (HttpContext context, IAntiforgery antiforgery, DeploymentMode mode, SessionRegistry registry) =>
+session.MapPost("/auth/renew", async (HttpContext context, SessionActionRequest? input, IAntiforgery antiforgery, DeploymentMode mode, SessionRegistry registry) =>
 {
     if (!await CsrfGuard.ValidAsync(context, antiforgery))
         return Results.BadRequest(new { error = "Invalid request token." });
     var ticket = await context.AuthenticateAsync("WallForgeCookie");
-    if (registry.RenewSnapshot(context.User, ticket.Properties) is not { } renewed) return Results.Unauthorized();
+    if (input?.Instance is not { Length: 32 }) return Results.BadRequest(new { error = "Expected session instance." });
+    if (registry.RenewSnapshot(context.User, ticket.Properties, input.Instance) is not { } renewed) return Results.Unauthorized();
     // Cookie stays bound to its original handle and absolute ticket lifetime.
     await context.SignInAsync("WallForgeCookie", renewed.Lease.Principal(), renewed.Lease.Ticket());
     return Results.Ok(renewed.Public((string)context.Items["wallforge-role"]!, mode.Name));
@@ -170,13 +175,14 @@ session.MapPost("/auth/renew", async (HttpContext context, IAntiforgery antiforg
 // Logout only reduces authority. It requires the same live registry-bound
 // cookie and CSRF, but may revoke its own lease even while the PAM account
 // broker is unavailable. No host endpoint bypasses SessionRoleFilter.
-app.MapPost("/api/auth/logout", async (HttpContext context, IAntiforgery antiforgery, AuditStore audit, SessionRegistry registry) =>
+app.MapPost("/api/auth/logout", async (HttpContext context, SessionActionRequest? input, IAntiforgery antiforgery, AuditStore audit, SessionRegistry registry) =>
 {
     if (!await CsrfGuard.ValidAsync(context, antiforgery))
         return Results.BadRequest(new { error = "Invalid request token." });
     var ticket = await context.AuthenticateAsync("WallForgeCookie");
+    if (input?.Instance is not { Length: 32 }) return Results.BadRequest(new { error = "Expected session instance." });
     var lease = registry.Read(context.User, ticket.Properties);
-    if (lease is null) return Results.Unauthorized();
+    if (lease is null || lease.Instance != input.Instance) return Results.Unauthorized();
     registry.Revoke(context.User, ticket.Properties);
     audit.Record("logout", lease.Name);
     await context.SignOutAsync("WallForgeCookie");
@@ -215,5 +221,6 @@ app.MapFallbackToFile("index.html");
 app.Run();
 
 public sealed record LoginRequest(string UserName, string Password);
+public sealed record SessionActionRequest(string? Instance);
 public sealed record UserSession(string UserName, string Role, string Mode, DateTimeOffset IssuedAtUtc, DateTimeOffset ExpiresAtUtc, DateTimeOffset AbsoluteExpiresAtUtc, DateTimeOffset ServerTimeUtc, string Instance);
 public partial class Program { }

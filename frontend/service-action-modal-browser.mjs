@@ -17,7 +17,7 @@ try{
  const catalog=[{package:'ufw',unit:'ufw.service',installed:'(none)',candidate:'1.0',job:['inactive','success'],metadataState:'ready'},{package:'nginx',unit:'nginx.service',installed:'1.0',candidate:'1.0',job:['inactive','success'],metadataState:'ready'}];
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname,reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token',instance:signed?auth.instance:null});
   if(path.endsWith('/login')){signed=true;auth=fixtureSession('fixture',role,mode);return reply(200,auth);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});

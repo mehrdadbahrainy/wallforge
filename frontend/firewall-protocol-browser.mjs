@@ -20,7 +20,7 @@ try{
  const raw=contracts.raw;
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname, method=route.request().method(),reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture'});if(path.endsWith('/login')){auth=true;session=fixtureSession('fixture','admin','native');return reply(200,session);}
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture',instance:auth?session.instance:null});if(path.endsWith('/login')){auth=true;session=fixtureSession('fixture','admin','native');return reply(200,session);}
   if(path.endsWith('/logout')){auth=false;return route.fulfill({status:204});}if(!auth)return reply(401,{});if(path.endsWith('/me'))return reply(200,refreshFixtureClock(session));if(path.endsWith('/renew'))return reply(200,session=renewFixtureSession(session));
   if(path.endsWith('/firewall/rules'))return reply(200,snapshot());if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:raw,error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});if(path.endsWith('/audit'))return reply(200,[]);

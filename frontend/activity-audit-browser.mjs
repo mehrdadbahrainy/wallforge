@@ -20,7 +20,7 @@ try{
  const known='Another firewall request is in progress.';
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname,reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-only'});
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-only',instance:signed?auth.instance:null});
   if(path.endsWith('/login')){signed=true;auth=fixtureSession('fixture','admin','native');return reply(200,auth);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});

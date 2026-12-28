@@ -19,15 +19,15 @@ try{
  await ctx.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   const reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
-  if(path.endsWith('/csrf'))return signed&&badAuthCsrf?reply(503,{}):reply(200,{token:signed?'fixture-only':'anonymous-fixture'});
+  if(path.endsWith('/csrf'))return signed&&badAuthCsrf?reply(503,{}):reply(200,{token:signed?'fixture-only':'anonymous-fixture',instance:signed?session.instance:null});
   if(path.endsWith('/login')){assert.equal(route.request().headers()['x-wallforge-csrf'],signed?'fixture-only':'anonymous-fixture');loginCount++;signed=true;session=fixtureSession('fixture','admin','native',remaining);return reply(200,session);}
-  if(path.endsWith('/logout')){assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-only');logoutCount++;signed=false;return route.fulfill({status:204});}
+  if(path.endsWith('/logout')){assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-only');assert.equal(route.request().postDataJSON().instance,session.instance);logoutCount++;signed=false;return route.fulfill({status:204});}
   if(!signed||Date.now()>=Date.parse(session.expiresAtUtc))return reply(401,{});
   if(path.endsWith('/me')){
     if(holdMe&&route.request().frame().page()===page){holdMe=false;held={route,old:refreshFixtureClock(session)};return;}
     return reply(200,refreshFixtureClock(session));
   }
-  if(path.endsWith('/renew')){assert.equal(route.request().method(),'POST');assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-only');renewCount++;return reply(200,session=renewFixtureSession(session));}
+  if(path.endsWith('/renew')){assert.equal(route.request().method(),'POST');assert.equal(route.request().postDataJSON().instance,session.instance);assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-only');renewCount++;return reply(200,session=renewFixtureSession(session));}
   if(denyHost)return reply(401,{});
   if(offlineHost)return route.abort();
   if(forbidHost)return reply(403,{});
@@ -134,6 +134,22 @@ try{
  await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  assert.equal(logoutCount,2);assert.equal(loginCount,4);assert.equal(mutationCount,0);
  console.log('PASS failed post-login identity CSRF refresh locks controls; fresh token recovery, renewal and logout succeed without anonymous token reuse');
+ // Invisible cross-tab cookie replacement while this tab is locked and has
+ // no token. The refreshed token belongs to the replacement, not the old
+ // UI lease. Neither renewal nor logout may operate on the replacement.
+ remaining=180000;await login(page);
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Refresh'&&!b.disabled));
+ offlineHost=true;await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await page.getByRole('heading',{name:'Session verification required'}).waitFor();
+ offlineHost=false;session=fixtureSession('replacement','admin','native'); // no BroadcastChannel hint
+ await page.getByRole('button',{name:'Sign out'}).click();
+ await page.getByText('Sign out could not be confirmed. Please try again.').waitFor();
+ assert.equal(logoutCount,2);assert.equal(renewCount,3);assert.equal(signed,true);
+ await page.getByRole('button',{name:'Retry session check'}).click();
+ await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
+ assert.equal(signed,true);assert.equal(session.userName,'replacement');
+ console.log('PASS stale tab rejects replacement-cookie CSRF and leaves the unseen other lease alive');
+
 
  await ctx.close();
 }finally{await browser.close();await new Promise(r=>server.close(r));}

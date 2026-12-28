@@ -21,7 +21,7 @@ try {
  const item=(name)=>({name,description:'Example package description',installedState:name==='ufw'?'installed':'not-installed',installedVersion:name==='ufw'?'1.0':null,candidateState:'available',candidateVersion:'1.2',installationSupported:['native','docker-writable-lab'].includes(mode)&&name==='ufw',serviceEvidence:name==='ufw'?'installed-package-file-list':'unknown',units:name==='ufw'?['ufw.service']:[],unitsTruncated:false});
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname;const reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token',instance:signed?authenticationFixture.instance:null});
   if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});

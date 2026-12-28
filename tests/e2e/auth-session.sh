@@ -84,6 +84,7 @@ status="$(http_code -b "$admin_jar" -c "$admin_jar" \
 test "$status" = "200"
 admin_me="$(curl -fsSk -b "$admin_jar" "$base/api/auth/me")"
 echo "$admin_me" | grep -q '"role":"admin"'
+admin_payload="$(python3 -c 'import json,sys; print(json.dumps({"instance":json.load(sys.stdin)["instance"]}))' <<<"$admin_me")"
 test "$(http_code -b "$admin_jar" "$base/api/audit")" = "200"
 test "$(http_code -b "$admin_jar" "$base/api/host/users")" = "200"
 test "$(http_code -b "$admin_jar" "$base/api/host/firewall")" = "200"
@@ -92,19 +93,29 @@ for endpoint in host/users host/firewall audit; do
   curl -fsSk -D - -o /dev/null -b "$admin_jar" "$base/api/$endpoint" | grep -iq '^cache-control: no-store'
 done
 test "$(http_code -b "$admin_jar" -X POST "$base/api/auth/logout" \
-  -H "X-WallForge-CSRF: $csrf" -H 'Content-Type: application/json' --data '{}')" = "400"
+  -H "X-WallForge-CSRF: $csrf" -H 'Content-Type: application/json' --data "$admin_payload")" = "400"
 echo "PASS sensitive responses are not cached and pre-login CSRF is rejected"
 echo "PASS admin HTTPS authentication and read-only host views; mutations blocked"
 # Genuine PAM session; passive GETs do not extend, CSRF POST does, old handle
 # remains valid only until server-side revocation, with the original 8h cap.
-admin_live_csrf="$(csrf_token "$admin_jar")"
+admin_csrf_json="$(curl -fsSk -b "$admin_jar" -c "$admin_jar" "$base/api/auth/csrf")"
+admin_live_csrf="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' <<<"$admin_csrf_json")"
+python3 - "$admin_me" "$admin_csrf_json" <<'PYSESSION'
+import json,sys
+assert json.loads(sys.argv[1])['instance']==json.loads(sys.argv[2])['instance']
+PYSESSION
 old_cookie="$(mktemp)"
 cp "$admin_jar" "$old_cookie"
-test "$(http_code -b "$admin_jar" -X POST "$base/api/auth/renew" -H 'Content-Type: application/json' --data '{}')" = "400"
-test "$(http_code -b "$admin_jar" -X POST "$base/api/auth/renew" -H "X-WallForge-CSRF: $admin_live_csrf" -H 'Origin: https://wrong.invalid' --data '{}')" = "400"
+test "$(http_code -b "$admin_jar" -X POST "$base/api/auth/renew" -H 'Content-Type: application/json' --data "$admin_payload")" = "400"
+test "$(http_code -b "$admin_jar" -X POST "$base/api/auth/renew" -H "X-WallForge-CSRF: $admin_live_csrf" -H 'Origin: https://wrong.invalid' -H 'Content-Type: application/json' --data "$admin_payload")" = "400"
+wrong_payload='{"instance":"00000000000000000000000000000000"}'
+for action in renew logout; do
+  test "$(http_code -b "$admin_jar" -X POST "$base/api/auth/$action" -H 'Content-Type: application/json' -H "X-WallForge-CSRF: $admin_live_csrf" --data "$wrong_payload")" = "401"
+done
+test "$(http_code -b "$admin_jar" "$base/api/auth/me")" = "200"
 sleep 16
 passive_me="$(curl -fsSk -b "$admin_jar" "$base/api/auth/me")"
-renewed_me="$(curl -fsSk -b "$admin_jar" -c "$admin_jar" -X POST "$base/api/auth/renew" -H 'Content-Type: application/json' -H "X-WallForge-CSRF: $admin_live_csrf" --data '{}')"
+renewed_me="$(curl -fsSk -b "$admin_jar" -c "$admin_jar" -X POST "$base/api/auth/renew" -H 'Content-Type: application/json' -H "X-WallForge-CSRF: $admin_live_csrf" --data "$admin_payload")"
 other_me="$(curl -fsSk -b "$old_cookie" "$base/api/auth/me")"
 python3 - "$admin_me" "$passive_me" "$renewed_me" "$other_me" <<'PYSESSION'
 import json,sys,datetime
@@ -165,8 +176,9 @@ test "$status" = "200"
 test "$(http_code -b "$viewer_jar" "$base/api/audit")" = "403"
 test "$(http_code -b "$viewer_jar" "$base/api/host/users")" = "200"
 viewer_csrf="$(csrf_token "$viewer_jar")"
+viewer_payload="$(curl -fsSk -b "$viewer_jar" "$base/api/auth/me" | python3 -c 'import json,sys; print(json.dumps({"instance":json.load(sys.stdin)["instance"]}))')"
 test "$(http_code -b "$viewer_jar" -c "$viewer_jar" -X POST "$base/api/auth/logout" \
-  -H "X-WallForge-CSRF: $viewer_csrf" -H 'Content-Type: application/json' --data '{}')" = "204"
+  -H "X-WallForge-CSRF: $viewer_csrf" -H 'Content-Type: application/json' --data "$viewer_payload")" = "204"
 test "$(http_code -b "$viewer_jar" "$base/api/auth/me")" = "401"
 echo "PASS viewer role, identity-bound CSRF refresh, and logout"
 

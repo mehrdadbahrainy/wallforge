@@ -471,15 +471,21 @@ try
     using var csrfJson = System.Text.Json.JsonDocument.Parse(await csrfResponse.Content.ReadAsStringAsync());
     var csrfToken = csrfJson.RootElement.GetProperty("token").GetString();
     var csrfCookie = csrfResponse.Headers.GetValues("Set-Cookie").First(x => x.StartsWith("__Host-wallforge-xsrf=", StringComparison.Ordinal)).Split(';')[0];
+    var sessionInstance=csrfJson.RootElement.GetProperty("instance").GetString()!;
     using (var pre=await Send("/api/auth/me","alex"))
     using (var before=JsonDocument.Parse(await pre.Content.ReadAsStringAsync()))
     {
+        Verify(sessionInstance==before.RootElement.GetProperty("instance").GetString(),"authenticated CSRF metadata identifies same validated cookie lease");
         httpClock.Advance(TimeSpan.FromMinutes(1));
-        using var rejectedRenew=await Send("/api/auth/renew","alex",HttpMethod.Post);
+        using var noCsrf=new HttpRequestMessage(HttpMethod.Post,"/api/auth/renew");
+        noCsrf.Headers.TryAddWithoutValidation("Cookie",sessionCookie);
+        noCsrf.Content=new StringContent(JsonSerializer.Serialize(new{instance=sessionInstance}),System.Text.Encoding.UTF8,"application/json");
+        using var rejectedRenew=await client.SendAsync(noCsrf);
         Verify(rejectedRenew.StatusCode==System.Net.HttpStatusCode.BadRequest,"renew requires CSRF");
         using var req=new HttpRequestMessage(HttpMethod.Post,"/api/auth/renew");
         req.Headers.TryAddWithoutValidation("Cookie",sessionCookie+"; "+csrfCookie);
         req.Headers.Add("X-WallForge-CSRF",csrfToken!);
+        req.Content=new StringContent(JsonSerializer.Serialize(new{instance=sessionInstance}),System.Text.Encoding.UTF8,"application/json");
         using var renewed=await client.SendAsync(req);
         Verify(renewed.StatusCode==System.Net.HttpStatusCode.OK,"explicit authorized HTTP renewal");
         using var after=JsonDocument.Parse(await renewed.Content.ReadAsStringAsync());
@@ -534,6 +540,7 @@ try
     using var logoutRequest = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout");
     logoutRequest.Headers.TryAddWithoutValidation("Cookie", sessionCookie + "; " + csrfCookie);
     logoutRequest.Headers.Add("X-WallForge-CSRF", csrfToken!);
+    logoutRequest.Content=new StringContent(JsonSerializer.Serialize(new{instance=sessionInstance}),System.Text.Encoding.UTF8,"application/json");
     using var logoutResponse = await client.SendAsync(logoutRequest);
     Verify(logoutResponse.StatusCode == System.Net.HttpStatusCode.NoContent, "valid authenticated logout");
     Verify(logoutResponse.Headers.GetValues("Set-Cookie").Any(x => x.StartsWith("__Host-wallforge-session=", StringComparison.Ordinal)), "logout clears session cookie");
@@ -555,12 +562,43 @@ try
     using var logoutCsrfResponse=await client.SendAsync(logoutCsrfRequest);
     using var logoutCsrfJson=JsonDocument.Parse(await logoutCsrfResponse.Content.ReadAsStringAsync());
     var logoutCsrfCookie=logoutCsrfResponse.Headers.GetValues("Set-Cookie").First(x=>x.StartsWith("__Host-wallforge-xsrf=",StringComparison.Ordinal)).Split(';')[0];
+    var replacementInstance=logoutCsrfJson.RootElement.GetProperty("instance").GetString()!;
+    Verify(replacementInstance!=sessionInstance,"fresh replacement cookie exposes its own public continuity label");
+    using(var beforeSwap=await Send("/api/auth/me","alex"))
+    using(var replacementBefore=JsonDocument.Parse(await beforeSwap.Content.ReadAsStringAsync()))
+    {
+        foreach(var action in new[]{"renew","logout"})
+        {
+            // New cookie and its valid CSRF somehow reached an old page, whose
+            // explicit operation still carries the old displayed instance.
+            using var stale=new HttpRequestMessage(HttpMethod.Post,"/api/auth/"+action);
+            stale.Headers.TryAddWithoutValidation("Cookie",statusCookie+"; "+logoutCsrfCookie);
+            stale.Headers.Add("X-WallForge-CSRF",logoutCsrfJson.RootElement.GetProperty("token").GetString()!);
+            stale.Content=new StringContent(JsonSerializer.Serialize(new{instance=sessionInstance}),System.Text.Encoding.UTF8,"application/json");
+            using var rejected=await client.SendAsync(stale);
+            Verify(rejected.StatusCode==System.Net.HttpStatusCode.Unauthorized&&!rejected.Headers.Contains("Set-Cookie"),"older tab cannot "+action+" unseen replacement with valid replacement CSRF");
+            using var missing=new HttpRequestMessage(HttpMethod.Post,"/api/auth/"+action);
+            missing.Headers.TryAddWithoutValidation("Cookie",statusCookie+"; "+logoutCsrfCookie);
+            missing.Headers.Add("X-WallForge-CSRF",logoutCsrfJson.RootElement.GetProperty("token").GetString()!);
+            missing.Content=new StringContent("{}",System.Text.Encoding.UTF8,"application/json");
+            using var denied=await client.SendAsync(missing);
+            Verify(denied.StatusCode==System.Net.HttpStatusCode.BadRequest,"explicit "+action+" requires expected public instance");
+            using var publicOnly=new HttpRequestMessage(HttpMethod.Post,"/api/auth/"+action);
+            publicOnly.Content=new StringContent(JsonSerializer.Serialize(new{instance=replacementInstance}),System.Text.Encoding.UTF8,"application/json");
+            using var anonymous=await client.SendAsync(publicOnly);
+            Verify(anonymous.StatusCode==System.Net.HttpStatusCode.Unauthorized,"public instance cannot authenticate "+action);
+        }
+        using var afterSwap=await Send("/api/auth/me","alex");
+        using var replacementAfter=JsonDocument.Parse(await afterSwap.Content.ReadAsStringAsync());
+        Verify(afterSwap.IsSuccessStatusCode&&replacementAfter.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset()==replacementBefore.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset(),"replacement lease remains live and unchanged");
+    }
     httpClock.Advance(TimeSpan.FromSeconds(16));
     string renewedStatusCookie;
     using(var renewRequest=new HttpRequestMessage(HttpMethod.Post,"/api/auth/renew"))
     {
         renewRequest.Headers.TryAddWithoutValidation("Cookie",statusCookie+"; "+logoutCsrfCookie);
         renewRequest.Headers.Add("X-WallForge-CSRF",logoutCsrfJson.RootElement.GetProperty("token").GetString()!);
+        renewRequest.Content=new StringContent(JsonSerializer.Serialize(new{instance=replacementInstance}),System.Text.Encoding.UTF8,"application/json");
         using var renewedResponse=await client.SendAsync(renewRequest);
         Verify(renewedResponse.IsSuccessStatusCode,"second tab can receive re-protected cookie for same active lease");
         renewedStatusCookie=renewedResponse.Headers.GetValues("Set-Cookie").First(x=>x.StartsWith("__Host-wallforge-session=",StringComparison.Ordinal)).Split(';')[0];
@@ -571,6 +609,7 @@ try
     {
         req.Headers.TryAddWithoutValidation("Cookie",renewedStatusCookie+"; "+logoutCsrfCookie);
         req.Headers.Add("X-WallForge-CSRF",logoutCsrfJson.RootElement.GetProperty("token").GetString()!);
+        req.Content=new StringContent(JsonSerializer.Serialize(new{instance=replacementInstance}),System.Text.Encoding.UTF8,"application/json");
         using var signedOut=await client.SendAsync(req);
         Verify(signedOut.StatusCode==System.Net.HttpStatusCode.NoContent,"CSRF logout revokes own valid lease even if status broker unavailable");
     }

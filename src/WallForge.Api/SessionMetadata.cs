@@ -86,7 +86,7 @@ internal sealed class SessionRegistry(TimeProvider clock)
 
     internal Entry? Renew(ClaimsPrincipal? principal, AuthenticationProperties? ticket) =>
         RenewSnapshot(principal, ticket)?.Lease;
-    internal Observation? RenewSnapshot(ClaimsPrincipal? principal, AuthenticationProperties? ticket)
+    internal Observation? RenewSnapshot(ClaimsPrincipal? principal, AuthenticationProperties? ticket, string? expectedInstance = null)
     {
         // Check and extend under one lock; a logout or expiry cannot be undone by
         // a racing renewal, nor can a delayed renewal shrink a later deadline.
@@ -94,7 +94,7 @@ internal sealed class SessionRegistry(TimeProvider clock)
         {
             var (now, stamp) = Current();
             var entry = ReadLocked(principal, ticket, now, stamp);
-            if (entry is null) return null;
+            if (entry is null || (expectedInstance is not null && entry.Instance != expectedInstance)) return null;
             if (clock.GetElapsedTime(entry.Renewed, stamp) < TimeSpan.FromSeconds(15)) return new Observation(entry, now);
             var idle = now + IdleLifetime;
             if (idle > entry.Absolute) idle = entry.Absolute;

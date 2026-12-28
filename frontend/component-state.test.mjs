@@ -203,9 +203,10 @@ try {
   const {journalTime,parseJournal,filterJournal,isJournalUnit}=await import(pathToFileURL(resolve(cache,'service-journal-view.mjs')).href);
   await test('journal microsecond UTC instant and explicit offset are readable; malformed time unavailable',()=>{const t=journalTime('1798380000123456');assert.equal(t.dateTime,new Date(1798380000123).toISOString());assert.notEqual(t.displayTime,'1798380000123456');assert.equal(journalTime('2026-12-27T14:00:00Z').dateTime,'2026-12-27T14:00:00.000Z');assert.deepEqual(journalTime('bad'),{displayTime:'Time unavailable',dateTime:null});assert.equal(journalTime('99999999999999999999').dateTime,null);});
   await test('journal bound, malformed state, exact selected units and local filter',()=>{assert.equal(isJournalUnit('ssh.service'),true);assert.equal(isJournalUnit('ssh.socket'),false);assert.equal(isJournalUnit('nginx.service;id'),false);assert.deepEqual(parseJournal({entries:[]}),[]);assert.equal(parseJournal({entries:Array(51).fill({timestamp:'1',message:'a'})}),null);assert.equal(parseJournal({entries:[{timestamp:123,message:'x'}]}),null);const entries=parseJournal({entries:[{timestamp:'1',message:'Started Nginx'},{timestamp:'bad',message:'Stopped'}]});assert.equal(filterJournal(entries,' NGINX ').length,1);assert.equal(entries.length,2);});
+  const csrfReply=(app,token)=>({token,instance:app.session()?.instance??null});
   function fixture(status) {
     const http = {
-      get: () => of({ token: 'test-only-token' }),
+      get: () => of(csrfReply(app,'test-only-token')),
       post: () => status !== null ? throwError(() => new HttpErrorResponse({ status })) : of(null)
     };
     const app = new AppComponent(http,new SessionLifecycle());
@@ -243,7 +244,7 @@ try {
   await test('login obtains a fresh token after session expiration', async () => {
     const app=fixture(null); app.session.set(null); app.csrf='';
     let posted=false;
-    app.http.get=(path)=>of(path.endsWith('csrf') ? {token:'fresh-test-token'} : path.endsWith('audit') ? [] : {});
+    app.http.get=(path)=>of(path.endsWith('csrf') ? csrfReply(app,'fresh-test-token') : path.endsWith('audit') ? [] : {});
     app.http.post=()=>{ posted=true; return of(fixtureSession()); };
     await app.login(); assert.equal(posted,true); assert.equal(app.session()?.userName,'fixture');
   });
@@ -270,7 +271,7 @@ try {
     });
   }
   await test('startup without authenticated session completes loading', async () => {
-    const app=fixture(null); app.session.set(null); app.http.get=(path)=>path.endsWith('csrf')?of({token:'test'}):throwError(()=>new HttpErrorResponse({status:401}));
+    const app=fixture(null); app.session.set(null); app.http.get=(path)=>path.endsWith('csrf')?of(csrfReply(app,'test')):throwError(()=>new HttpErrorResponse({status:401}));
     await app.ngOnInit(); assert.equal(app.session(),null); assert.equal(app.loading(),false);
   });
   await test('navigation updates selected view', async () => {
@@ -288,7 +289,7 @@ try {
     const app = fixture(null); const calls=[];
     const firewall={available:true,status:'active',rules:['443/tcp (v6)'],error:null};
     const inventory={users:[{userName:'fixture'}],groups:[]}; const events=[{when:'now',event:'login',actor:'fixture'}];
-    app.http.get=(path,opts)=>{calls.push([path,opts]);return of(({ '/api/auth/csrf':{token:'fresh'}, '/api/auth/me':fixtureSession(), '/api/host/firewall':firewall, '/api/host/users':inventory, '/api/audit':events })[path]);};
+    app.http.get=(path,opts)=>{calls.push([path,opts]);return of(({ '/api/auth/csrf':csrfReply(app,'fresh'), '/api/auth/me':fixtureSession(), '/api/host/firewall':firewall, '/api/host/users':inventory, '/api/audit':events })[path]);};
     await app.ngOnInit(); assert.equal(app.loading(),false); assert.deepEqual(app.firewall(),firewall); assert.deepEqual(app.inventory(),inventory); assert.deepEqual(app.events(),events);
     assert.equal(calls[0][1].withCredentials,true); assert.equal(calls[1][1].withCredentials,true);
   });
@@ -304,7 +305,7 @@ try {
   await test('login sends credentials and refreshes identity-bound CSRF', async () => {
     const app=fixture(null); app.session.set(null); app.loginName.set('fixture'); app.loginPassword.set('secret-test'); app.csrf='old';
     let sent; app.http.post=(...args)=>{sent=args;return of(fixtureSession('fixture','viewer'));};
-    app.http.get=(path)=>of(path.endsWith('csrf')?{token:'new'}:{});
+    app.http.get=(path)=>of(path.endsWith('csrf')?csrfReply(app,'new'):{});
     await app.login(); assert.equal(sent[0],'/api/auth/login'); assert.deepEqual(sent[1],{userName:'fixture',password:'secret-test'});
     assert.equal(sent[2].headers['X-WallForge-CSRF'],'old'); assert.equal(sent[2].withCredentials,true); assert.equal(app.csrf,'new'); assert.equal(app.loginPassword(),'');
   });
@@ -322,7 +323,7 @@ try {
   });
   await test('logout sends current CSRF and obtains replacement', async () => {
     const app=fixture(null); app.csrf='old'; let sent; app.http.post=(...args)=>{sent=args;return of(null);};
-    app.http.get=()=>of({token:'new'}); await app.logout();
+    app.http.get=()=>of(csrfReply(app,'new')); await app.logout();
     assert.equal(sent[0],'/api/auth/logout'); assert.equal(sent[2].headers['X-WallForge-CSRF'],'old'); assert.equal(sent[2].withCredentials,true); assert.equal(app.csrf,'new');
   });
   await test('refresh handles non HTTP transport failure', async () => {
@@ -364,11 +365,11 @@ try {
   });
   await test('registered explicit renewal is a CSRF POST, keeps verified view and original instance',async()=>{
     const app=fixture(null);const user=fixtureSession();let sent;
-    app.http.get=path=>of(path.endsWith('csrf')?{token:'bound'}:path.endsWith('/me')?user:path.endsWith('audit')?[]:{});
+    app.http.get=path=>of(path.endsWith('csrf')?csrfReply(app,'bound'):path.endsWith('/me')?user:path.endsWith('audit')?[]:{});
     app.http.post=(...args)=>{sent=args;return of(renewFixtureSession(user));};
     await app.ngOnInit();app.go('firewall');
     await app.lifecycle.renew();
-    assert.equal(sent[0],'/api/auth/renew');assert.deepEqual(sent[1],{});assert.equal(sent[2].headers['X-WallForge-CSRF'],'bound');
+    assert.equal(sent[0],'/api/auth/renew');assert.deepEqual(sent[1],{instance:user.instance});assert.equal(sent[2].headers['X-WallForge-CSRF'],'bound');
     assert.equal(sent[2].withCredentials,true);assert.equal(app.currentView(),'firewall');
     assert.equal(app.lifecycle.verified(),true);assert.equal(app.session().instance,user.instance);
     app.ngOnDestroy();
@@ -391,7 +392,7 @@ try {
     const app=fixture(null);app.session.set(null);const user=fixtureSession();
     let signed=false,badToken=true,hostReads=0;const posts=[];
     app.http.get=path=>{
-      if(path.endsWith('csrf'))return of({token:signed?(badToken?'   ':'bound'):'anonymous'});
+      if(path.endsWith('csrf'))return of(csrfReply(app,signed?(badToken?'   ':'bound'):'anonymous'));
       if(path.endsWith('/me'))return signed?of(refreshFixtureClock(user)):throwError(()=>new HttpErrorResponse({status:401}));
       hostReads++;return of(path.endsWith('audit')?[]:{});
     };
@@ -427,11 +428,22 @@ try {
   await test('startup verified cookie without token obtains authenticated token or stays locked',async()=>{
     const app=fixture(null);app.session.set(null);const user=fixtureSession();let csrfCalls=0,hostReads=0;
     app.http.get=path=>{
-      if(path.endsWith('csrf')){csrfCalls++;return csrfCalls===1?throwError(()=>new Error('offline')):of({token:'bound'});}
+      if(path.endsWith('csrf')){csrfCalls++;return csrfCalls===1?throwError(()=>new Error('offline')):of(csrfReply(app,'bound'));}
       if(path.endsWith('/me'))return of(user);
       hostReads++;return of(path.endsWith('audit')?[]:{});
     };
-    await app.ngOnInit();assert.equal(csrfCalls,2);assert.equal(app.csrf,'bound');assert.ok(hostReads>0);app.ngOnDestroy();
+    await app.ngOnInit();assert.equal(csrfCalls,1);assert.equal(app.lifecycle.verified(),false);
+    await app.lifecycle.verify();await new Promise(r=>setTimeout(r,0));assert.equal(csrfCalls,2);assert.equal(app.csrf,'bound');assert.ok(hostReads>0);app.ngOnDestroy();
+  });
+  await test('invisible other-cookie lease replacement cannot supply old tab CSRF or trigger renew/logout',async()=>{
+    const app=fixture(null);app.csrf='';const replacement=fixtureSession('replacement');let posts=0;
+    app.http.get=()=>of({token:'replacement-bound',instance:replacement.instance});
+    app.http.post=()=>{posts++;return of(null);};
+    app.lifecycle.start(async()=>replacement,()=>app.renewSession());
+    await app.lifecycle.renew();
+    assert.equal(posts,0);assert.equal(app.csrf,'');assert.equal(app.lifecycle.verified(),false);
+    await app.logout();assert.equal(posts,0);assert.equal(app.session().userName,'fixture');
+    await app.lifecycle.verify();assert.equal(app.session(),null);app.ngOnDestroy();
   });
   await test('old lease token fetch cannot trigger renewal, logout or restore under new identity',async()=>{
     for(const action of ['renewSession','logout','restoreAccess']){
@@ -476,9 +488,9 @@ try {
   });
   await test('startup rechecks using registered callback and never trusts invalid metadata',async()=>{
     const app=fixture(null); app.session.set(null); const user=fixtureSession();
-    app.http.get=path=>of(path.endsWith('csrf')?{token:'fresh'}:path.endsWith('/me')?user:path.endsWith('audit')?[]:{});
+    app.http.get=path=>of(path.endsWith('csrf')?csrfReply(app,'fresh'):path.endsWith('/me')?user:path.endsWith('audit')?[]:{});
     await app.ngOnInit(); await app.lifecycle.verify(); assert.equal(app.lifecycle.verified(),true);
-    app.http.get=path=>of(path.endsWith('csrf')?{token:'fresh'}:{});
+    app.http.get=path=>of(path.endsWith('csrf')?csrfReply(app,'fresh'):{});
     await app.ngOnInit(); assert.equal(app.session(),null); app.ngOnDestroy();
   });
   await test('late successful audit response cannot repopulate an ended session',async()=>{
