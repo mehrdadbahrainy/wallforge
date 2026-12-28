@@ -1,3 +1,4 @@
+import {observePreviews,observePreviewClick} from './preview-observation.mjs';
 
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -17,6 +18,7 @@ const start=hashes(),top=topology();
 const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${pin}`,'--no-proxy-server']});
 try {
  const page=await browser.newPage({viewport:{width:1280,height:800}}),mutations=[];
+ await observePreviews(page);
  page.on('request',req=>{const p=new URL(req.url()).pathname;if(req.method()==='POST'&&p.includes('/firewall/changes/'))mutations.push(p.split('/').pop());});
  await page.goto(url.href);await page.locator('#loginName').fill('wf-p2b-browser-admin');await page.locator('#loginPassword').fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await page.getByRole('button',{name:'Firewall',exact:true}).click();
@@ -59,8 +61,8 @@ try {
   await field('Source IP/CIDR').fill(source+(family===4?'/32':'/128'));
   await field('Destination IP/CIDR').fill(destination+(family===4?'/32':'/128'));
   await field('Source ports (required)').fill(basePort+':'+(basePort+5));await field('Destination ports').fill('18200');
-  const response=page.waitForResponse(r=>r.url().endsWith('/changes/preview'));await button('Preview change').click();const preview=await response;assert.equal(preview.status(),200);
-  const plan=await preview.json();assert.equal(plan.after.direction,'route');assert.equal(plan.after.family,family);assert.equal(plan.after.protocol,protocol);assert.equal(plan.after.inputInterface,'wf-route-in');assert.equal(plan.after.outputInterface,'wf-route-out');assert.deepEqual(plan.after.sourcePorts,[[basePort,basePort+5]]);assert.deepEqual(plan.after.destinationPorts,[[18200,18200]]);assert.deepEqual([plan.after.portStart,plan.after.portEnd],[null,null]);assert.equal(plan.after.source,source+(family===4?'/32':'/128'));assert.equal(plan.after.destination,destination+(family===4?'/32':'/128'));
+  const observed=await observePreviewClick(page,button('Preview change'));
+  const plan=observed.response;assert.equal(plan.after.direction,'route');assert.equal(plan.after.family,family);assert.equal(plan.after.protocol,protocol);assert.equal(plan.after.inputInterface,'wf-route-in');assert.equal(plan.after.outputInterface,'wf-route-out');assert.deepEqual(plan.after.sourcePorts,[[basePort,basePort+5]]);assert.deepEqual(plan.after.destinationPorts,[[18200,18200]]);assert.deepEqual([plan.after.portStart,plan.after.portEnd],[null,null]);assert.equal(plan.after.source,source+(family===4?'/32':'/128'));assert.equal(plan.after.destination,destination+(family===4?'/32':'/128'));
   assert.deepEqual(plan.routeBindings,[{family,inputInterface:'wf-route-in',outputInterface:'wf-route-out',forwarding:true,reloadPolicyDigest:cap.reloadPolicyDigest}]);
   assert.deepEqual(plan.interfaceBindings,Object.fromEntries(eligible.eligibleInterfaces.filter(i=>['wf-route-in','wf-route-out'].includes(i.name)).map(i=>[i.name,i.index])));
   await button('Apply with rollback').waitFor();assert.equal(await button('Apply with rollback').isEnabled(),false);await modal.getByLabel(/understand the risks/).check();await button('Apply with rollback').click();
