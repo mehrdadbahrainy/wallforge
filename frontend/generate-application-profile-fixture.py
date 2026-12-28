@@ -48,7 +48,7 @@ def catalog(*,fs=files,directory_issues=(),services=(trusted,None),protected={22
         return a.profile_catalogue(backend)
 
 out=dict(backend=REF,sourceSha256=hashlib.sha256(source).hexdigest(),
-         qualified=catalog(),empty=catalog(fs={}),
+         qualified=catalog(),dockerQualified=catalog(fs={**files,'docker-protected':profile('WF Docker Management','5444/tcp')},protected={22,5443,5444}),empty=catalog(fs={}),
          dbNss=catalog(services=(None,'service-nss-unqualified')),
          untrusted=catalog(directory_issues=['untrusted-or-unreadable-file']),
          serviceUnavailable=catalog(services=(None,'service-source-unavailable')),

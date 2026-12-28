@@ -29,6 +29,11 @@ try{
    if(kind==='failure')return reply(503,{error:'Untrusted source secret diagnostic detail'});
    if(kind==='oversize')return route.fulfill({status:200,contentType:'application/json',body:' '.repeat(400001)});
    if(kind==='malformed')return reply(200,{...fixture.qualified,manageable:true});
+   if(kind==='contradictoryNss')return reply(200,{...fixture.dbNss,serviceSourceSha256:'a'.repeat(64)});
+   if(kind==='contradictoryService')return reply(200,{...fixture.serviceUnavailable,serviceSourceSha256:'a'.repeat(64)});
+   if(kind==='contradictoryProtection')return reply(200,{...fixture.protectionUnavailable,protectedPorts:[22,5443]});
+   if(kind==='dockerFalse'){const d=fixture.dockerQualified;return reply(200,{...d,protectedPorts:[22,5443],items:d.items.map(r=>r.name==='WF Docker Management'?{...r,reasons:[],available:true}:r)});}
+
    if(kind==='delayed'){await new Promise(r=>releaseRead=r);try{return await reply(200,fixture.qualified);}catch{return;}}
    return reply(200,fixture[kind]);
   }
@@ -70,12 +75,15 @@ try{
  await refresh('changed');await panel.getByText('Catalogue unavailable or changed during read',{exact:true}).waitFor();assert.equal(await region.count(),0);
  await refresh('versionMismatch');await panel.getByText('Installed UFW version is not qualified',{exact:true}).waitFor();assert.equal(await region.count(),0);
  await refresh('empty');await panel.getByText('No installed profiles reported by the verified catalogue.',{exact:true}).waitFor();
- for(const bad of ['malformed','oversize','failure']){await refresh(bad);await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);assert.equal(await panel.getByText('Untrusted source secret diagnostic detail',{exact:true}).count(),0);}
+ for(const bad of ['malformed','oversize','contradictoryNss','contradictoryService','contradictoryProtection','failure']){await refresh(bad);await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);assert.equal(await panel.getByText('Untrusted source secret diagnostic detail',{exact:true}).count(),0);}
  kind='delayed';const before=calls.length,started=page.waitForRequest(r=>r.url().endsWith('/firewall/application-profiles'));await button('Refresh installed profiles').click();await started;await panel.getByText('Reading trusted local application profile definitions…',{exact:true}).waitFor();await button('Overview').click();await panel.waitFor({state:'hidden'});if(releaseRead)releaseRead();await button('Firewall').click();await panel.waitFor();assert.equal(calls.length,before+1);assert.equal(await region.count(),0);assert.equal(await button('Browse installed profiles').count(),1);
  kind='qualified';await browse();await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();
  const beforeRole=calls.length;await button('Sign out').click();role='viewer';await login();await page.getByRole('heading',{name:/UFW rules/}).waitFor();assert.equal(await panel.count(),0);assert.equal(await page.getByRole('link',{name:'Application profiles',exact:true}).count(),0);assert.equal(calls.length,beforeRole);
  await button('Sign out').click();role='admin';mode='docker-lab';await login();await page.getByRole('heading',{name:/UFW rules/}).waitFor();assert.equal(await panel.count(),0);assert.equal(calls.length,beforeRole);
- await button('Sign out').click();mode='docker-writable-lab';await login();await panel.waitFor();assert.equal(calls.length,beforeRole);await browse();assert.equal(calls.length,beforeRole+1);
+ await button('Sign out').click();mode='docker-writable-lab';await login();await panel.waitFor();assert.equal(calls.length,beforeRole);
+ kind='qualified';await button('Browse installed profiles').click();await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);
+ await refresh('dockerFalse');await panel.getByRole('alert').waitFor();assert.equal(await region.count(),0);
+ await refresh('dockerQualified');await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();await search.fill('WF Docker Management');await region.getByText('Contains SSH/management port',{exact:true}).waitFor();await region.getByText('Unavailable',{exact:true}).waitFor();assert.equal(calls.length,beforeRole+3);
  assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
  console.log('PASS actual built Chromium A1 bounded read-only catalogue: exact backend rows, numeric expansions, family not inspected, duplicate/protection/opaque flags, unqualified and malformed views, local pagination/filter, XSS-safe text, role/mode and cancelled late reads; fixed no-query GET only, zero mutation.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

@@ -50,6 +50,15 @@ try {
     assert.equal(rows.filter(r=>r.name==='WF Duplicate').length,2);
     assert.equal(a1.dbNss.available,false);assert.equal(a1.dbNss.catalogSha256,null);assert.ok(a1.dbNss.items.every(r=>!r.available));
     assert.equal(a1.changed.items.length,0);
+    assert.equal(validProfileCatalogue(a1.dockerQualified,'docker-writable-lab'),true);
+    assert.equal(validProfileCatalogue(a1.qualified,'docker-writable-lab'),false);
+    assert.equal(parseProfileResponse(JSON.stringify(a1.qualified),'docker-writable-lab'),null);
+    const dockerRow=a1.dockerQualified.items.find(r=>r.name==='WF Docker Management');
+    assert.equal(dockerRow.available,false);assert.ok(dockerRow.reasons.includes('protected-port'));
+    assert.equal(validProfileCatalogue({...a1.dockerQualified,protectedPorts:[22,5443],items:a1.dockerQualified.items.map(r=>r===dockerRow?{...r,available:true,reasons:[]}:r)},'docker-writable-lab'),false);
+    assert.equal(validProfileCatalogue({...a1.dockerQualified,items:a1.dockerQualified.items.map(r=>r===dockerRow?{...r,available:true,reasons:[]}:r)},'docker-writable-lab'),false);
+    for(const bad of [{...a1.dbNss,serviceSourceSha256:'a'.repeat(64)},{...a1.serviceUnavailable,serviceSourceSha256:'a'.repeat(64)},{...a1.protectionUnavailable,protectedPorts:[22,5443]}])assert.equal(validProfileCatalogue(bad),false);
+
   });
   await test('A1 malformed, contradictory, oversized and invented profile response fails closed',()=>{
     const c=a1.qualified;const row=c.items.find(r=>r.name==='WF Safe');
