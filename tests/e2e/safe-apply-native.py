@@ -303,7 +303,7 @@ def o1_order_research(admin,baseline):
     def cli(port,f):
         r=rule(port,f)
         return ('allow','in','proto','tcp','from',r['source'],'to',r['destination'],'port',str(port))
-    def packet(f,port,expected):assert probe(f,port,expected=expected),(f,port,expected)
+    def packet(f,port,expected):assert probe(f,port,expected=expected) is expected,(f,port,expected)
     def unique_index(rows,item):
         assert rows.count(item)==1,(item,rows);return rows.index(item)
     initial_files,initial_kernel,initial_numbered=files(),kernel(),numbered()
