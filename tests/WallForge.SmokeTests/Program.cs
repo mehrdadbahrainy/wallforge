@@ -239,6 +239,34 @@ try
     var malformedUtf8=System.Text.Encoding.UTF8.GetBytes("alex:x:1001:1988:").Concat(new byte[]{0xff,0xfe}).Concat(System.Text.Encoding.UTF8.GetBytes(":/:/bin/sh\n")).ToArray();
     File.WriteAllBytes(passwd,malformedUtf8);File.WriteAllText(group,finalGroup);
     Verify(store.GetRole("alex")==InventoryRole("alex") && store.GetRole("alex")=="admin", "fresh role decoder preserves File.ReadLines invalid UTF8 replacement semantics");
+    // Deterministic post-open faults use real disposable, test-owned file
+    // descriptors, not platform-special files or real account data. A partial
+    // passwd/group read must not grant even if the existing fixture would.
+    foreach(var faultPath in new[]{passwd,group})
+    {
+        var handles=new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+        FaultingAccountFileStream? fault=null;
+        var failingStore=new LocalAccountStore(passwd,group,path=>{
+            FileStream opened=path==faultPath ? (fault=new FaultingAccountFileStream(path)) : new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,1,FileOptions.SequentialScan);
+            handles.Add(opened.SafeFileHandle);
+            return opened;
+        });
+        Verify(failingStore.GetRole("alex") is null && fault?.BytesRead>0 && handles.Count==(faultPath==passwd?1:2) && handles.All(handle=>handle.IsClosed),
+            "fresh role read failure after real open and partial data denies and closes all owned descriptors: "+Path.GetFileName(faultPath));
+    }
+    // A reader-construction failure must also dispose the already-opened
+    // descriptor, before any text reader exists. No bytes are written.
+    var nonReadable=new FileStream(passwd,FileMode.Open,FileAccess.Write,FileShare.Read);
+    var nonReadableHandle=nonReadable.SafeFileHandle;
+    try
+    {
+        _=new LocalAccountStore(passwd,group,_=>nonReadable).GetRole("alex");
+        throw new Exception("Expected injected non-readable stream rejection");
+    }
+    catch(ArgumentException)
+    {
+        Verify(nonReadableHandle.IsClosed,"fresh role reader construction failure closes its already-open owned descriptor");
+    }
     File.WriteAllLines(passwd,Enumerable.Range(1,50).Select(i=>$"user{i}:x:{1000+i}:{1000+i}:Sample:/home/user{i}:/bin/bash"));
     File.WriteAllLines(group,Enumerable.Range(1,70).Select(i=>$"group{i}:x:{1000+i}:user1,user2,user3").Append("wallforge-admin:x:1988:user50"));
     for (var i=0;i<20;i++) { _=InventoryRole("user50"); _=store.GetRole("user50"); }
@@ -1061,4 +1089,29 @@ sealed class FixtureAccountStatus : IAccountStatusVerifier
     public Action? OnCheck {get;set;}
     public Task<AccountStatus> CheckAsync(string username,CancellationToken cancellationToken)
     { OnCheck?.Invoke(); return Task.FromResult(Result); }
+}
+
+
+// Test-only deterministic read fault on a genuine, unprivileged temp file.
+sealed class FaultingAccountFileStream(string path) : FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan)
+{
+    public int BytesRead { get; private set; }
+    private void CheckFault()
+    {
+        if (BytesRead > 0) throw new IOException("Injected post-open account file read failure");
+    }
+    public override int Read(byte[] buffer,int offset,int count)
+    {
+        CheckFault();
+        var read=base.Read(buffer,offset,Math.Min(count,7));
+        BytesRead+=read;
+        return read;
+    }
+    public override int Read(Span<byte> buffer)
+    {
+        CheckFault();
+        var read=base.Read(buffer[..Math.Min(buffer.Length,7)]);
+        BytesRead+=read;
+        return read;
+    }
 }
