@@ -30,12 +30,13 @@ public sealed class LocalAccountStore
             // Authorization needs only the matching UID/GID and two named groups.
             // Read fresh files on every check, including the post-PAM recheck;
             // do not allocate inventory objects or cache any authorization state.
+            Span<char> scratch = stackalloc char[4096];
             Span<Range> userFields = stackalloc Range[8];
             int? uid = null;
             int gid = 0;
-            foreach (var line in File.ReadLines(_passwd))
+            using (var users = new FreshLines(_passwd, scratch))
+            while (users.TryRead(out var value))
             {
-                var value = line.AsSpan();
                 // Preserve the first valid matching record and exact full-field
                 // validation. Read through EOF so I/O errors remain fail-closed.
                 if (uid is not null || value.Split(userFields, ':') != 7 ||
@@ -48,9 +49,9 @@ public sealed class LocalAccountStore
             if (uid is null or < 1000 or 65534) return null;
             Span<Range> groupFields = stackalloc Range[5];
             bool admin = false, viewer = false;
-            foreach (var line in File.ReadLines(_group))
+            using (var groups = new FreshLines(_group, scratch))
+            while (groups.TryRead(out var value))
             {
-                var value = line.AsSpan();
                 if (value.Split(groupFields, ':') != 4) continue;
                 var name = value[groupFields[0]];
                 var isAdmin = name.SequenceEqual("wallforge-admin");
@@ -64,6 +65,79 @@ public sealed class LocalAccountStore
         }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
+    }
+
+    // Small local account files are scanned directly in a bounded caller-owned
+    // scratch span. StreamReader remains the canonical decoder (BOM/UTF8,
+    // CR/LF/CRLF); disabling redundant FileStream buffering and avoiding line
+    // strings removes allocation on the frequent authorization path. Larger
+    // files use ordinary streamed ReadLine on the same freshly opened inode,
+    // not an unbounded allocation or a cache. No role data survives the call.
+    private ref struct FreshLines
+    {
+        private readonly FileStream stream;
+        private StreamReader reader;
+        private ReadOnlySpan<char> remaining;
+        private readonly bool buffered;
+
+        internal FreshLines(string path, Span<char> scratch)
+        {
+            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan);
+            reader = null!;
+            remaining = default;
+            buffered = false;
+            try
+            {
+                reader = OpenReader(stream);
+                var length = reader.ReadBlock(scratch);
+                if (length < scratch.Length || reader.Peek() == -1)
+                {
+                    remaining = scratch[..length];
+                    buffered = true;
+                }
+                else
+                {
+                    // Rewind the same descriptor and reset BOM/decoder state.
+                    // ReadLine retains the previous streaming behavior for
+                    // arbitrary file and line lengths, including past 4KiB.
+                    reader.Dispose();
+                    stream.Seek(0, SeekOrigin.Begin);
+                    reader = OpenReader(stream);
+                }
+            }
+            catch
+            {
+                try { reader?.Dispose(); }
+                finally { stream.Dispose(); }
+                throw;
+            }
+        }
+
+        private static StreamReader OpenReader(FileStream source) =>
+            new(source, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 512, leaveOpen: true);
+
+        internal bool TryRead(out ReadOnlySpan<char> line)
+        {
+            if (!buffered)
+            {
+                var text = reader.ReadLine();
+                line = text.AsSpan();
+                return text is not null;
+            }
+            if (remaining.IsEmpty) { line = default; return false; }
+            var end = remaining.IndexOfAny('\r', '\n');
+            if (end < 0) { line = remaining; remaining = default; return true; }
+            line = remaining[..end];
+            var skip = remaining[end] == '\r' && end + 1 < remaining.Length && remaining[end + 1] == '\n' ? 2 : 1;
+            remaining = remaining[(end + skip)..];
+            return true;
+        }
+
+        public void Dispose()
+        {
+            try { reader.Dispose(); }
+            finally { stream.Dispose(); }
+        }
     }
 
     private static bool ContainsMember(ReadOnlySpan<char> members, ReadOnlySpan<char> userName)
