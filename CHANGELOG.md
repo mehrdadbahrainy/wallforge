@@ -1,5 +1,48 @@
 # Changelog
 
+## [Unreleased — experimental local 0.3.3 stabilization]
+
+### Added
+- Separate unreleased P2B #78 backend draft: typed routed/FORWARD distinct existing interface pair, explicit non-overlapping networks, both bounded TCP/UDP management-safe selectors, actual existing forwarding and fixed stock reload/framework guard, exact user-forward kernel match and dual recovery. No app sysctl/default route/bridge/NAT modifications; global toggle blocked while routed rules present. UI/Windows separate.
+- Separate unreleased P2A #75 backend draft: typed host IN/OUT and current exact interface scope, both outbound TCP/UDP port selectors protected, relevant ifindex snapshot/preview/apply/confirm binding, exact input/output kernel check and dual recovery. Route/FORWARD phase separate; no topology/sysctl/default-policy changes or public release.
+- Separate unreleased P1 #70 backend draft: bounded explicit TCP/UDP source/destination numeric port sets, canonical old-schema compatibility, exact generated body/live check, protected destination and semantic overlap checks; no named services, generic any multiport or public release. UI/Windows qualification separate.
+- Unreleased separate P0 #61 typed UFW native protocol model, version-gated portless selectors and any single destination port (TCP+UDP only). Reject unsafe any+range/list before dry-run/apply; no full CLI/framework support or public release claim.
+- Unreleased firewall development (#47): authoritative structured inventory and snapshot-bound row update/delete. Individual per-rule toggle is a separate unqualified lifecycle draft (#48): explicitly reviewed persistent disabled desired state, dual-preimage recovery and re-enabled order; no automatic insertion or public release. Public v0.3.0 unchanged.
+
+### Fixed
+- [#41](https://github.com/mehrdadbahrainy/wallforge/issues/41) scoped UI development: serialize service inventory/journal and package job/update GETs in Services, at most two deferred retries only for exact broker-busy 409, cancel queued/in-flight reads and timers on navigation, preserve selection on retry; do not replay POST preview/confirmation/service mutations. Actual installed acceptance remains pending.
+
+- Candidate-only response allocation reduction in the fixed agent broker, based on native sampled allocation profiling (#17): bounded cleared pooled buffer, independently owned JSON response, unchanged request/response/time/concurrency/authorization/recovery limits. Exact qualification pending; no GC policy change. [Evidence and tests](docs/AGENT_RESPONSE_ALLOCATION.md).
+
+## [Historical accepted local 0.3.2 candidate — unpublished]
+
+### Fixed
+- Candidate-only SSH socket activation regression [#40](https://github.com/mehrdadbahrainy/wallforge/issues/40): if OpenSSH is installed but its daemon has not started, securely establish its fixed root-owned runtime directory under `/run` before validating the real `sshd -T` configuration. Preserve effective listener and management-port protection, fail closed for malformed configuration, untrusted ownership/mode or symlinks. No service start, privileges or firewall bypass; real socket-only stop/restart acceptance required.
+
+### Added
+- Installed package updates with current/candidate, eligibility, blocked reasons, bounded search/page, single/selected/all-eligible preview; catalogue package installation preview ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31), [#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)).
+- Shared exact package change/dependency/origin/size plan, explicit confirmation, expiry/conflict and actor-bound server job status; no unconditional package mutation, safe-cancel or rollback guarantee. Integrated bounded signed-source API/worker with actor-bound expiring plans, exact dependency revalidation under locks, package result verification, and explicit failure/interruption state; real exact installer/qualification gates remain separate. Version metadata synchronized to 0.3.2, no public release. See [help](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md) and [epic #34](https://github.com/mehrdadbahrainy/wallforge/issues/34).
+
+### Security / limitations
+- Generalized transaction policy denies unsafe/protected, held, pinned, removal or untrusted changes and serializes with the host operations. Preserve a separately named, explicitly consented selected initial install for absent UFW/OpenSSH with signed new-only dependency restrictions, not a bypass for upgrades. No universal APT rollback.
+
+## [Historical local 0.3.1 candidate — owner accepted, unpublished]
+
+### Added
+- Experimental opt-in host-attested writable isolated Docker lab ([#21](https://github.com/mehrdadbahrainy/wallforge/issues/21)), separate from default read-only Docker; same allowlist, role/CSRF/recovery protections and no host configuration changes. Qualification incomplete.
+- Candidate-only separate admin APT catalogue ([#19](https://github.com/mehrdadbahrainy/wallforge/issues/19)): bounded literal package-name search/page, local description and installed/candidate state, observed index mtimes, evidenced installed-package unit files (candidate relationship unknown without verified Contents), explicit changed/unavailable/empty states, no network/privilege/new installation permission. Existing native operations and Docker read-only mode preserved. [Help](docs/APT_CATALOGUE.md).
+- Installed service units: combined case-insensitive name, runtime, exact load/boot policy filters; deterministic accessible column sorting, result count and reset without changing service authorization or inventing inactive state ([#20](https://github.com/mehrdadbahrainy/wallforge/issues/20)). See [guide](docs/SERVICE_INVENTORY_FILTERS.md).
+
+### Changed
+- Candidate version metadata 0.3.1 synchronized across API, frontend, health channel, UI, archive and VERSION.txt. No tag/publication.
+- Candidate-only visual-system overlay: semantic design tokens, shared dark forms and table patterns, compact shell, outer-right main scroll, sticky service search/header, and explicit loading/unavailable/empty/read-only states. See [UI design system](docs/UI_DESIGN_SYSTEM.md) and [#16](https://github.com/mehrdadbahrainy/wallforge/issues/16). No authentication or backend permission changes.
+
+### Fixed
+- Candidate-only selected APT metadata race during package installation: single cache-write-disabled policy lookup with one bounded retry of the observed exit-100 synchronization race, explicit unknown/retryable/unavailable metadata without losing service/job status or enabling installation. ([#25](https://github.com/mehrdadbahrainy/wallforge/issues/25))
+- Keep the desktop header and side navigation stationary while the main pane scrolls; retain keyboard and mobile access, and sticky headings in wide local account/group tables. Browser regression covers both roles. ([#12](https://github.com/mehrdadbahrainy/wallforge/issues/12))
+- Show real local service/package inventory in the isolated Docker lab, distinguish unavailable, empty and filtered states, and clearly identify the read-only mode. Host service/package mutations, journals and Safe Apply remain unavailable in the default read-only lab; only the separate attested experimental writable lab can request existing allowlisted operations. Native installer and mutation safeguards remain unchanged. ([#10](https://github.com/mehrdadbahrainy/wallforge/issues/10))
+
+
 ## [0.3.0] — Ubuntu service administration
 
 ### Added
@@ -120,3 +163,6 @@ On each actual release:
 3. Add migration and operational recovery instructions when needed.
 4. Link relevant PRs/issues and the release tag.
 5. Do not mark a milestone complete unless its defined acceptance tests pass.
+
+### Unpublished candidate — issue #21
+- Opt-in fresh isolated Docker lab implementation with the same Safe Apply and selected service controls; actual Docker acceptance remains required.

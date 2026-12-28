@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: v0.3.0 Ubuntu service administration and UFW Safe Apply. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
+> Current source: unpublished local v0.3.3 experimental stabilization candidate; latest published stable remains v0.3.0. Candidate qualification is incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -13,6 +13,13 @@ WallForge is an early-stage, open-source web application for **safe Ubuntu firew
 
 > [!WARNING]
 > Not independently security audited. Use a recoverable Ubuntu host and trusted access only. The API listens on loopback HTTPS; never expose it directly on the Internet.
+
+## Unreleased UFW development
+P2B [typed routed/FORWARD selectors](docs/UFW_CAPABILITIES.md) (#78) is a separate backend draft after P2A. Both exact existing interface names, explicit non-overlapping networks, bounded TCP/UDP both sides excluding management, and already-enabled forwarding on both links/family plus qualified stock reload and before/after framework policy are required. No application sysctl/route/default/bridge/NAT changes. UI/Windows/native qualification separate.
+
+P2A [host input/output and exact existing interface selectors](docs/UFW_CAPABILITIES.md) (#75) is a separate backend draft after P1. Outbound requires both bounded TCP/UDP port sets excluding management/SSH, no route/forwarding configuration or default-policy changes; interface identity revalidated through confirmation. Route/FORWARD is separate P2B, not available in P2A. UI/Windows qualification separate.
+
+P1 [typed source/destination numeric TCP/UDP selector sets](docs/UFW_CAPABILITIES.md) (#70) is a separate backend draft after P0. Existing public release and deployed candidates are unchanged. Expanded selectors require the qualified UFW package, preserve management/SSH protection and Safe Apply recovery; P1 UI and installed Windows tests are separate. No arbitrary rule strings, named services, interface/route or framework mutation.
 
 ## Architecture
 
@@ -34,6 +41,24 @@ Local Linux accounts authenticate to WallForge through PAM; there is **no second
 | 0.3.0 | systemd service inventory, selected APT catalogue/install, selected service controls, bounded journal, UFW enable/disable with rollback |
 
 Service administration is admin-only. SSH and control-plane disruption is refused; nginx supports start/stop/restart and boot enable/disable, SSH start/enable only, and UFW engine state is controlled through Safe Apply. Other service units are inventory-only. Packages are restricted to ufw, openssh-server and nginx; no arbitrary commands, package removals or arbitrary sources. For historical planning see [roadmap](docs/ROADMAP.md); future milestones are not shipped capabilities.
+
+## Unreleased local candidate capabilities (not in public v0.3.0)
+
+The owner accepted the previous unpublished local 0.3.1 lab. Those service-discovery and visual improvements are preserved in local 0.3.2:
+
+- **Installed systemd services:** combined name/runtime/load/boot filtering, reversible accessible column sorting, counts and reset. See [installed service filters and sorting](docs/SERVICE_INVENTORY_FILTERS.md) and [Issue #20](https://github.com/mehrdadbahrainy/wallforge/issues/20).
+- **Local APT package catalogue:** bounded, admin-only search/page of names, descriptions, installed and candidate versions and verified installed package file evidence; never updates repositories or installs packages. See [catalogue help, prerequisites and limitations](docs/APT_CATALOGUE.md) and [Issue #19](https://github.com/mehrdadbahrainy/wallforge/issues/19).
+
+Existing selected service lifecycle allowlist and default Docker read-only boundary remain unchanged; [#21 opt-in isolated writable lab](docs/DOCKER_LAB_WRITABLE.md) is a separate host-attested experimental mode, with no arbitrary commands or unreviewed installation permissions. See [local candidate version/installation/test checklist](docs/LOCAL_CANDIDATE_0.3.1.md). Previous local 0.3.1 and corrected 0.3.2 were accepted in isolated Windows labs; this new 0.3.3 requires independent exact acceptance. Latest public release is 0.3.0.
+
+Development candidate only: [#25 selected package metadata race handling](docs/API.md#selected-package-metadata-failure--development-candidate-25-not-shipped) preserves actual service/job status while APT metadata is unavailable, with bounded retry and honest unknown states. No new install permission or public release.
+
+### Accepted local 0.3.2 baseline: verified package transactions (unpublished)
+
+The accepted local 0.3.2 baseline adds installed-package update discovery with single/selected/all-eligible preview ([#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)) and safe installation preview from the local APT catalogue ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31)), explicit consent, revalidation and server job status. The integrated API, root-owned worker and UI require their own exact artifact and real disposable acceptance; they do not change the accepted 0.3.1 lab or claim a release. See [candidate package transactions help](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md) and [the staged package/service roadmap #34](https://github.com/mehrdadbahrainy/wallforge/issues/34). No arbitrary package commands or unconditional bulk upgrades. Development follow-up [#41](https://github.com/mehrdadbahrainy/wallforge/issues/41) addresses transient read-only service/job/update contention observed during actual local 0.3.2 acceptance; known-busy GET retries only, no mutation replay. It is not part of the accepted local artifact until a new candidate qualifies. [#40](https://github.com/mehrdadbahrainy/wallforge/issues/40) covers the candidate SSH socket-only runtime and firewall-protection regression found during actual Windows acceptance; the corrected exact artifact passed real stop/restart validation and local handoff. Fixed named initial installation for absent UFW/OpenSSH remains separately guarded with explicit consent and signed new-only dependency checks; protected upgrades remain blocked. See [integration/install checklist](docs/LOCAL_CANDIDATE_0.3.2.md) and [APT safety contract](docs/APT_TRANSACTIONS.md).
+### Experimental local 0.3.3 stabilization (not installed or released)
+
+[Candidate-only agent response allocation-path improvement](docs/AGENT_RESPONSE_ALLOCATION.md) for [#17](https://github.com/mehrdadbahrainy/wallforge/issues/17): bounded cleared buffers and owned JSON results based on measured native allocation stacks. The measured #37/#39 candidate showed lower memory with comparable latency in bounded same-VM trials; this new exact integration of #41 and #37 needs independent resource/installed acceptance. See [0.3.3 qualification](docs/LOCAL_CANDIDATE_0.3.3.md). No GC policy, permissions, installed sample or public release changes.
 
 ## Security priorities
 
@@ -65,6 +90,10 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 - نسخه 0.3.0: مدیریت ایمن سرویس‌ها و بسته‌های منتخب، مشاهده لاگ و فعال/غیرفعال کردن UFW با بازگشت خودکار؛ وضعیت انتشار در [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest)
 - قابلیت‌های مدیریت کاربران، کلیدهای SSH و دسترسی sudo در نسخه‌های بعدی
 
+نامزد توسعه (#25، هنوز منتشر نشده): خطای موقت cache بسته‌های منتخب APT باعث حذف فهرست واقعی سرویس‌ها نمی‌شود؛ نسخه نامشخص و وضعیت job نمایش داده شده و نصب تا بازیابی اطلاعات معتبر در رابط غیرفعال است. هیچ مجوز نصب جدید یا اجرای خودکار نصب وجود ندارد.
+
+نامزد محلی منتشرنشدهٔ 0.3.2: پیش‌نمایش نصب بسته‌های واجد شرایط از منابع پیکربندی‌شدهٔ امضاشده، ارتقای یک/چند/همهٔ بسته‌های واجد شرایط، تأیید صریح و اعتبارسنجی دوباره، نمایش وضعیت واقعی و نتیجهٔ مشاهده‌شدهٔ Job. عملیات محافظت‌شده و rollback تضمینی نداریم؛ نصب اولیهٔ ثابت UFW/OpenSSH مسیر جداگانه و محدود دارد. [راهنما](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md). آزمون مستقل نسخهٔ جدید و صلاحیت محیط عملیاتی هنوز لازم است.
+
 برای مشاهده امکانات دقیق هر نسخه، فایل [نقشه راه](docs/ROADMAP.md) را ببینید.
 
 
@@ -76,4 +105,16 @@ We follow SemVer and keep [CHANGELOG.md](CHANGELOG.md) using **Added / Changed /
 - [Release notes](docs/RELEASE_NOTES_v0.1.0.md), [test report](docs/TEST_REPORT_v0.1.0.md), [CI status](docs/CI_STATUS_v0.1.0.md), [release checklist](docs/RELEASE_CHECKLIST_v0.1.0.md)
 - [Roadmap](docs/ROADMAP.md) and [release reconciliation](docs/RELEASE_RECONCILIATION_2026-12-27.md)
 
-Historical RC1 and RC2 Docker laboratory guides are kept separately; use the stable native guide for new installations. Previous release assets and tags are unchanged.
+[Docker lab read-only inventory (development candidate, #10)](docs/DOCKER_LAB_READONLY.md) documents the candidate-only compatibility scope. Historical RC1 and RC2 Docker laboratory guides are kept separately; use the stable native guide for new installations. Previous release assets and tags are unchanged.
+
+### Candidate: writable isolated Docker lab (not yet released)
+
+See [the capability and security contract](docs/DOCKER_LAB_WRITABLE.md). The published read-only preview and native installer are unchanged.
+
+### Unreleased firewall inventory development
+
+See [structured firewall rule inventory](docs/FIREWALL_RULE_INVENTORY.md) for candidate-only typed UFW rows and drift-safe inline actions. Individual rule disable/re-enable remains planned separately; the public v0.3.0 release is unchanged.
+
+### Unreleased UFW protocol capability development (#60 / #61)
+
+See [version-aware UFW capabilities and safety phases](docs/UFW_CAPABILITIES.md). P0 is a separate backend development draft; no claim that unsupported CLI or framework options are available and no change to public v0.3.0 or accepted local version.

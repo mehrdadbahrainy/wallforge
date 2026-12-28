@@ -21,6 +21,8 @@ jobs:
         run: dotnet build src/WallForge.Api/WallForge.Api.csproj -c Release -warnaserror
       - name: Run safe, dependency-free smoke tests
         run: dotnet run -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj
+      - name: Agent response ownership, malformed/large/cancelled and allocation regression
+        run: dotnet run --no-build -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -- --agent-response-only
       - name: Verify systemd service syntax
         run: systemd-analyze verify ops/systemd/wallforge-api.service
       - name: Smoke-test HTTP routing and auth denial
@@ -35,6 +37,8 @@ jobs:
             sleep 1
           done
           grep -q '"status":"ok"' /tmp/wf-health.json
+          test "$(python3 ops/check-version.py)" = "0.3.3"
+          python3 -c 'import json; d=json.load(open("/tmp/wf-health.json")); assert d["version"]=="0.3.3" and d["channel"]=="local-candidate"'
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:5098/api/auth/csrf)" = "403"
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:5098/api/host/users)" = "401"
           test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5098/api/auth/login -H 'Content-Type: application/json' --data '{"userName":"root","password":"x"}')" = "400"
@@ -144,6 +148,8 @@ jobs:
           bash -n preview/install.sh
           test -x preview/api/WallForge.Api
           test -f preview/api/wwwroot/index.html
+          cp VERSION preview/VERSION.txt
+          printf "%s\n" "$GITHUB_SHA" > preview/SOURCE_COMMIT.txt
           tar -czf wallforge-local-preview-linux-x64.tar.gz -C preview .
           sha256sum wallforge-local-preview-linux-x64.tar.gz > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
