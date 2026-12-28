@@ -507,6 +507,142 @@ def d1_status_details(observe=True):
     return result
 
 
+# P5A0: static stock framework provenance only, never a live/effective
+# kernel projection or a framework mutation. Ubuntu Noble ufw 0.36.2-6
+# archive package sha256 096eb403ecaf6740d160bb306970f025222ef71324319cc1cb78d06dfa462ef1.
+# Registry independently checked against all four files in that package.
+P5A_FILE_LIMIT=16384
+P5A_TOTAL_LIMIT=131072  # Aggregate reserved read bytes across BOTH observations.
+P5A_ROW_LIMIT=128
+P5A_RESPONSE_LIMIT=32768
+P5A_VERSION_ARGV=('/usr/bin/dpkg-query','-W',r'-f=${Status}\n${Version}\n${Architecture}\n','ufw')
+P5A_VERSION_OUTPUT='install ok installed\n0.36.2-6\nall\n'
+P5A_SLOTS=(
+    ('before-v4','ipv4','before','before.rules','d63bc8bb2df0d20909267b7b40cb5cc187baba6e0baf95bbf71ac14f92df8e6c',(
+        ('input',('loopback','established-related','invalid-log','invalid-drop','icmp-destination-unreachable','icmp-time-exceeded','icmp-parameter-problem','icmp-echo-request-fallback','dhcp-client','nonlocal-guard','multicast-mdns','multicast-upnp')),
+        ('output',('loopback','established-related')),
+        ('forward',('established-related','icmp-destination-unreachable','icmp-time-exceeded','icmp-parameter-problem','icmp-echo-request-fallback')),
+        ('not-local',('local-return','multicast-return','broadcast-return','nonlocal-log','nonlocal-drop')))),
+    ('before-v6','ipv6','before','before6.rules','e31099b46c2ae40afa92e90dbe5d575c438327e1a4374355872f5eb37db3307b',(
+        ('input',('loopback','rh0-drop','established-related','icmpv6-echo-reply','invalid-log','invalid-drop','icmpv6-destination-unreachable','icmpv6-packet-too-big','icmpv6-time-exceeded','icmpv6-parameter-problem','icmpv6-echo-request-fallback','router-solicitation','router-advertisement','neighbor-solicitation','neighbor-advertisement','ind-solicitation','ind-advertisement','mld-query','mld-report','mld-done','mld-report-v2','send-certificate-solicitation','send-certificate-advertisement','mr-advertisement','mr-solicitation','mr-termination','home-agent-discovery-request','home-agent-discovery-reply','mobile-prefix-solicitation','mobile-prefix-advertisement','dhcpv6-client','multicast-mdns','multicast-upnp')),
+        ('output',('loopback','rh0-drop','established-related','icmpv6-destination-unreachable','icmpv6-packet-too-big','icmpv6-time-exceeded','icmpv6-parameter-problem','icmpv6-echo-request-fallback','icmpv6-echo-reply','router-solicitation','neighbor-advertisement','neighbor-solicitation','router-advertisement','ind-solicitation','ind-advertisement','mld-query','mld-report','mld-done','mld-report-v2','send-certificate-solicitation','send-certificate-advertisement','mr-advertisement','mr-solicitation','mr-termination')),
+        ('forward',('rh0-drop','established-related','icmpv6-destination-unreachable','icmpv6-packet-too-big','icmpv6-time-exceeded','icmpv6-parameter-problem','icmpv6-echo-request-fallback','icmpv6-echo-reply')))),
+    ('after-v4','ipv4','after','after.rules','c1be61c17e850ea16dc5a02be22e0ec79b631904c2383353da360bce2dfc6b64',(
+        ('input',('policy-skip-netbios-name','policy-skip-netbios-datagram','policy-skip-netbios-session','policy-skip-smb','policy-skip-dhcp-server','policy-skip-dhcp-client','policy-skip-broadcast')),)),
+    ('after-v6','ipv6','after','after6.rules','ee5f2e14d2ae6c33ffac9614dfc6035f33a1faae94542751738f26b2859e3e13',(
+        ('input',('policy-skip-netbios-name','policy-skip-netbios-datagram','policy-skip-netbios-session','policy-skip-smb','policy-skip-dhcpv6-client','policy-skip-dhcpv6-server')),)),
+)
+P5A_DIRECTORIES=(('etc','ufw'),('usr','share','ufw','iptables'))
+
+
+def p5a_version():
+    # No caller-supplied argv. Confirm installed package state, not just a
+    # residual dpkg version; use the existing bounded pipe collector only.
+    return _d1_capture_process(P5A_VERSION_ARGV,128,2)==P5A_VERSION_OUTPUT
+
+
+def p5a_read_file(fd,name,info):
+    # The per-file reservation includes exactly one oversize detection byte.
+    # Do not reuse the buffered A1 reader: its read-ahead can exceed this
+    # reservation if the file grows after descriptor validation.
+    signature=profile_stat_signature(info)
+    file_fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
+    try:
+        require(profile_stat_signature(os.fstat(file_fd))==signature,'Framework file changed while opening.')
+        remaining=info.st_size+1
+        raw=bytearray()
+        while remaining:
+            chunk=os.read(file_fd,remaining)
+            if not chunk:break
+            raw.extend(chunk)
+            remaining-=len(chunk)
+        require(len(raw)==info.st_size and
+                profile_stat_signature(os.fstat(file_fd))==signature and
+                profile_stat_signature(os.stat(name,dir_fd=fd,follow_symlinks=False))==signature,
+                'Framework file changed during read.')
+        return raw
+    finally:os.close(file_fd)
+
+
+def p5a_file(fd,name,budget):
+    try:
+        info=os.stat(name,dir_fd=fd,follow_symlinks=False)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022 and
+                info.st_nlink==1 and 0<=info.st_size<=P5A_FILE_LIMIT,'Framework file unavailable.')
+        # Reserve possible actual read bytes BEFORE opening, including a raced
+        # file or one extra byte used to detect oversize. Never reclaim budget.
+        require(info.st_size+1<=budget[0],'Framework aggregate read limit.')
+        budget[0]-=info.st_size+1
+        sig=profile_stat_signature(info)
+        raw=p5a_read_file(fd,name,info)
+        require(profile_stat_signature(os.stat(name,dir_fd=fd,follow_symlinks=False))==sig,
+                'Framework file changed during observation.')
+        # Never parse the raw bytes, even if they look like a curated template.
+        return (sig,hashlib.sha256(raw).hexdigest())
+    except (OSError,Rejected,UnicodeError):return None
+
+
+def p5a_observation(budget):
+    """One complete version + eight fixed-file observation; no raw data leaves
+    the helper. Capture directory/file identity, metadata excluding atime and
+    internal digests. Both observations are required before producing rows."""
+    try:version=p5a_version()
+    except (OSError,Rejected,UnicodeError,subprocess.TimeoutExpired):version=None
+    dirs=[]
+    for path in P5A_DIRECTORIES:
+        fd=None
+        try:
+            fd=trusted_profile_directory(path)
+            before=profile_stat_signature(os.fstat(fd))
+            files=tuple(p5a_file(fd,slot[3],budget) for slot in P5A_SLOTS)
+            after=profile_stat_signature(os.fstat(fd))
+            dirs.append((before,files) if before==after else (None,(None,)*len(P5A_SLOTS)))
+        except (OSError,Rejected,UnicodeError):dirs.append((None,(None,)*len(P5A_SLOTS)))
+        finally:
+            if fd is not None:os.close(fd)
+    return version,tuple(dirs)
+
+
+def p5a_framework_inventory(scope):
+    require(scope in ('native-host','isolated-container'),'Framework scope unavailable.')
+    result=dict(readOnly=True,manageable=False,scope=scope,observedUfwVersion=None,
+                available=False,effectiveState='not-inspected',
+                capabilities=dict(frameworkWrite=False,icmpWrite=False,sctpWrite=False),
+                files=[dict(slot=s[0],family=s[1],stage=s[2],status='unavailable',rows=[]) for s in P5A_SLOTS],issues=[])
+    budget=[P5A_TOTAL_LIMIT]
+    first=p5a_observation(budget);second=p5a_observation(budget)
+    if first!=second:
+        result['issues']=['framework-observation-unstable'];return result
+    version,dirs=first
+    if version is not True:
+        result['issues']=['ufw-version-unavailable' if version is None else 'unqualified-ufw-version'];return result
+    result['observedUfwVersion']=QUALIFIED_UFW_VERSION
+    all_stock=True
+    for i,slot in enumerate(P5A_SLOTS):
+        pair=[d[1][i] for d in dirs]
+        if any(record is None for record in pair):all_stock=False;continue
+        status='verified-stock' if all(record[1]==slot[4] for record in pair) else 'external-unparsed'
+        result['files'][i]['status']=status
+        if status!='verified-stock':all_stock=False
+    # No partial stock rows when the whole two-observation generation is
+    # unavailable or external. Stable file-level statuses are still useful.
+    if not all_stock:
+        result['issues']=['framework-generation-unqualified'];return result
+    row_count=sum(len(purposes) for slot in P5A_SLOTS for _,purposes in slot[5])
+    require(row_count<=P5A_ROW_LIMIT,'Framework registry limit exceeded.')
+    for i,s in enumerate(P5A_SLOTS):
+        result['files'][i]['rows']=[dict(stockId=f'{s[0]}:{chain}:{ordinal}',chain=chain,ordinal=ordinal,
+            purpose=purpose,provenance='stock-package',immutable=True,manageable=False,
+            ufwNumber=None,effectiveState='not-inspected')
+            for chain,purposes in s[5] for ordinal,purpose in enumerate(purposes,1)]
+    result['available']=True
+    # Bound actual on-wire envelope including newline; fail closed rather than
+    # return a truncated or partially verified result. All IDs/enums are fixed.
+    require(len(json.dumps({'ok':True,'data':result},separators=(',',':')).encode())+1<P5A_RESPONSE_LIMIT,
+            'Framework response limit exceeded.')
+    return result
+
+
 def profile_directory_snapshot():
     fd=trusted_profile_directory(('etc','ufw','applications.d'))
     try:
@@ -2211,6 +2347,7 @@ class SafeApply:
         self.plans = {}
         self.package_plans = {}
         self.d1_next_read = float('-inf')
+        self.p5a_next_read = float('-inf')
 
     def record(self,action,actor,change_id,required=True,**detail):
         record={'when':self.wall(),'event':action,'actor':actor,'changeId':change_id,**detail}
@@ -2925,6 +3062,14 @@ class SafeApply:
         if op=='packages-plan':
             keys(request,('op','actor','request'))
             return self.package_plan(actor,request['request'])
+        if op=='firewall-framework-provenance':
+            keys(request,('op','actor'))
+            require(self.clock()>=self.p5a_next_read,'Framework provenance refresh is busy; wait before refreshing.')
+            try:
+                result=p5a_framework_inventory('isolated-container' if isinstance(self.backend,DockerLabBackend) else 'native-host')
+                authorize_actor(actor)  # Current local role/account after the bounded read.
+                return result
+            finally:self.p5a_next_read=self.clock()+3
         if op=='firewall-status-details':
             keys(request,('op','actor'))
             require(self.clock()>=self.d1_next_read,'Status details refresh is busy; wait before refreshing.')

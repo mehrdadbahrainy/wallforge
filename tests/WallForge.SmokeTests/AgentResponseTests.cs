@@ -41,6 +41,21 @@ internal static class AgentResponseTests
         {
             var p=new TrackingPool();try{_=await Read(wire,p,chunk,cancel);throw new Exception("Expected rejection");}catch(T){verify(p.Outstanding==0&&p.Returned==p.Rented&&p.Cleared==p.Rented,name);}
         }
+        // The P5A0 fixed route has its own smaller on-wire cap, while existing
+        // agent requests retain the exact former maximum and pooling behavior.
+        var frameworkExact=prefix+new string('x',SafeApplyClient.FrameworkResponseBytes-prefix.Length-suffix.Length)+suffix;
+        var frameworkPool=new TrackingPool();
+        using(var frameworkStream=new ChunkedStream(Encoding.UTF8.GetBytes(frameworkExact),3001))
+        {
+            var frameworkBody=await ExecuteAsync(await SafeApplyClient.ReadResponseAsync(frameworkStream,CancellationToken.None,frameworkPool,frameworkRead:true));
+            verify(frameworkBody.Status==200&&frameworkPool.Outstanding==0&&frameworkPool.Cleared==frameworkPool.Rented&&frameworkPool.MaxRent==SafeApplyClient.FrameworkResponseBytes,"framework exact cap accepted and pools cleared");
+        }
+        var overFrameworkPool=new TrackingPool();
+        using(var tooLargeFramework=new ChunkedStream(Encoding.UTF8.GetBytes(prefix+new string('x',SafeApplyClient.FrameworkResponseBytes)+suffix),3001))
+        {
+            try{_=await SafeApplyClient.ReadResponseAsync(tooLargeFramework,CancellationToken.None,overFrameworkPool,frameworkRead:true);throw new Exception("Expected framework oversize rejection");}
+            catch(IOException){verify(overFrameworkPool.Outstanding==0&&overFrameworkPool.Cleared==overFrameworkPool.Rented&&overFrameworkPool.MaxRent==SafeApplyClient.FrameworkResponseBytes,"framework oversize rejected without exceeding cap or retaining buffers");}
+        }
         await Fails<IOException>(prefix+new string('x',SafeApplyClient.MaxResponseBytes)+suffix,"over-limit response rejected and every grown buffer cleared",8192);
         await Fails<IOException>("partial","truncated response rejected and pool cleared");
         await Fails<JsonException>("invalid\n","invalid JSON rejected and pool cleared");

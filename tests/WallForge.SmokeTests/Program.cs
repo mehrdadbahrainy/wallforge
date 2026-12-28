@@ -83,6 +83,21 @@ for(int i=1;i<32;i++)
 monotonicClock.AdvanceMonotonic(TimeSpan.FromMinutes(15));
 Verify(monotonicRegistry.Renew(monoCap.Principal(),monoCap.Ticket()) is null,"stalled UTC cannot extend monotonic 8h absolute limit");
 
+// P5A0 result-delivery authority is separate from the initial endpoint filter.
+// A lease expiring/logout or role loss after the agent read may not return data.
+var frameworkClock=new FixtureClock();var frameworkLeases=new SessionRegistry(frameworkClock);
+var fwLease=frameworkLeases.Create("frameworkfixture")!;var protectedPayload=Results.Json(new {readOnly=true});
+Verify(ReferenceEquals(SafeApplyEndpoints.AuthorizeFrameworkDelivery(fwLease.Principal(),fwLease.Ticket(),frameworkLeases,_=>"admin",protectedPayload),protectedPayload),"framework current admin lease delivers owned payload");
+frameworkClock.Advance(TimeSpan.FromMinutes(19));
+Verify(ReferenceEquals(SafeApplyEndpoints.AuthorizeFrameworkDelivery(fwLease.Principal(),fwLease.Ticket(),frameworkLeases,_=>"admin",protectedPayload),protectedPayload) && frameworkLeases.Read(fwLease.Principal(),fwLease.Ticket())?.Idle==fwLease.Idle,"framework delivery does not renew idle");
+frameworkClock.Advance(TimeSpan.FromMinutes(1));
+Verify(SafeApplyEndpoints.AuthorizeFrameworkDelivery(fwLease.Principal(),fwLease.Ticket(),frameworkLeases,_=>throw new Exception("expired lease must not look up role"),protectedPayload) is IStatusCodeHttpResult{StatusCode:401},"framework delivery rejects lease expired during read");
+var fwRevoked=frameworkLeases.Create("frameworkfixture")!;
+Verify(SafeApplyEndpoints.AuthorizeFrameworkDelivery(fwRevoked.Principal(),fwRevoked.Ticket(),frameworkLeases,_=>{frameworkLeases.Revoke(fwRevoked.Principal(),fwRevoked.Ticket());return "admin";},protectedPayload) is IStatusCodeHttpResult{StatusCode:401},"framework delivery rechecks lease after concurrent logout during role lookup");
+var fwChanged=frameworkLeases.Create("frameworkfixture")!;
+Verify(SafeApplyEndpoints.AuthorizeFrameworkDelivery(fwChanged.Principal(),fwChanged.Ticket(),frameworkLeases,_=>"viewer",protectedPayload) is Microsoft.AspNetCore.Http.HttpResults.ForbidHttpResult,"framework delivery rejects admin-to-viewer role change");
+Verify(SafeApplyEndpoints.AuthorizeFrameworkDelivery(fwChanged.Principal(),fwChanged.Ticket(),frameworkLeases,_=>null,protectedPayload) is IStatusCodeHttpResult{StatusCode:401} && frameworkLeases.Read(fwChanged.Principal(),fwChanged.Ticket()) is null,"framework delivery revokes lease when role disappears");
+
 string ProtectedCookie(IServiceProvider services,string name,int invalidMinutes=0)
 {
     var options=services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
@@ -350,7 +365,7 @@ using (var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.We
     var health = await client.GetAsync("/api/health");
     Verify(health.StatusCode == System.Net.HttpStatusCode.OK, "HTTPS health endpoint");
     Verify(health.Headers.CacheControl?.NoStore == true, "API health no-store");
-    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/overview", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history", "/api/host/firewall/application-profiles", "/api/host/firewall/status-details", "/api/host/services/inventory", "/api/host/services/logs?unit=ufw.service" })
+    foreach (var route in new[] { "/api/auth/me", "/api/host/firewall", "/api/host/overview", "/api/host/users", "/api/audit", "/api/host/firewall/changes/pending", "/api/host/firewall/changes/history", "/api/host/firewall/application-profiles", "/api/host/firewall/status-details", "/api/host/firewall/framework-provenance", "/api/host/services/inventory", "/api/host/services/logs?unit=ufw.service" })
     {
         var response = await client.GetAsync(route);
         Verify(response.StatusCode == System.Net.HttpStatusCode.Unauthorized, "anonymous rejected: " + route);
@@ -430,6 +445,12 @@ try
         Verify(restrictedDetails.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable && restrictedDetails.Headers.CacheControl?.NoStore==true,"restricted Docker status details unavailable and no-store");
     using(var arbitraryDetails=await DockerSend("/api/host/firewall/status-details?report=raw&chain=INPUT","alex"))
         Verify(arbitraryDetails.StatusCode==System.Net.HttpStatusCode.BadRequest,"status details rejects arbitrary report or chain queries");
+    using(var viewerFramework=await DockerSend("/api/host/firewall/framework-provenance","bob"))
+        Verify(viewerFramework.StatusCode==System.Net.HttpStatusCode.Forbidden && viewerFramework.Headers.CacheControl?.NoStore==true,"framework provenance viewer denied and no-store");
+    using(var restrictedFramework=await DockerSend("/api/host/firewall/framework-provenance","alex"))
+        Verify(restrictedFramework.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable && restrictedFramework.Headers.CacheControl?.NoStore==true,"restricted Docker framework provenance unavailable and no-store");
+    using(var arbitraryFramework=await DockerSend("/api/host/firewall/framework-provenance?file=/etc/shadow&chain=INPUT","alex"))
+        Verify(arbitraryFramework.StatusCode==System.Net.HttpStatusCode.BadRequest,"framework provenance rejects arbitrary file or chain queries");
     foreach(var route in new[]{"/api/host/packages/upgradable","/api/host/packages/job","/api/host/packages/job?jobId="+new string('a',48),"/api/host/packages/upgradable?q=nginx&limit=1&offset=0"})
     {
         using var anonymousPackage=await dockerClient.GetAsync(route);Verify(anonymousPackage.StatusCode==System.Net.HttpStatusCode.Unauthorized,"package endpoint anonymous denied");

@@ -223,6 +223,88 @@ def status_details_acceptance(admin,viewer,baseline):
     status_details_browser_gate('pending',admin)
 
 
+def framework_provenance_acceptance(admin,viewer,baseline):
+    # P5A0 real stock endpoint and an independent subprocess allowlist trace
+    # of the installed agent helper. Faults use separate root-owned temporary
+    # file sources only; never alter actual framework, config or kernel paths.
+    assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and os.geteuid()==0 and socket.gethostname()=='wf-native'
+    assert system('systemd-detect-virt',check=False).returncode==0
+    import importlib.util,sys,tempfile
+    from unittest import mock
+    route='/api/host/firewall/framework-provenance';names=('before.rules','before6.rules','after.rules','after6.rules')
+    installed=pathlib.Path('/etc/ufw');shipped=pathlib.Path('/usr/share/ufw/iptables')
+    paths=[base/name for base in (installed,shipped) for name in names]+[*RULEFILES,pathlib.Path('/etc/ufw/ufw.conf'),pathlib.Path('/etc/default/ufw'),pathlib.Path('/etc/ufw/sysctl.conf')]
+    def state():
+        return ([(p.read_bytes(),p.stat().st_mode,p.stat().st_uid,p.stat().st_gid) for p in paths],
+                system('iptables','-S').stdout,system('ip6tables','-S').stdout,
+                sorted(line.split()[0] for line in pathlib.Path('/proc/modules').read_text().splitlines()))
+    before=state();assert not JOURNAL.exists() and not DISABLED.exists()
+    Client().call(route,status=401);viewer.call(route,status=403);admin.call(route+'?file=/etc/shadow&chain=INPUT',status=400)
+    with admin.opener.open(BASE+route,timeout=20) as response:
+        assert response.status==200 and response.headers.get('Cache-Control')=='no-store'
+        raw=response.read(32769);assert len(raw)<32768;result=json.loads(raw)
+    assert result['available'] and result['readOnly'] and not result['manageable'] and result['scope']=='native-host' and result['observedUfwVersion']=='0.36.2-6'
+    assert result['effectiveState']=='not-inspected' and result['capabilities']==dict(frameworkWrite=False,icmpWrite=False,sctpWrite=False) and result['issues']==[]
+    assert [f['status'] for f in result['files']]==['verified-stock']*4 and [len(f['rows']) for f in result['files']]==[24,65,7,6]
+    rows=[r for f in result['files'] for r in f['rows']];assert len({r['stockId'] for r in rows})==102
+    assert all(r['immutable'] and not r['manageable'] and r['ufwNumber'] is None and r['effectiveState']=='not-inspected' for r in rows)
+    assert snapshot()==baseline and state()==before and not JOURNAL.exists() and not DISABLED.exists()
+    # Validate direct installed helper path with a strict process trace. The
+    # only accepted child process per complete observation is dpkg metadata.
+    spec=importlib.util.spec_from_file_location('wf_native_p5a0_agent','/usr/local/libexec/wallforge-agent.py');module=importlib.util.module_from_spec(spec)
+    old=sys.dont_write_bytecode;sys.dont_write_bytecode=True
+    try:spec.loader.exec_module(module)
+    finally:sys.dont_write_bytecode=old
+    actual_popen=module.subprocess.Popen;calls=[]
+    def traced(argv,*args,**kwargs):
+        assert tuple(argv)==module.P5A_VERSION_ARGV,('disallowed P5A child',argv)
+        calls.append(tuple(argv));return actual_popen(argv,*args,**kwargs)
+    def observe(expected=None):
+        calls.clear()
+        with mock.patch.object(module.subprocess,'Popen',side_effect=traced):observed=module.p5a_framework_inventory('native-host')
+        assert calls==[module.P5A_VERSION_ARGV]*2
+        if expected is not None:assert observed==expected
+        return observed
+    def no_rows(value):assert not value['available'] and value['effectiveState']=='not-inspected' and all(not f['rows'] for f in value['files'])
+    observe(result)
+    with tempfile.TemporaryDirectory(prefix='wf-p5a0-fixture-',dir='/root') as temp:
+        root=pathlib.Path(temp);left=root/'installed';right=root/'shipped';left.mkdir();right.mkdir()
+        for dest in (left,right):
+            for name in names:(dest/name).write_bytes((shipped/name).read_bytes());(dest/name).chmod(0o600)
+        original_open=module.trusted_profile_directory
+        def fixture_open(parts):
+            assert parts in module.P5A_DIRECTORIES
+            return original_open(tuple((left if parts==module.P5A_DIRECTORIES[0] else right).relative_to('/').parts))
+        with mock.patch.object(module,'trusted_profile_directory',side_effect=fixture_open):
+            observe(result)
+            target=left/'before.rules';original=target.read_bytes();other=right/'before.rules';secret=b'CUSTOM-FIXTURE-ONLY-DO-NOT-RETURN'
+            target.write_bytes(original+secret);opaque=observe();no_rows(opaque);assert opaque['files'][0]['status']=='external-unparsed' and secret.decode() not in json.dumps(opaque)
+            other.write_bytes(original+secret);opaque=observe();no_rows(opaque);assert opaque['files'][0]['status']=='external-unparsed'  # identical custom bytes are still not stock
+            other.write_bytes(original);target.write_bytes(b'x'*(16384+1));oversize=observe();no_rows(oversize);assert oversize['files'][0]['status']=='unavailable'
+            target.unlink();target.symlink_to(other);linked=observe();no_rows(linked);assert linked['files'][0]['status']=='unavailable';target.unlink()
+            os.link(other,target);linked=observe();no_rows(linked);assert linked['files'][0]['status']=='unavailable';target.unlink()
+            os.mkfifo(target);fifo=observe();no_rows(fifo);assert fifo['files'][0]['status']=='unavailable';target.unlink()
+            target.write_bytes(original);target.chmod(0o666);untrusted=observe();no_rows(untrusted);assert untrusted['files'][0]['status']=='unavailable';target.chmod(0o600)
+            os.chown(target,1000,1000);untrusted=observe();no_rows(untrusted);assert untrusted['files'][0]['status']=='unavailable';os.chown(target,0,0)
+            observe(result)
+            original_observe=module.p5a_observation;attempt=[0]
+            def drift(budget):
+                value=original_observe(budget);attempt[0]+=1
+                if attempt[0]==1:target.write_bytes(original+secret)
+                return value
+            with mock.patch.object(module,'p5a_observation',side_effect=drift):
+                raced=observe();no_rows(raced);assert raced['issues']==['framework-observation-unstable']
+            assert attempt==[2];target.write_bytes(original)
+        alias=root/'parent-link';alias.symlink_to(left,target_is_directory=True)
+        def untrusted_parent(parts):
+            assert parts in module.P5A_DIRECTORIES
+            return original_open(tuple((alias if parts==module.P5A_DIRECTORIES[0] else right).relative_to('/').parts))
+        with mock.patch.object(module,'trusted_profile_directory',side_effect=untrusted_parent):
+            unavailable=observe();no_rows(unavailable);assert all(f['status']=='unavailable' for f in unavailable['files'])
+    assert state()==before and snapshot()==baseline and not JOURNAL.exists() and not DISABLED.exists()
+    evidence('actual installed P5A0 static stock provenance 102 immutable rows, no-store/RBAC/query, pinned paired file fault/drift/oversize/path/owner trace only two fixed dpkg metadata children per read, exact bytes/mode/owner/live/module state unchanged; no kernel or framework write')
+
+
 def application_profiles_acceptance(admin,viewer,baseline):
     # Explicit disposable native fixture: product GET itself may not write
     # profiles, rule files, live firewall, desired state, or pending journal.
@@ -391,10 +473,13 @@ def application_profiles_acceptance(admin,viewer,baseline):
         # D1 config-only while pending avoids the UFW advisory runtime lock.
         details=admin.call('/api/host/firewall/status-details')
         assert details['configurationStatus']=='known' and details['observedManagedStatus']=='unknown' and details['agreement']=='unknown' and details['issues']==['pending-change-observation-deferred']
+        framework=admin.call('/api/host/firewall/framework-provenance')
+        assert framework['available'] and framework['effectiveState']=='not-inspected' and sum(len(f['rows']) for f in framework['files'])==102 and not any(framework['capabilities'].values())
         assert JOURNAL.read_bytes()==pending_bytes and snapshot()==pending_snapshot and live()==pending_live
         admin.change('rollback',cid)
         assert snapshot()==baseline and live()==original_live
         evidence('installed native read-only UFW application profile catalogue, actual list/info and numeric expansion, protected/broad/named/implicit/duplicate/inherited refused, malformed/symlink/drift fail closed; no profile/rule/kernel/config/pending mutation')
+        evidence('P5A0 actual pending read preserved exact journal and postimage, no UFW runtime lock')
     finally:
         for path in paths+[hostile,malformed]:
             if path.exists() or path.is_symlink():path.unlink()
@@ -1996,12 +2081,17 @@ def setup_and_validate():
         system('passwd','-l','wf-safe-admin')
         try:
             admin.preview(rule(),status=401) # new server lease revoked before dispatch
+            admin.call('/api/host/firewall/framework-provenance',status=401)
             # Prove the original independent root-agent guard still rejects a
             # direct request from its exact authorized unprivileged peer UID.
             direct=system('sudo','-u','wallforge-api','python3','-c',
                 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect("/run/wallforge-agent/control.sock"); s.sendall(sys.stdin.buffer.read()); print(s.makefile("rb").readline(4096).decode().strip()); s.close()',
                 input=json.dumps({'op':'preview','actor':'wf-safe-admin','request':{'operation':'create','index':None,'rule':rule()}})+'\n')
             assert json.loads(direct.stdout)=={'ok':False,'error':'Administrator account is locked or unavailable.'}
+            direct_framework=system('sudo','-u','wallforge-api','python3','-c',
+                'import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect("/run/wallforge-agent/control.sock"); s.sendall(sys.stdin.buffer.read()); print(s.makefile("rb").readline(4096).decode().strip()); s.close()',
+                input=json.dumps({'op':'firewall-framework-provenance','actor':'wf-safe-admin'})+'\n')
+            assert json.loads(direct_framework.stdout)=={'ok':False,'error':'Administrator account is locked or unavailable.'}
             assert snapshot()==before and not JOURNAL.exists()
         finally:system('passwd','-u','wf-safe-admin')
         admin.call('/api/auth/me',status=401);admin.login('wf-safe-admin','admin',admin_password)
@@ -2018,6 +2108,7 @@ def setup_and_validate():
         admin.preview(None,'delete',1,status=409);assert snapshot()==before
         evidence('protected ports, protected rule and invalid input rejected without mutation')
         status_details_acceptance(admin,viewer,before)
+        framework_provenance_acceptance(admin,viewer,before)
         application_profiles_acceptance(admin,viewer,before)
         # Explicit independent phase login at exact no-pending baseline;
         # ordinary fixture reads do not extend the real inactivity lease.

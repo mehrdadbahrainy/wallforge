@@ -2,6 +2,8 @@ using System.Buffers;
 using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authentication;
+using System.Security.Claims;
 
 namespace WallForge.Api;
 
@@ -17,9 +19,10 @@ public sealed class SafeApplyClient
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly byte[] Newline = "\n"u8.ToArray();
     internal const int MaxResponseBytes = 524288;
+    internal const int FrameworkResponseBytes = 32768;
     private readonly SemaphoreSlim _singleRequest = new(1,1);
 
-    public async Task<IResult> RequestAsync(object payload, CancellationToken cancel, bool serviceRead = false)
+    public async Task<IResult> RequestAsync(object payload, CancellationToken cancel, bool serviceRead = false, bool frameworkRead = false)
     {
         if (!_mode.CanMutate) return Results.Json(new {error = "This Docker or restricted environment does not support Safe Apply, service/package changes, or journal access."}, statusCode:503);
         if (!OperatingSystem.IsLinux()) return Results.Json(new { error = "The native Safe Apply agent is unavailable." }, statusCode: 503);
@@ -35,7 +38,7 @@ public sealed class SafeApplyClient
             if (bytes.Length >= 16384) return Results.BadRequest(new { error = "Invalid request size." });
             await stream.WriteAsync(bytes, timeout.Token);
             await stream.WriteAsync(Newline, timeout.Token);
-            return await ReadResponseAsync(stream, timeout.Token);
+            return await ReadResponseAsync(stream, timeout.Token, frameworkRead:frameworkRead);
         }
         catch (Exception e) when (e is SocketException or IOException or JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException)
         {
@@ -46,8 +49,9 @@ public sealed class SafeApplyClient
 
     // Only the existing fixed agent response is accepted. The pooled buffer never escapes this method;
     // validate JSON and produce independently owned response bytes before disposing the document/returning the buffer.
-    internal static async Task<IResult> ReadResponseAsync(Stream stream, CancellationToken cancel, ArrayPool<byte>? arrayPool=null)
+    internal static async Task<IResult> ReadResponseAsync(Stream stream, CancellationToken cancel, ArrayPool<byte>? arrayPool=null, bool frameworkRead=false)
     {
+        int limit=frameworkRead?FrameworkResponseBytes:MaxResponseBytes;
         var pool=arrayPool??ArrayPool<byte>.Shared;
         byte[] buffer=pool.Rent(4096);
         int length=0;
@@ -55,15 +59,15 @@ public sealed class SafeApplyClient
         {
             while(true)
             {
-                if(length==MaxResponseBytes) throw new IOException("Oversize agent response.");
+                if(length==limit) throw new IOException("Oversize agent response.");
                 if(length==buffer.Length)
                 {
-                    var next=pool.Rent(Math.Min(MaxResponseBytes,buffer.Length*2));
+                    var next=pool.Rent(Math.Min(limit,buffer.Length*2));
                     buffer.AsSpan(0,length).CopyTo(next);
                     pool.Return(buffer,clearArray:true);
                     buffer=next;
                 }
-                int count=await stream.ReadAsync(buffer.AsMemory(length,Math.Min(buffer.Length-length,MaxResponseBytes-length)),cancel);
+                int count=await stream.ReadAsync(buffer.AsMemory(length,Math.Min(buffer.Length-length,limit-length)),cancel);
                 if(count==0) throw new IOException("Truncated agent response.");
                 length+=count;
                 if(buffer[length-1]==(byte)'\n') break;
@@ -132,6 +136,15 @@ public static class SafeApplyEndpoints
         });
         session.MapGet("/host/firewall/rules", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
             Admin(context) ? agent.RequestAsync(new {op="firewall-rules",actor=context.User.Identity!.Name!},ct) : Task.FromResult<IResult>(Results.Forbid()));
+        session.MapGet("/host/firewall/framework-provenance", async (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
+        {
+            if (!Admin(context)) return Results.Forbid();
+            if (context.Request.Query.Count != 0) return Results.BadRequest(new {error="Framework provenance accepts no query parameters."});
+            var result=await agent.RequestAsync(new {op="firewall-framework-provenance",actor=context.User.Identity!.Name!},ct,frameworkRead:true);
+            // Revalidate the original cookie lease at actual result execution,
+            // after the root agent's independent post-read account/role check.
+            return (IResult)new FrameworkDelivery(result);
+        });
         session.MapGet("/host/firewall/status-details", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
         {
             if (!Admin(context)) return Task.FromResult<IResult>(Results.Forbid());
@@ -169,6 +182,34 @@ public static class SafeApplyEndpoints
             });
         }
     }
+    private sealed class FrameworkDelivery(IResult payload) : IResult
+    {
+        public async Task ExecuteAsync(HttpContext context)
+        {
+            var ticket=await context.AuthenticateAsync("WallForgeCookie");
+            var registry=context.RequestServices.GetRequiredService<SessionRegistry>();
+            var accounts=context.RequestServices.GetRequiredService<LocalAccountStore>();
+            var result=AuthorizeFrameworkDelivery(context.User,ticket.Properties,registry,accounts.GetRole,payload);
+            await result.ExecuteAsync(context);
+        }
+    }
+
+    internal static IResult AuthorizeFrameworkDelivery(ClaimsPrincipal principal, AuthenticationProperties? ticket,
+        SessionRegistry registry, Func<string?,string?> roleLookup, IResult payload)
+    {
+        if(registry.Read(principal,ticket) is not { } lease) return Results.Unauthorized();
+        var role=roleLookup(lease.Name);
+        if(role is null)
+        {
+            registry.RevokeUser(lease.Name);
+            return Results.Unauthorized();
+        }
+        // Role lookup is independent of the earlier filter and cannot extend
+        // the idle deadline. Logout/expiry during the read cannot deliver data.
+        if(registry.Read(principal,ticket) is null) return Results.Unauthorized();
+        return role=="admin"?payload:Results.Forbid();
+    }
+
     private static bool Admin(HttpContext context) => context.Items.TryGetValue("wallforge-role",out var role) && role is "admin";
     private static bool ValidPackageId(string? value) => value is {Length:48} && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     public sealed record PackagePlanToken(string? PlanId);
