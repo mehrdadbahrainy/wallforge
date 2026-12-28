@@ -1,5 +1,6 @@
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
+import {isDeepStrictEqual} from 'node:util';
 import {isIP} from 'node:net';
 import {execFileSync} from 'node:child_process';
 import {request as httpsRequest} from 'node:https';
@@ -16,9 +17,44 @@ const hashes=()=>vm('sha256sum','/etc/nsswitch.conf','/etc/services','/etc/ufw/u
 const live=()=>[vm('iptables','-S'),vm('ip6tables','-S')];
 const start=hashes(),chains=live();vm('test',...(phase==='pending'?[]:['!']),'-e',journal);
 const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${pin}`,'--no-proxy-server']});
-const trace=[],allowed=new Set(['/api/host/firewall','/api/host/firewall/rules','/api/host/firewall/changes/pending','/api/host/firewall/application-profiles','/api/auth/login','/api/auth/logout','/api/auth/me','/api/auth/csrf']);const t0=performance.now();
+const trace=[],allowed=new Set(['/api/host/firewall','/api/host/firewall/rules','/api/host/firewall/changes/pending','/api/host/firewall/application-profiles','/api/auth/login','/api/auth/logout','/api/auth/me','/api/auth/csrf','/api/auth/renew']);const t0=performance.now();
 const point=(req,event,status)=>{const u=new URL(req.url());if(u.origin!==url.origin||!allowed.has(u.pathname)||trace.length>=128)return;trace.push({ms:Math.round(performance.now()-t0),endpoint:u.pathname,method:req.method(),event,...(status===undefined?{}:{status})});};
-const checked=async(res)=>{if(res.status()===200)return res.json();let classification='other-http';if(res.status()===409){classification='agent-or-other-conflict';try{const raw=await res.text();if(raw.length<=2048&&JSON.parse(raw)?.error==='Another firewall request is in progress.')classification='api-single-request-busy';}catch{classification='unclassified-conflict';}}throw Error('Catalogue HTTP '+res.status()+' '+classification);};
+// Observe the actual application XHR load/error/abort/timeout. CDP can lose
+// a response body after an unsubscribe; headers alone are not a successful
+// read. No route interception, send/header/response modification or replay.
+const installCatalogueObserver=()=>{
+ const path='/api/host/firewall/application-profiles',target=location.origin+path,records=[];
+ let count=0;
+ const original=XMLHttpRequest.prototype.open,events=['load','error','abort','timeout'];
+ XMLHttpRequest.prototype.open=function(...args){
+  const result=Reflect.apply(original,this,args);
+  let matches=false;try{matches=typeof args[0]==='string'&&typeof args[1]==='string'&&args[0].toUpperCase()==='GET'&&new URL(args[1],location.href).href===target;}catch{}
+  if(!matches)return result;
+  count++;if(count>2)return result;
+  const xhr=this,record={event:'pending',status:null,classification:'pending',data:null};records.push(record);
+  const settle=event=>{
+   for(const kind of events)xhr.removeEventListener(kind,settle);
+   record.event=event.type;
+   try{
+    record.status=xhr.status;
+    if(event.type!=='load'){record.classification='transport-'+event.type;return;}
+    if(xhr.responseURL!==target){record.classification='unexpected-response-url';return;}
+    const raw=xhr.responseText;
+    if(typeof raw!=='string'||raw.length>400000||new TextEncoder().encode(raw).length>400000){record.classification='unreadable-or-oversize';return;}
+    if(xhr.status!==200){record.classification='other-http';if(xhr.status===409){record.classification='agent-or-other-conflict';if(raw.length<=2048){try{if(JSON.parse(raw)?.error==='Another firewall request is in progress.')record.classification='api-single-request-busy';}catch{record.classification='unclassified-conflict';}}}return;}
+    try{record.data=JSON.parse(raw);record.classification='load-json';}catch{record.classification='invalid-json';}
+   }catch{record.classification='unreadable-response';}
+  };
+  for(const kind of events)xhr.addEventListener(kind,settle,{once:true});
+  return result;
+ };
+ Object.defineProperty(window,'__wfA1CatalogueObserve',{value:Object.freeze({
+  count:()=>count,
+  settled:index=>!!records[index]&&records[index].event!=='pending',
+  read:index=>records[index]??null,
+  summary:()=>({count,events:records.map(({event,status,classification})=>({event,status,classification}))})
+ }),configurable:false,writable:false});
+};
 // The exact old cookie stays only in memory. Same CA/IP/SPKI trust as the
 // genuine native idle gate; no retry or browser-cookie mutation.
 const pinnedPeerIdentity=(host,peer,expectedPin)=>{
@@ -43,8 +79,29 @@ const oldLeaseStatus=async cookie=>{
 let loginPosts=0,logoutPosts=0;
 try {
  const page=await browser.newPage({viewport:{width:1280,height:800}}),reads=[],mutations=[];
+ await page.addInitScript(installCatalogueObserver);
  page.on('response',res=>point(res.request(),'response',res.status()));page.on('requestfinished',req=>point(req,'end'));page.on('requestfailed',req=>point(req,'failure'));
  page.on('request',req=>{point(req,'start');const p=new URL(req.url());if(p.origin===url.origin&&req.method()==='POST'){if(p.pathname==='/api/auth/login')loginPosts++;if(p.pathname==='/api/auth/logout')logoutPosts++;}if(p.pathname.endsWith('/firewall/application-profiles'))reads.push({method:req.method(),hasQuery:!!p.search,hasBody:req.postData()!==null});if(p.pathname.startsWith('/api/host/')&&req.method()!=='GET')mutations.push(p.pathname);});
+ const actualCatalogue=async(index,action)=>{
+  const exact=()=>page.waitForResponse(r=>new URL(r.url()).href===url.origin+'/api/host/firewall/application-profiles'&&r.request().method()==='GET');
+  assert.equal(await page.evaluate(()=>window.__wfA1CatalogueObserve.count()),index,'A1 no unsolicited catalogue request');
+  const headers=exact();await action();const received=await headers;
+  await page.waitForFunction(i=>window.__wfA1CatalogueObserve.settled(i),index,{timeout:10000});
+  const record=await page.evaluate(i=>window.__wfA1CatalogueObserve.read(i),index);
+  assert.equal(record.event,'load','A1 actual XHR must load without abort/error/timeout');
+  assert.equal(record.status,received.status(),'A1 actual XHR and header status agree');
+  if(record.status!==200||record.classification!=='load-json')throw Error('A1 actual catalogue '+record.status+' '+record.classification);
+  assert.equal(await page.evaluate(()=>window.__wfA1CatalogueObserve.count()),index+1,'A1 exactly one actual XHR per click');
+  assert.ok(record.data!==null&&typeof record.data==='object','A1 actual response is JSON');return record.data;
+ };
+ const currentAdmin=async(instance)=>{
+  const me=await page.evaluate(async()=>{const r=await fetch('/api/auth/me',{cache:'no-store',signal:AbortSignal.timeout(5000)});return {status:r.status,body:r.ok?await r.json():null};});
+  assert.equal(me.status,200,'A1 current admin status after catalogue refresh');
+  assert.ok(me.body?.role==='admin'&&me.body.userName==='wf-a1-browser-admin'&&typeof me.body.instance==='string'&&me.body.instance.length===32&&me.body.instance===instance,'A1 same verified admin lease after refresh');
+  assert.equal(await page.locator('#session-locked-heading').count(),0,'A1 no session verification lock');
+  assert.equal(await page.locator('[role=alert]:visible').count(),0,'A1 no visible app error after refresh');
+  console.log('A1 refresh auth proof '+JSON.stringify({me:200,sameAdminInstance:true,sessionLock:false,appAlert:false}));
+ };
  const authResponse=(path)=>page.waitForResponse(r=>new URL(r.url()).origin===url.origin&&new URL(r.url()).pathname===path&&r.request().method()==='POST');
  const login=async(name,secret,role)=>{
   await page.locator('#loginName').fill(name);await page.locator('#loginPassword').fill(secret);
@@ -61,7 +118,7 @@ try {
  if(phase==='pending'){await page.getByText(/Confirmation pending/).waitFor();await page.getByRole('button',{name:'Close review',exact:true}).click();}
  const panel=page.locator('.profile-catalogue'),region=page.getByRole('region',{name:'Installed application profiles, scroll horizontally if needed'}),button=name=>panel.getByRole('button',{name,exact:true});
  await panel.waitFor();assert.equal(reads.length,0);if(phase==='pending')assert.equal(await page.locator('wf-firewall-rules-table').count(),0);
- const response=page.waitForResponse(r=>r.url().endsWith('/firewall/application-profiles'));await button('Browse installed profiles').click();const res=await response;const data=await checked(res);
+ const data=await actualCatalogue(0,()=>button('Browse installed profiles').click());
  assert.equal(data.readOnly,true);assert.equal(data.manageable,false);assert.equal(data.observedUfwVersion,'0.36.2-6');assert.ok(data.items.every(r=>!r.manageable&&r.activeRuleStatus==='not-inspected'));
  if(phase==='db-nss'||phase==='untrusted'){
   assert.equal(data.available,false);assert.equal(data.catalogSha256,null);assert.ok(data.items.every(r=>!r.available));await panel.getByText('Catalogue unavailable for verification',{exact:true}).waitFor();
@@ -79,7 +136,20 @@ try {
   await filter.fill('WF A1 Named');await region.getByText('No complete bounded numeric expansion',{exact:true}).waitFor();
  }
  assert.deepEqual(reads,[{method:'GET',hasQuery:false,hasBody:false}]);assert.deepEqual(mutations,[]);
- const second=page.waitForResponse(r=>r.url().endsWith('/firewall/application-profiles'));await button('Refresh installed profiles').click();const reread=await second;assert.deepEqual(await checked(reread),data);
+ const statusText=data.available?'Verified catalogue · read-only':'Catalogue unavailable for verification';
+ const prior=await panel.getByText(statusText,{exact:true}).elementHandle();assert.ok(!!prior,'A1 prior rendered result identity required');
+ const refreshed=await actualCatalogue(1,()=>button('Refresh installed profiles').click());
+ assert.ok(isDeepStrictEqual(refreshed,data),'A1 exact actual catalogue bodies differ');
+ await page.waitForFunction(node=>!node.isConnected,prior,{timeout:10000});
+ await panel.getByText(statusText,{exact:true}).waitFor();await prior.dispose();
+ if(phase==='db-nss')await panel.getByText(/only services: files is supported/).waitFor();
+ else if(phase==='untrusted'){await panel.getByText('Untrusted or unreadable source file',{exact:true}).waitFor();}
+ else{
+  await panel.getByLabel('Filter application profiles',{exact:true}).fill('WF A1 Safe');
+  await region.getByText('TCP 18080',{exact:true}).waitFor();await region.getByText('UDP 18082:18084',{exact:true}).waitFor();
+ }
+ await currentAdmin(adminInstance);
+ console.log('A1 refreshed catalogue proof '+JSON.stringify({actualLoads:2,sameBodies:true,oldResultDetached:true,freshExpectedResult:true}));
  assert.deepEqual(reads,[{method:'GET',hasQuery:false,hasBody:false},{method:'GET',hasQuery:false,hasBody:false}]);assert.deepEqual(mutations,[]);
  if(phase==='qualified'){
   const viewer=process.env.WF_NATIVE_VIEWER_PASSWORD;assert.ok(viewer?.length>=24);
@@ -96,4 +166,4 @@ try {
  assert.equal(hashes(),start);assert.deepEqual(live(),chains);
  vm('test',...(phase==='pending'?[]:['!']),'-e',journal);
  console.log('PASS actual installed A1 browser read-only catalogue phase '+phase+'; immutable native profile/NSS/firewall/config/journal observations and no mutation.');
-}finally{console.log('A1 bounded auth counts '+JSON.stringify({loginPosts,logoutPosts}));console.log('A1 bounded endpoint timing '+JSON.stringify(trace));await browser.close();}
+}finally{const pages=browser.contexts().flatMap(c=>c.pages());if(pages.length===1){try{console.log('A1 bounded XHR settlement '+JSON.stringify(await pages[0].evaluate(()=>window.__wfA1CatalogueObserve?.summary()??null)));}catch{console.log('A1 XHR settlement unavailable');}}console.log('A1 bounded auth counts '+JSON.stringify({loginPosts,logoutPosts}));console.log('A1 bounded endpoint timing '+JSON.stringify(trace));await browser.close();}
