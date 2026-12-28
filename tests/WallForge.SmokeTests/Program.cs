@@ -216,6 +216,29 @@ try
     Verify(store.GetRole("alex")=="admin" && store.GetRole("bob")=="viewer" && store.GetRole("both")=="admin" && store.GetRole("duplicate") is null, "primary group, exact members, admin precedence and first account record preserved");
     File.WriteAllText(group,"wallforge-viewer:x:1989:both,bob\n");
     Verify(store.GetRole("alex") is null && store.GetRole("both")=="viewer", "streamed role scan immediately observes authorization changes");
+    // Bounded small-file fast path and same-descriptor large-file fallback
+    // must both agree with File.ReadLines-based inventory semantics.
+    var mixedPasswd="\r\ninvalid:x:+1001:1988::/:/bin/sh\rspace:x: 1001:1988::/:/bin/sh\nlarge:x:2147483648:1988::/:/bin/sh\r\nalex:x:1001:1988:سلام:/home/alex:/bin/bash\rbob:x:1002:1002::/:/bin/sh";
+    var mixedGroup="\rwallforge-admin:x:1988:\nwallforge-admin:x:+1999:bob\r\nwallforge-admin:x:2147483648:bob\rwallforge-viewer:x:1989:,bob,,\r\n";
+    foreach(var encoding in new System.Text.Encoding[]{ new System.Text.UTF8Encoding(false),new System.Text.UTF8Encoding(true),System.Text.Encoding.Unicode,System.Text.Encoding.BigEndianUnicode,System.Text.Encoding.UTF32 })
+    {
+        File.WriteAllText(passwd,mixedPasswd,encoding); File.WriteAllText(group,mixedGroup,encoding);
+        Verify(new[]{"alex","bob","invalid","space","large","unlisted"}.All(name=>store.GetRole(name)==InventoryRole(name)) && store.GetRole("alex")=="admin" && store.GetRole("bob")=="viewer", "bounded fresh role scan exact mixed line endings, encoding/BOM, numeric fields: "+encoding.WebName+" BOM="+encoding.GetPreamble().Length);
+    }
+    const string finalUser="alex:x:1001:1988::/:/bin/sh";
+    const string finalGroup="wallforge-admin:x:1988:";
+    foreach(var boundary in new[]{4095,4096,4097,8200})
+    {
+        File.WriteAllText(passwd,new string('x',boundary-finalUser.Length-2)+"\r\n"+finalUser);
+        File.WriteAllText(group,new string('x',boundary-finalGroup.Length-2)+"\r\n"+finalGroup);
+        Verify(store.GetRole("alex")=="admin" && store.GetRole("alex")==InventoryRole("alex"), "fresh role scan exact file-size boundary "+boundary);
+    }
+    File.WriteAllText(passwd,new string('x',4095)+"\r\n"+finalUser+"\r\nbob:x:1002:1002::/:/bin/sh",System.Text.Encoding.Unicode);
+    File.WriteAllText(group,"wallforge-admin:x:1988:\r\nwallforge-viewer:x:1989:"+string.Join(',',Enumerable.Range(0,2000).Select(i=>"member"+i))+",bob",System.Text.Encoding.Unicode);
+    Verify(store.GetRole("alex")==InventoryRole("alex") && store.GetRole("alex")=="admin" && store.GetRole("bob")==InventoryRole("bob") && store.GetRole("bob")=="viewer", "large BOM-encoded fallback, CRLF split at boundary and very long exact membership");
+    var malformedUtf8=System.Text.Encoding.UTF8.GetBytes("alex:x:1001:1988:").Concat(new byte[]{0xff,0xfe}).Concat(System.Text.Encoding.UTF8.GetBytes(":/:/bin/sh\n")).ToArray();
+    File.WriteAllBytes(passwd,malformedUtf8);File.WriteAllText(group,finalGroup);
+    Verify(store.GetRole("alex")==InventoryRole("alex") && store.GetRole("alex")=="admin", "fresh role decoder preserves File.ReadLines invalid UTF8 replacement semantics");
     File.WriteAllLines(passwd,Enumerable.Range(1,50).Select(i=>$"user{i}:x:{1000+i}:{1000+i}:Sample:/home/user{i}:/bin/bash"));
     File.WriteAllLines(group,Enumerable.Range(1,70).Select(i=>$"group{i}:x:{1000+i}:user1,user2,user3").Append("wallforge-admin:x:1988:user50"));
     for (var i=0;i<20;i++) { _=InventoryRole("user50"); _=store.GetRole("user50"); }
@@ -228,6 +251,7 @@ try
     var oldRoleBytes=MeasureRole(()=>InventoryRole("user50"));
     var newRoleBytes=MeasureRole(()=>store.GetRole("user50"));
     Verify(newRoleBytes<oldRoleBytes*0.65, $"fresh role scan allocation regression: {oldRoleBytes/100} -> {newRoleBytes/100} bytes/check (50 users, 71 groups)");
+    Verify(newRoleBytes/100<8*1024,"bounded fresh role small-file path stays below 8KiB managed allocation per complete check");
 }
 finally { Directory.Delete(temp, true); }
 var ufw = UfwInspector.Parse("Status: active\n\n[ 1] 22/tcp ALLOW IN Anywhere\n[ 2] 80/tcp DENY IN Anywhere\n");
