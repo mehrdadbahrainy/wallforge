@@ -138,6 +138,28 @@ def probe(family=4,port=18080,expected=None):
     return ok
 
 
+def status_details_acceptance(admin,viewer,baseline):
+    # No fixture policy writes. Observe exact existing active stock state and
+    # check bytes, chains and module identities before/after the new GET.
+    route='/api/host/firewall/status-details'
+    def state():
+        paths=('/etc/default/ufw','/etc/ufw/ufw.conf','/etc/ufw/sysctl.conf',
+               '/etc/ufw/before.rules','/etc/ufw/before6.rules','/etc/ufw/after.rules','/etc/ufw/after6.rules')
+        return ([pathlib.Path(p).read_bytes() for p in paths],
+                system('iptables','-S').stdout,system('ip6tables','-S').stdout,
+                sorted(line.split()[0] for line in pathlib.Path('/proc/modules').read_text().splitlines()))
+    before=state()
+    Client().call(route,status=401);viewer.call(route,status=403)
+    admin.call(route+'?report=raw&chain=INPUT',status=400)
+    details=admin.call(route)
+    assert details['readOnly'] and not details['manageable'] and details['observedUfwVersion']=='0.36.2-6'
+    assert details['configurationStatus']=='known' and details['observedManagedStatus']=='active' and details['agreement']=='matches',details
+    assert details['effectivePolicy']=='not-inspected' and details['issues']==[]
+    assert details['configuration']==dict(enabled=True,ipv6=True,logging='low',incoming='deny',outgoing='allow',routed='deny',application='skip',manageBuiltins=False),details
+    assert len(json.dumps(details))<1024 and snapshot()==baseline and state()==before and not JOURNAL.exists() and not DISABLED.exists()
+    evidence('actual installed D1 typed read-only UFW configured/managed status, role and arbitrary-query denial, byte-identical config/rules/live chains/module identities and no pending write')
+
+
 def application_profiles_acceptance(admin,viewer,baseline):
     # Explicit disposable native fixture: product GET itself may not write
     # profiles, rule files, live firewall, desired state, or pending journal.
@@ -1235,6 +1257,7 @@ def setup_and_validate():
         admin.call(PREFIX+'preview',dict(operation='delete',index=1,rule=None,snapshot=inventory['snapshot'],identity='0'*64),status=409)
         admin.preview(None,'delete',1,status=409);assert snapshot()==before
         evidence('protected ports, protected rule and invalid input rejected without mutation')
+        status_details_acceptance(admin,viewer,before)
         application_profiles_acceptance(admin,viewer,before)
         # External UFW edits deliberately use fixed benign disposable test ports.
         # This explicit-source IPv6 projection may omit (v6) beside its port.

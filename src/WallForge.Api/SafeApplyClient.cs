@@ -132,6 +132,12 @@ public static class SafeApplyEndpoints
         });
         session.MapGet("/host/firewall/rules", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
             Admin(context) ? agent.RequestAsync(new {op="firewall-rules",actor=context.User.Identity!.Name!},ct) : Task.FromResult<IResult>(Results.Forbid()));
+        session.MapGet("/host/firewall/status-details", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
+        {
+            if (!Admin(context)) return Task.FromResult<IResult>(Results.Forbid());
+            if (context.Request.Query.Count != 0) return Task.FromResult<IResult>(Results.BadRequest(new {error="Status details accepts no query parameters."}));
+            return agent.RequestAsync(new {op="firewall-status-details",actor=context.User.Identity!.Name!},ct);
+        });
         session.MapGet("/host/firewall/application-profiles", (HttpContext context, SafeApplyClient agent, CancellationToken ct) =>
         {
             if (!Admin(context)) return Task.FromResult<IResult>(Results.Forbid());
