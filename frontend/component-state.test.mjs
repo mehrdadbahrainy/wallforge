@@ -12,7 +12,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','workspace-navigation.component','page-heading.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-snapshot-details.component','firewall-port-input','firewall-rule-inventory'];
+const componentFiles=['header-environment.component','firewall-preview-details.component','session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','workspace-navigation.component','page-heading.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-snapshot-details.component','firewall-port-input','firewall-rule-inventory'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -31,7 +31,7 @@ try {
     try { await fn(); passes++; console.log('PASS '+name); }
     catch(e) { failures++; console.log('FAIL '+name+': '+e.message); }
   }
-  const {validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber,protocolOptions,editableRule,ruleDescription,validPortSet,sameRule,samePortSelectors,sameScope,validBindings}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
+  const {validNormalizedRule,rowActionAllowed,filterRules,snapshotChanges,validLifecycle,ruleNumber,protocolOptions,editableRule,ruleDescription,validPortSet,sameRule,samePortSelectors,sameScope,validBindings,validComment,sameAnnotations,hasAnnotations}=await import(pathToFileURL(resolve(cache,'firewall-rules-view.mjs')).href);
   const {validRuleSnapshot,validCapabilities,previewBindingsMatch}=await import(pathToFileURL(resolve(cache,'firewall-rule-inventory.mjs')).href);
   const {parsePortSelector}=await import(pathToFileURL(resolve(cache,'firewall-port-input.mjs')).href);
   const {ruleRow,ruleSnapshot}=await import('./firewall-fixture.mjs');
@@ -160,6 +160,43 @@ try {
     const a={...r,inputInterface:'eth0'},b={...r,inputInterface:'eth0.1'};
     const prefixed={...review,selectedRule:a,resultRule:b,interfaceBindings:{eth0:2,'eth0.1':3,'wf-out':11},routeBindings:[a,b].map(x=>({family:x.family,inputInterface:x.inputInterface,outputInterface:x.outputInterface,forwarding:true,reloadPolicyDigest:p2b.qualified.routeSelectors.reloadPolicyDigest}))};
     assert.equal(validLifecycle(prefixed),true);assert.equal(validLifecycle({...prefixed,routeBindings:[...prefixed.routeBindings].reverse()}),false);
+  });
+  const p2c=JSON.parse(await readFile('annotation-capability-fixture.json','utf8'));
+  await test('P2C exact backend annotation inventory, qualification, canonical schema and byte-bounded NFC text',()=>{
+    const cap=p2c.snapshot.ruleCapabilities;
+    assert.equal(validCapabilities(cap),true);
+    assert.equal(validRuleSnapshot(p2c.snapshot),true);
+    assert.equal(validRuleSnapshot(p2c.unavailable),true);
+    assert.equal(editableRule(p2c.annotated,cap),true);
+    assert.equal(editableRule(p2c.annotated,p2c.unavailable.ruleCapabilities),false);
+    assert.equal(editableRule(p2c.annotated,undefined),false);
+    for(const patch of [{logModes:['log','none','log-all']},{commentMaxUtf8Bytes:97},{rateLimitPerMinute:4},{rateLimitBurst:9},{commentMetadataOnly:false},{directions:['in','out','route']},{protocols:['tcp','udp','any']}])assert.equal(validCapabilities({...cap,annotationSelectors:{...cap.annotationSelectors,...patch}}),false);
+    for(const v of ['Rule 42 - سلام','a .,_-:()','é'.repeat(48),null])assert.equal(validComment(v),true);
+    for(const v of ['', 'a!','a#b','a\nb','a\u200cb','x'.repeat(97),' a','a ','a"b',"a'b",'a;b','a\\b','delete','LOG-ALL','e\u0301','é'.repeat(49),'😀'])assert.equal(validComment(v),false,v);
+    for(const r of [{...p2c.base,logMode:'log'},{...p2c.base,comment:'hello'},{...p2c.annotated,logMode:'bad'},{...p2c.annotated,protocol:'any'},{...p2c.annotated,portStart:null,portEnd:null},{...p2b.v4,logMode:'log',comment:null}])assert.equal(validNormalizedRule(r),false,JSON.stringify(r));
+    assert.equal(validNormalizedRule(p2c.outbound),true);
+    assert.equal(hasAnnotations(p2c.base),false);
+    assert.equal(sameAnnotations({...p2c.base,logMode:'none',comment:null},p2c.base),true);
+    assert.equal(sameRule(p2c.annotated,p2c.replacement),false);
+    assert.equal(filterRules(p2c.snapshot.rules,'سلام','','','').length,1);
+    assert.match(ruleDescription(p2c.annotated),/Logging: log · Comment: Rule 42/);
+  });
+  await test('P2C preview and journal preserve exact old/new annotations and clearing transition',()=>{
+    const p=p2c.preview,review={...p,resultRule:p.after};
+    assert.equal(validLifecycle(review),true);
+    assert.equal(validLifecycle(p2c.pending),true);
+    assert.equal(previewBindingsMatch(review,p2c.snapshot.ruleCapabilities,p2c.annotated),true);
+    assert.equal(previewBindingsMatch({...review,selectedRule:p2c.base},p2c.snapshot.ruleCapabilities,p2c.annotated),false);
+    assert.equal(validLifecycle({...review,resultRule:{...p2c.replacement,comment:undefined}}),false);
+    assert.equal(validLifecycle({...review,desiredTransition:undefined}),false);
+    assert.equal(validLifecycle({...review,selectedRule:p2c.replacement}),false);
+    assert.equal(validLifecycle({...review,protectedPorts:[18080]}),false);
+    assert.equal(validLifecycle({...review,protectedPorts:undefined}),false);
+    assert.equal(validLifecycle({...p2c.clearing,resultRule:p2c.clearing.after}),true);
+    assert.deepEqual(p2c.clearing.after,p2c.base);
+    const enable={operation:'rule-enable',protectedPorts:[22,5443],selectedRule:p2c.annotated,resultRule:p2c.annotated,logicalPosition:2,desiredTransition:{before:'disabled',after:'active'},interfaceBindings:{},routeBindings:[]};
+    assert.equal(validLifecycle(enable),true);
+    assert.equal(validLifecycle({...enable,resultRule:p2c.base}),false);
   });
   await test('structured rules require unique exact server identity and valid normalized schema',()=>{
     const r=ruleRow(1,{family:6,source:'2001:db8::/64'}), good=ruleSnapshot([r],1,false);

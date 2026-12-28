@@ -16,14 +16,7 @@ p{margin-bottom:var(--gap)}
 .topbar,.sidebar{background:var(--shell)}
 .topbar{flex:none;min-height:76px;display:flex;justify-content:space-between;align-items:center;gap:20px;padding:8px 24px;border-bottom:1px solid var(--border)}
 .header-brand,.header-controls,.account{display:flex;align-items:center;min-width:0}
-.header-brand{gap:20px}
-.brand-logo{display:block;width:154px;height:auto;object-fit:contain;flex-shrink:0}
-.header-context{border-left:1px solid var(--border);padding-left:20px;font-size:.78rem;font-weight:650;letter-spacing:.05em;white-space:nowrap;color:var(--muted)}
 .header-controls{gap:16px}
-.environment{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:999px;background:var(--raised);color:var(--muted);padding:3px 8px;font-size:.76rem;line-height:1.35;font-weight:650;white-space:nowrap;vertical-align:middle}
-.environment{padding:6px 12px;border-color:var(--control);background:var(--panel);font-size:.78rem}
-.environment:is([data-mode=docker-lab],[data-mode=restricted]){border-color:#9c7248;background:var(--warn-bg);color:var(--warn)}
-.status-dot{width:7px;height:7px;flex-shrink:0;border-radius:50%;background:var(--brand-orange)}
 .header-session-note,.account-role,.text-small,.hint,.footer{color:var(--subtle);font-size:.8rem}
 .header-session-note{white-space:nowrap}
 .account{gap:10px}
@@ -39,10 +32,6 @@ p{margin-bottom:var(--gap)}
 .content{width:100%;min-width:0;margin:0}
 .content-inner{width:100%;max-width:1480px;min-width:0;margin:auto;padding:clamp(18px,2.2vw,32px)}
 .page-heading,.section-toolbar{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
-.page-heading{margin-bottom:20px}
-.page-heading>div{min-width:0}
-.page-heading h1{margin:6px 0 8px;font-size:clamp(1.65rem,2.1vw,2rem);font-weight:750;letter-spacing:-.02em}
-.page-heading>.button{flex-shrink:0}
 .section-toolbar{align-items:center;margin-bottom:12px;flex-wrap:wrap}
 .section-toolbar h2,.section-toolbar h3{margin:0}
 .section-title,.panel h3{font-size:1.05rem;font-weight:700;margin:0 0 12px}
@@ -84,11 +73,9 @@ select option{color:var(--text);background:var(--field)}
 input[type=checkbox]{width:18px;height:18px;margin:2px 0 0;flex-shrink:0;accent-color:var(--brand-orange)}
 .checkline{display:flex;align-items:flex-start;gap:10px;margin:16px 0 12px;color:inherit;cursor:pointer}
 .safe-apply .notice h3{margin-top:0}
-.safe-apply .notice .rule{margin-bottom:8px}
 
 /* Inventory/table system: shared column headers, scroll access, filters and compact actions. */
 .mono{font:.84rem/1.5 var(--mono);overflow-wrap:anywhere}
-footer{margin-top:16px;padding:16px 0;color:var(--subtle);font-size:.8rem;border-top:1px solid var(--border)}
 .center{flex:1;display:grid;place-items:center;padding:32px;background:radial-gradient(ellipse at 50% 20%,#142b40,var(--bg) 65%)}
 .login{width:min(100%,430px);padding:32px;border-radius:var(--r-lg);box-shadow:0 18px 56px #02071166}
 .login-logo{display:block;width:min(220px,100%);height:auto;margin:0 0 16px}
@@ -109,16 +96,12 @@ footer{margin-top:16px;padding:16px 0;color:var(--subtle);font-size:.8rem;border
 @media(max-width:700px){
  :root{font-size:14px;--pad:16px}
  .topbar{min-height:64px;padding:6px 12px;gap:10px}
- .brand-logo{width:128px}
  .header-context,.header-session-note,.topbar.authenticated .environment,.account-avatar,.nav-heading,.nav-note{display:none}
  .header-controls{gap:8px}.account{gap:7px}.account-name{max-width:84px}.account-role{font-size:.72rem}
  .topbar .sign-out{margin-left:0;padding:7px 9px}
  .workspace{display:block}
  .sidebar{display:flex;overflow:auto;align-items:stretch;gap:4px;padding:7px 10px;border-right:0;border-bottom:1px solid var(--border)}
  .content-inner{padding:18px 14px}
- .page-heading{gap:12px;margin-bottom:20px}
- .page-heading h1{font-size:1.7rem}
- .page-heading>.button{min-height:40px;padding:8px 10px}
  .notice{padding:12px 16px}
  .center{padding:24px 16px}.login{padding:24px}
 }

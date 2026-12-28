@@ -8,7 +8,10 @@ export interface DirectionCapability {available:boolean;directions:HostDirection
 export interface RouteFamily {family:4|6;forwarding:'enabled'|'disabled'|'unavailable';available:boolean;eligibleInterfaces:InterfaceChoice[];}
 export interface RouteCapability {available:boolean;protocols:string[];requiresDistinctInterfaces:boolean;requiresBothPorts:boolean;requiresExplicitNetworks:boolean;forwardingReadOnly:boolean;reloadPolicyQualified:boolean;liveReloadQualified:boolean;reloadPolicyDigest:string|null;configuredDefaultPolicy:'drop'|null;families:RouteFamily[];}
 export interface RouteBinding {family:4|6;inputInterface:string;outputInterface:string;forwarding:true;reloadPolicyDigest:string;}
+export type LogMode='none'|'log'|'log-all';
+export interface AnnotationCapability {available:boolean;logModes:LogMode[];commentMaxUtf8Bytes:number;protocols:string[];directions:HostDirection[];rateLimitPerMinute:number;rateLimitBurst:number;commentMetadataOnly:boolean;}
 export interface FirewallRule {
+  logMode?:LogMode;comment?:string|null;
   family: 4 | 6; action: 'allow' | 'deny' | 'reject'; protocol: NativeProtocol;
   source: string; destination: string; portStart: number|null; portEnd: number|null; sourcePorts?:PortInterval[]; destinationPorts?:PortInterval[]; direction?:RuleDirection; interface?:string|null;inputInterface?:string;outputInterface?:string;
 }
@@ -17,8 +20,17 @@ export interface ProtocolCapability {protocol:NativeProtocol;families:number[];s
 export interface PortSelectorCapability {available:boolean;protocols:string[];maxUnitsPerSelector:number;rangeUnits:number;sourceOptional:boolean;destinationRequired:boolean;numericOnly:boolean;}
 export interface RuleCapabilities {
   qualifiedUfwVersion:string;observedUfwVersion:string|null;expandedAvailable:boolean;actions:string[];direction:string;
-  protocols:ProtocolCapability[];broadPortlessProtected:string[];warning:string;portSelectors?:PortSelectorCapability;directionSelectors?:DirectionCapability;routeSelectors?:RouteCapability;
+  protocols:ProtocolCapability[];broadPortlessProtected:string[];warning:string;portSelectors?:PortSelectorCapability;directionSelectors?:DirectionCapability;routeSelectors?:RouteCapability;annotationSelectors?:AnnotationCapability;
 }
+export const hasAnnotations=(r:FirewallRule|null|undefined)=>!!r&&(r.logMode!==undefined&&r.logMode!=='none'||r.comment!=null);
+export const annotationFields=(r:FirewallRule)=>r.logMode!==undefined||r.comment!==undefined;
+export const sameAnnotations=(a:FirewallRule,b:FirewallRule)=>(a.logMode??'none')===(b.logMode??'none')&&(a.comment??null)===(b.comment??null);
+export function validComment(c:unknown):boolean{
+ return c===null||typeof c==='string'&&c===c.trim()&&c===c.normalize('NFC')&&/^[\p{L}\p{N} .,_:()\-]+$/u.test(c)&&new TextEncoder().encode(c).length<=96&&!/^(in|out|log|log-all|comment|delete|insert|prepend|route|allow|deny|reject|limit|from|to|port|proto|on|app|any)$/iu.test(c);
+}
+export const annotationScope=(r:FirewallRule)=>r.direction!=='route'&&(r.protocol==='tcp'||r.protocol==='udp');
+export const validAnnotations=(r:FirewallRule)=>!annotationFields(r)||['none','log','log-all'].includes(r.logMode!)&&validComment(r.comment)&&(!hasAnnotations(r)||annotationScope(r)&&hasDestination(r));
+export const annotationDescription=(r:FirewallRule)=>'Logging: '+(r.logMode??'none')+' · Comment: '+(r.comment??'none');
 export const ruleDirection=(r:FirewallRule)=>r.direction??'in';
 export const ruleInterface=(r:FirewallRule)=>r.interface??null;
 export const validInterface=(v:unknown):v is string=>typeof v==='string'&&v!=='lo'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$/.test(v);
@@ -61,10 +73,10 @@ export function protocolLabel(p:NativeProtocol|null):string{
 }
 export function ruleDescription(r:FirewallRule):string{
   const ports=hasPortSets(r)?' · Source ports '+selectorText(r.sourcePorts??[])+' · Destination ports '+selectorText(r.destinationPorts??[]):portless(r.protocol)?' · No port selector':r.portStart===null?' · All ports':r.portStart===r.portEnd?' port '+r.portStart:' ports '+r.portStart+'-'+r.portEnd;
-  return r.action+' '+(r.protocol==='any'&&r.portStart===null?'Any IP protocol':protocolLabel(r.protocol))+' IPv'+r.family+' '+r.source+' → '+r.destination+ports+(r.direction==='route'?' - FORWARD '+r.inputInterface+' -> '+r.outputInterface:r.direction?' · '+(r.direction==='out'?'Outgoing':'Incoming')+(r.interface?' on '+r.interface:' · Any interface'):'');
+  return r.action+' '+(r.protocol==='any'&&r.portStart===null?'Any IP protocol':protocolLabel(r.protocol))+' IPv'+r.family+' '+r.source+' → '+r.destination+ports+(r.direction==='route'?' - FORWARD '+r.inputInterface+' -> '+r.outputInterface:r.direction?' · '+(r.direction==='out'?'Outgoing':'Incoming')+(r.interface?' on '+r.interface:' · Any interface'):'')+(hasAnnotations(r)?' · '+annotationDescription(r):'');
 }
 export function editableRule(r:unknown,cap:RuleCapabilities|undefined):r is FirewallRule{
-  return validNormalizedRule(r)&&protocolOptions(cap,r.family).some(p=>p.protocol===r.protocol)&&hasDestination(r)&&(!hasPortSets(r)||cap?.portSelectors?.available===true)&&
+  return validNormalizedRule(r)&&(!hasAnnotations(r)||cap?.annotationSelectors?.available===true)&&protocolOptions(cap,r.family).some(p=>p.protocol===r.protocol)&&hasDestination(r)&&(!hasPortSets(r)||cap?.portSelectors?.available===true)&&
   (r.direction!=='route'||routeReady(r,cap))&&(!r.direction||cap?.directionSelectors?.available===true)&&(!r.interface||cap?.directionSelectors?.interfaceAvailable===true&&cap.directionSelectors.interfaces.some(i=>i.name===r.interface));
 }
 export interface RuleRow {
@@ -93,7 +105,7 @@ export function validNormalizedRule(v:unknown):v is FirewallRule{
   const r=v as FirewallRule;
   const routed=r.direction==='route';
   if(routed?!(r.interface===null&&validRouteLink(r.inputInterface)&&validRouteLink(r.outputInterface)&&r.inputInterface!==r.outputInterface&&hasPortSets(r)&&hasDestination(r)):r.inputInterface!==undefined||r.outputInterface!==undefined)return false;
-  return (routed||(r.direction===undefined&&r.interface===undefined)||((r.direction==='in'||r.direction==='out')&&(r.interface===null||validInterface(r.interface))&&(r.direction==='out'||r.interface!==null)))&&nativeProtocols.includes(r.protocol)&&acceptsFamily(r.protocol,r.family)&&['allow','deny','reject'].includes(r.action)&&typeof r.source==='string'&&!!r.source&&r.source.length<=64&&typeof r.destination==='string'&&!!r.destination&&r.destination.length<=64&&(!routed||routeNetworks(r))&&
+  return validAnnotations(r)&&(routed||(r.direction===undefined&&r.interface===undefined)||((r.direction==='in'||r.direction==='out')&&(r.interface===null||validInterface(r.interface))&&(r.direction==='out'||r.interface!==null)))&&nativeProtocols.includes(r.protocol)&&acceptsFamily(r.protocol,r.family)&&['allow','deny','reject'].includes(r.action)&&typeof r.source==='string'&&!!r.source&&r.source.length<=64&&typeof r.destination==='string'&&!!r.destination&&r.destination.length<=64&&(!routed||routeNetworks(r))&&
    (hasPortSets(r)?(r.protocol==='tcp'||r.protocol==='udp')&&r.portStart===null&&r.portEnd===null&&validPortSet(r.sourcePorts)&&validPortSet(r.destinationPorts)&&(r.sourcePorts.length>0||r.destinationPorts.length>1):
    r.portStart===null&&r.portEnd===null||!portless(r.protocol)&&port(r.portStart)&&port(r.portEnd)&&r.portStart<=r.portEnd&&(r.protocol!=='any'||r.portStart===r.portEnd));
 }
@@ -108,7 +120,7 @@ export function rowInterface(r:RuleRow):string|null{return r.interface??(r.rule?
 export const rowLinks=(r:RuleRow)=>rowDirection(r)==='route'?[r.inputInterface,r.outputInterface].filter(validRouteLink):[rowInterface(r)].filter(validInterface);
 export function filterRules(rows:RuleRow[],query:string,family:string,action:string,state:string,direction='',iface=''):RuleRow[]{
   const q=query.trim().toLocaleLowerCase();return rows.filter(r=>{
-    const haystack=[r.logicalPosition,r.position,r.family,r.action,r.protocol,r.source,r.destination,r.sourcePort,r.destinationPort,rowDirection(r),...rowLinks(r),rowDirection(r)==='route'?'routed forward':rowDirection(r)==='out'?'outgoing':rowDirection(r)==='in'?'incoming':'unknown',r.reason,r.enabled?'enabled':'disabled',r.protected?'protected':'',r.manageable?'managed':'unmanaged'].join(' ').toLocaleLowerCase();
+    const haystack=[r.logicalPosition,r.position,r.family,r.action,r.protocol,r.source,r.destination,r.sourcePort,r.destinationPort,rowDirection(r),...rowLinks(r),rowDirection(r)==='route'?'routed forward':rowDirection(r)==='out'?'outgoing':rowDirection(r)==='in'?'incoming':'unknown',r.rule?.logMode,r.rule?.comment,r.reason,r.enabled?'enabled':'disabled',r.protected?'protected':'',r.manageable?'managed':'unmanaged'].join(' ').toLocaleLowerCase();
     return (!q||haystack.includes(q))&&(!family||r.family===family)&&(!action||r.action===action)&&(!direction||(rowDirection(r)??'unknown')===direction)&&(!iface||rowLinks(r).includes(iface)||!rowLinks(r).length&&iface===(rowDirection(r)?'*':'?'))&&(!state||(state==='protected'?r.protected:state==='unmanaged'?!r.manageable:state==='enabled'?r.enabled:!r.enabled));
   });
 }
@@ -125,7 +137,7 @@ export function ruleNumber(r:RuleRow):number|null{return r.logicalPosition??r.po
 export interface DesiredTransition {before:'active'|'disabled'|'absent';after:'active'|'disabled'|'absent'}
 export interface LifecycleReview {operation?:string;selectedRule?:FirewallRule|null;resultRule?:FirewallRule|null;logicalPosition?:number|null;desiredTransition?:DesiredTransition;interfaceBindings?:Record<string,number>;routeBindings?:RouteBinding[];protectedPorts?:number[]}
 export const isLifecycle=(op:string|undefined):boolean=>op==='rule-disable'||op==='rule-enable'||op==='rule-discard'||op==='delete';
-export function sameRule(a:FirewallRule|undefined|null,b:FirewallRule|undefined|null):boolean{return validNormalizedRule(a)&&validNormalizedRule(b)&&a.family===b.family&&a.action===b.action&&a.protocol===b.protocol&&a.source===b.source&&a.destination===b.destination&&samePortSelectors(a,b)&&sameScope(a,b);}
+export function sameRule(a:FirewallRule|undefined|null,b:FirewallRule|undefined|null):boolean{return validNormalizedRule(a)&&validNormalizedRule(b)&&a.family===b.family&&a.action===b.action&&a.protocol===b.protocol&&a.source===b.source&&a.destination===b.destination&&samePortSelectors(a,b)&&sameScope(a,b)&&sameAnnotations(a,b);}
 export function validBindings(p:LifecycleReview):boolean{
   const rules=[p.selectedRule,p.resultRule];
   const names=[...new Set(rules.flatMap(r=>r?.direction==='route'?routeLinks(r):[r?.interface].filter(validInterface)))];
@@ -142,10 +154,13 @@ function validRouteBindings(p:LifecycleReview):boolean{
 export const bindingsText=(p:LifecycleReview)=>Object.entries(p.interfaceBindings??{}).map(([name,index])=>' · Interface '+name+' (#'+index+')').join('')+(p.routeBindings??[]).map(b=>' - IPv'+b.family+' FORWARD '+b.inputInterface+' -> '+b.outputInterface+' (policy '+b.reloadPolicyDigest+')').join('');
 export function validLifecycle(p:LifecycleReview):boolean{
   if(!validBindings(p))return false;
-  for(const r of [p.selectedRule,p.resultRule])if((r?.direction==='out'||r?.direction==='route')&&(!validNormalizedRule(r)||!hasDestination(r)||!Array.isArray(p.protectedPorts)||!p.protectedPorts.length||p.protectedPorts.some(n=>!port(n)||[...r.sourcePorts!,...r.destinationPorts!].some(([a,b])=>n>=a&&n<=b))))return false;
+  for(const r of [p.selectedRule,p.resultRule])if(r){
+    const scoped=r.direction==='out'||r.direction==='route';
+    if(!validAnnotations(r)||((scoped||hasAnnotations(r))&&(!validNormalizedRule(r)||!hasDestination(r)||!Array.isArray(p.protectedPorts)||!p.protectedPorts.length||p.protectedPorts.some(n=>!port(n)||[...(scoped?r.sourcePorts!:[]),...(r.destinationPorts??[[r.portStart!,r.portEnd!]])].some(([a,b])=>n>=a&&n<=b)))))return false;
+  }
   if(p.operation==='create'||p.operation==='update'){
     const r=p.resultRule,s=p.selectedRule,t=p.desiredTransition,n=p.logicalPosition;
-    return validNormalizedRule(r)&&hasDestination(r)&&(!p.routeBindings?.length||!!t&&t.after==='active'&&Number.isInteger(n)&&n!>0&&n!<=256&&(p.operation==='create'?s===null&&t.before==='absent':validNormalizedRule(s)&&s.family===r.family&&!sameRule(s,r)&&t.before==='active'));
+    return validNormalizedRule(r)&&hasDestination(r)&&(!p.routeBindings?.length&&!hasAnnotations(r)&&!hasAnnotations(s)||!!t&&t.after==='active'&&Number.isInteger(n)&&n!>0&&n!<=256&&(p.operation==='create'?s===null&&t.before==='absent':validNormalizedRule(s)&&s.family===r.family&&!sameRule(s,r)&&t.before==='active'));
   }
   if(!isLifecycle(p.operation))return !p.routeBindings?.length;
   const r=p.selectedRule,t=p.desiredTransition,n=p.logicalPosition;
