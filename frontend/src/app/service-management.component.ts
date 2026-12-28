@@ -9,7 +9,7 @@ import { PackageTransactionsComponent } from './package-transactions.component';
 
 import { ServiceUnit, UnitSortKey, UnitSort, defaultUnitSort, stateOptions, unitView, displayState, runtimeGroup } from './service-unit-view';
 interface ServicePackage {package:string;unit:string;installed:string;candidate:string;job:string[];metadataState?:'ready'|'retryable'|'unavailable';}
-@Component({selector:'wf-service-management',standalone:true,providers:[ServiceReads],imports:[FormsModule,AptCatalogueComponent,PackageTransactionsComponent],styleUrl:'../inventory-patterns.css',encapsulation:ViewEncapsulation.None,template:`
+@Component({selector:'wf-service-management',standalone:true,providers:[ServiceReads],imports:[FormsModule,AptCatalogueComponent,PackageTransactionsComponent],styleUrls:['../inventory-patterns.css','./inventory-presentation.css'],encapsulation:ViewEncapsulation.None,template:`
 <section class="panel">
   <div class="section-toolbar">
     <h2 id="service-inventory-heading" tabindex="-1">Ubuntu services</h2>

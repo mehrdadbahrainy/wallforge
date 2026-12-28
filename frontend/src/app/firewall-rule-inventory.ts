@@ -1,5 +1,5 @@
 // Loaded only for authoritative inventory reads; pending recovery stays synchronous/eager.
-import { RuleCapabilities, RuleSnapshot, NativeProtocol, nativeProtocols, qualifiedVersion, ipv4Only, selector, validNormalizedRule, editableRule, portless, hasPortSets, selectorText, validInterface, ruleDirection, ruleInterface, LifecycleReview, validBindings, FirewallRule, sameRule } from './firewall-rules-view';
+import { RuleCapabilities, RuleSnapshot, NativeProtocol, nativeProtocols, qualifiedVersion, ipv4Only, selector, validNormalizedRule, editableRule, portless, hasPortSets, selectorText, validInterface, ruleDirection, ruleInterface, LifecycleReview, validBindings, FirewallRule, sameRule, validRouteLink, routeFamily } from './firewall-rules-view';
 export function validCapabilities(v:unknown):v is RuleCapabilities{
   if(!v||typeof v!=='object')return false;
   const c=v as RuleCapabilities;
@@ -7,7 +7,7 @@ export function validCapabilities(v:unknown):v is RuleCapabilities{
      c.expandedAvailable!==(c.observedUfwVersion===qualifiedVersion)||c.direction!=='in'||!Array.isArray(c.actions)||c.actions.length!==3||c.actions[0]!=='allow'||c.actions[1]!=='deny'||c.actions[2]!=='reject'||
      !Array.isArray(c.broadPortlessProtected)||c.broadPortlessProtected.length!==3||c.broadPortlessProtected[0]!=='any'||c.broadPortlessProtected[1]!=='tcp'||c.broadPortlessProtected[2]!=='udp'||typeof c.warning!=='string'||c.warning.length>1024||
      !Array.isArray(c.protocols)||c.protocols.length!==nativeProtocols.length||
-     c.portSelectors!==undefined&&!validPortSelectors(c.portSelectors,c.expandedAvailable)||c.directionSelectors!==undefined&&(!validDirectionSelectors(c.directionSelectors,c.expandedAvailable)||c.directionSelectors.available&&!c.portSelectors?.available))return false;
+     c.portSelectors!==undefined&&!validPortSelectors(c.portSelectors,c.expandedAvailable)||c.directionSelectors!==undefined&&(!validDirectionSelectors(c.directionSelectors,c.expandedAvailable)||c.directionSelectors.available&&!c.portSelectors?.available)||!validRouteCapability(c))return false;
   const seen=new Set<NativeProtocol>();
   for(const p of c.protocols){
     if(!p||!nativeProtocols.includes(p.protocol)||seen.has(p.protocol)||!Array.isArray(p.families)||p.families.length!==(ipv4Only(p.protocol)?1:2)||p.families[0]!==4||!ipv4Only(p.protocol)&&p.families[1]!==6||
@@ -19,10 +19,24 @@ export function validCapabilities(v:unknown):v is RuleCapabilities{
 function validDirectionSelectors(v:unknown,available:boolean):boolean{
  if(!v||typeof v!=='object')return false;
  const d=v as RuleCapabilities['directionSelectors'];
- if(!d||d.available!==available||d.outboundRequiresBothPorts!==true||d.routeAvailable!==false||!Array.isArray(d.directions)||d.directions.length!==2||d.directions[0]!=='in'||d.directions[1]!=='out'||typeof d.interfaceAvailable!=='boolean'||d.interfaceAvailable&&!available||!Array.isArray(d.interfaces)||d.interfaces.length>256)return false;
+ if(!d||d.available!==available||d.outboundRequiresBothPorts!==true||typeof d.routeAvailable!=='boolean'||!Array.isArray(d.directions)||d.directions.length!==2||d.directions[0]!=='in'||d.directions[1]!=='out'||typeof d.interfaceAvailable!=='boolean'||d.interfaceAvailable&&!available||!Array.isArray(d.interfaces)||d.interfaces.length>256)return false;
  const names=new Set<string>(),indices=new Set<number>();
  for(const i of d.interfaces){if(!i||!validInterface(i.name)||!Number.isSafeInteger(i.index)||i.index<=0||names.has(i.name)||indices.has(i.index))return false;names.add(i.name);indices.add(i.index);}
  return true;
+}
+function validRouteCapability(c:RuleCapabilities):boolean{
+ const r=c.routeSelectors,d=c.directionSelectors;
+ if(r===undefined)return !d?.routeAvailable;
+ if(!r||!d||d.routeAvailable!==r.available||r.available&&!d.interfaceAvailable||typeof r.available!=='boolean'||r.requiresDistinctInterfaces!==true||r.requiresBothPorts!==true||r.requiresExplicitNetworks!==true||r.forwardingReadOnly!==true||
+    typeof r.reloadPolicyQualified!=='boolean'||typeof r.liveReloadQualified!=='boolean'||r.liveReloadQualified&&!r.reloadPolicyQualified||
+    (r.reloadPolicyQualified?(!digest(r.reloadPolicyDigest)||r.configuredDefaultPolicy!=='drop'):(r.reloadPolicyDigest!==null||r.configuredDefaultPolicy!==null))||
+    !Array.isArray(r.protocols)||r.protocols.length!==2||r.protocols[0]!=='tcp'||r.protocols[1]!=='udp'||!Array.isArray(r.families)||r.families.length!==2)return false;
+ return r.families.every((f,k)=>{
+   if(!f||f.family!==(k===0?4:6)||!['enabled','disabled','unavailable'].includes(f.forwarding)||!Array.isArray(f.eligibleInterfaces)||f.eligibleInterfaces.length>256||f.forwarding!=='enabled'&&f.eligibleInterfaces.length)return false;
+   const names=new Set<string>();
+   for(const i of f.eligibleInterfaces){if(!i||!validRouteLink(i.name)||names.has(i.name)||!d.interfaces.some(x=>x.name===i.name&&x.index===i.index))return false;names.add(i.name);}
+   return f.available===(c.expandedAvailable&&r.reloadPolicyQualified&&r.liveReloadQualified&&f.forwarding==='enabled'&&names.size>=2);
+ })&&r.available===r.families.some(f=>f.available);
 }
 function validPortSelectors(v:unknown,available:boolean):boolean{
  if(!v||typeof v!=='object')return false;
@@ -39,11 +53,12 @@ export function validRuleSnapshot(value:unknown):value is RuleSnapshot{
   for(const r of s.rules){
     logical++;
     if(!r||(r.enabled?typeof r.position!=='number'||!Number.isInteger(r.position)||r.position<1||r.position>256||positions.has(r.position):r.position!==null||!s.toggleSupported)||(s.toggleSupported?r.logicalPosition!==logical:r.logicalPosition!==undefined&&r.logicalPosition!==logical)||!digest(r.identity)||seen.has(r.identity)||!['ipv4','ipv6','unknown'].includes(r.family)||![null,'allow','deny','reject'].includes(r.action)||!(r.protocol===null||nativeProtocols.includes(r.protocol))||!text(r.source,128)||!text(r.destination,128)||!text(r.sourcePort,128)||!text(r.destinationPort,128)||typeof r.enabled!=='boolean'||typeof r.manageable!=='boolean'||typeof r.protected!=='boolean'||!text(r.reason)||!text(r.raw))return false;
-    if((r.direction!==undefined||r.interface!==undefined)&&(![null,'in','out'].includes(r.direction??null)||r.direction===undefined||r.interface===undefined||r.interface!==null&&!validInterface(r.interface)))return false;
+    if((r.direction!==undefined||r.interface!==undefined)&&(![null,'in','out','route'].includes(r.direction??null)||r.direction===undefined||r.interface===undefined||r.interface!==null&&!validInterface(r.interface)))return false;
+    if(r.direction==='route'?(r.interface!==null||!validRouteLink(r.inputInterface)||!validRouteLink(r.outputInterface)||r.inputInterface===r.outputInterface):r.inputInterface!=null||r.outputInterface!=null)return false;
     if(r.rule!==null&&!validNormalizedRule(r.rule))return false;
     if(r.rule){
       const rule=r.rule;
-      if((r.direction!==undefined||r.interface!==undefined)&&(r.direction!==ruleDirection(rule)||r.interface!==ruleInterface(rule))||rule.direction!==undefined&&r.direction===undefined)return false;
+      if((r.direction!==undefined||r.interface!==undefined)&&(r.direction!==ruleDirection(rule)||r.interface!==ruleInterface(rule))||rule.direction!==undefined&&r.direction===undefined||rule.direction==='route'&&(r.inputInterface!==rule.inputInterface||r.outputInterface!==rule.outputInterface))return false;
       if(r.family!==(rule.family===4?'ipv4':'ipv6')||r.action!==rule.action||r.protocol!==rule.protocol||r.source!==rule.source||r.destination!==rule.destination)return false;
       if(hasPortSets(rule)){if(r.sourcePort!==selectorText(rule.sourcePorts!)||r.destinationPort!==selectorText(rule.destinationPorts!)||!rule.destinationPorts!.length&&!r.protected)return false;}
       else if(portless(rule.protocol)){if(r.sourcePort!==null||r.destinationPort!==null)return false;}
@@ -59,5 +74,5 @@ export function validRuleSnapshot(value:unknown):value is RuleSnapshot{
 // The already lazy inventory module compares exact preview binding to the UI-observed
 // name/index, including both selected and resulting interfaces after a replacement.
 export function previewBindingsMatch(p:LifecycleReview,cap:RuleCapabilities|undefined,selected?:FirewallRule|null):boolean{
- return (!selected||!selected.direction&&!p.resultRule?.direction||sameRule(selected,p.selectedRule))&&validBindings(p)&&Object.entries(p.interfaceBindings??{}).every(([name,index])=>cap?.directionSelectors?.interfaceAvailable===true&&cap.directionSelectors.interfaces.some(i=>i.name===name&&i.index===index));
+ return (!selected||!selected.direction&&!p.resultRule?.direction||sameRule(selected,p.selectedRule))&&validBindings(p)&&(p.routeBindings??[]).every(b=>cap?.routeSelectors?.liveReloadQualified===true&&b.reloadPolicyDigest===cap.routeSelectors.reloadPolicyDigest&&[b.inputInterface,b.outputInterface].every(n=>routeFamily(cap,b.family)?.eligibleInterfaces.some(i=>i.name===n&&i.index===p.interfaceBindings?.[n])))&&Object.entries(p.interfaceBindings??{}).every(([name,index])=>cap?.directionSelectors?.interfaceAvailable===true&&cap.directionSelectors.interfaces.some(i=>i.name===name&&i.index===index));
 }

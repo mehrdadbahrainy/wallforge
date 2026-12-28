@@ -1,11 +1,11 @@
-import { Component, input } from '@angular/core';
+import { Component, input, ViewEncapsulation } from '@angular/core';
 import { HostOverviewComponent } from './host-overview.component';
 
 @Component({
   selector:'wf-host-summary',
-  standalone:true,
+  standalone:true,encapsulation:ViewEncapsulation.None,
   imports:[HostOverviewComponent],
-  templateUrl:'./host-summary.component.html'
+  templateUrl:'./host-summary.component.html',styleUrl:'./host-summary.component.css'
 })
 export class HostSummaryComponent {
   readonly firewallStatus = input.required<string>();

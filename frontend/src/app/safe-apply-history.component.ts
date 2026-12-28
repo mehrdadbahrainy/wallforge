@@ -4,7 +4,7 @@ import { firstValueFrom, Subject, takeUntil } from 'rxjs';
 import { ServiceReads, isAgentReadContention } from './service-reads';
 
 interface DurableAudit {whenUtc:string;event:string;actor:string;changeId:string;}
-@Component({selector:'wf-safe-apply-history',standalone:true,template:`
+@Component({styleUrl:'./inventory-presentation.css',selector:'wf-safe-apply-history',standalone:true,template:`
 <section class="panel">
   <div class="section-toolbar">
     <h2>Persistent firewall audit</h2>
