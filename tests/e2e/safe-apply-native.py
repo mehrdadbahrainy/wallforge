@@ -937,6 +937,31 @@ assert s.recv(64)==b'wf-route'
             assert snapshot()==initial and live_forward_listing(4)==initial_chain and not JOURNAL.exists()
             assert system('iptables','-C','ufw-user-input','-p','tcp','-s','198.18.0.2/32','-d','198.18.0.1/32','--dport','18090','-j','ACCEPT',check=False).returncode==1
         row_change(r,'delete');assert snapshot()==baseline
+        # Direct live-only owned user-forward rules with NO persisted route
+        # refs must block legacy host and global toggle mutations as well.
+        system(*cmd)
+        try:
+            admin.preview(rule(18090,4),status=409)
+            admin.preview(None,'disable',status=409)
+            assert snapshot()==baseline and not JOURNAL.exists()
+        finally:system('iptables','-D',*cmd[2:])
+        for plan in (admin.preview(rule(18090,4)),admin.preview(None,'disable')):
+            system(*cmd)
+            try:
+                admin.change('apply',plan['changeId'],status=409)
+                assert snapshot()==baseline and not JOURNAL.exists()
+            finally:system('iptables','-D',*cmd[2:])
+        cid=begin(admin,rule(18090,4));system(*cmd)
+        pending_chain=live_forward_listing(4)
+        try:
+            error=admin.change('rollback',cid,status=409)
+            assert 'live rollback unverified' in error['error'] and snapshot()==baseline and JOURNAL.exists()
+            assert live_forward_listing(4)==pending_chain
+            assert system('iptables','-C','ufw-user-input','-p','tcp','-s','198.18.0.2/32','-d','198.18.0.1/32','--dport','18090','-j','ACCEPT',check=False).returncode==0
+        finally:system('iptables','-D',*cmd[2:])
+        admin.change('rollback',cid);assert snapshot()==baseline and not JOURNAL.exists()
+        assert system('iptables','-C','ufw-user-input','-p','tcp','-s','198.18.0.2/32','-d','198.18.0.1/32','--dport','18090','-j','ACCEPT',check=False).returncode==1
+        evidence('live-only owned FORWARD drift without persisted routes refused for legacy host/toggle preview and apply; pending recovery retains live entries/journal until local drift removed')
         system('ufw','route','deny','in','on',ing,'out','on',eg,'proto','tcp','from','198.18.40.2','port','30040','to','198.18.41.2','port','18200','comment','fixture-route-opaque')
         try:
             observed=admin.call('/api/host/firewall/rules')['ruleCapabilities']['routeSelectors']

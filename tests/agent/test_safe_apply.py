@@ -70,7 +70,8 @@ class Backend:
     def verify_route_reload_guard(self,guard):return a.Backend.verify_route_reload_guard(self,guard)
     def restore_files(self,snapshot):self.restored_files=copy.deepcopy(snapshot)
     def reload_restored(self,snapshot,guard=None,after_guard=None):
-        if guard is not None:
+        if guard is None:self.require_no_live_routed_rules()
+        else:
             current=self.verify_route_reload_guard(guard)
             if after_guard is not None:a.require(current in (guard['chains'],after_guard['chains']),'simulated live chain drift')
         self.restore(snapshot)
@@ -78,6 +79,8 @@ class Backend:
     def global_forwarding(self):return a.Backend.global_forwarding(self)
     def route_bindings(self,*rules):return a.Backend.route_bindings(self,*rules)
     def has_routed_rules(self,snapshot):return any(a.route_rule(r) for r in snapshot['rules'])
+    def has_live_routed_rules(self):return self.live_extra or any(a.route_rule(r) for r in self.list)
+    def require_no_live_routed_rules(self):return a.Backend.require_no_live_routed_rules(self)
     def verify_protocol(self,r):
         if a.expanded_rule(r):a.require(self.rule_version()==a.QUALIFIED_UFW_VERSION,'Expanded protocol not qualified for installed UFW version.')
     def validate_syntax(self,op,r,index,before):return None
@@ -205,6 +208,16 @@ class AuthoritativeTupleTests(unittest.TestCase):
             values['net/ipv4/icmp_echo_ignore_all']='1'
             with self.assertRaisesRegex(a.Rejected,'Live UFW reload sysctl differs'):backend.route_live_snapshot(dict(digest='a'*64))
             run.assert_not_called()
+
+    def test_live_owned_route_presence_ignores_normal_ufw_jump_and_blocks_direct_entries(self):
+        table='-P INPUT ACCEPT\n-P FORWARD DROP\n-P OUTPUT ACCEPT\n-N ufw-user-forward\n-A FORWARD -j ufw-user-forward\n'
+        self.assertFalse(a.has_live_owned_route_entries(table))
+        for line in ('-A ufw-user-forward -p tcp -j DROP','--append ufw6-user-forward -j ACCEPT','-A ufw6-user-forward -j DROP'):
+            self.assertTrue(a.has_live_owned_route_entries(table+line+'\n'))
+        with self.assertRaises(a.Rejected):a.has_live_owned_route_entries('unverified output')
+        with mock.patch.object(a,'run_fixed',side_effect=[table,table+'-A ufw6-user-forward -j DROP\n']) as run:
+            self.assertTrue(a.Backend().has_live_routed_rules())
+            self.assertEqual(run.call_args_list,[mock.call('/usr/sbin/iptables',['-S'],timeout=5),mock.call('/usr/sbin/ip6tables',['-S'],timeout=5)])
 
     def test_stock_live_filter_checks_default_policies_and_generated_chains(self):
         for family in (4,6):
@@ -599,6 +612,26 @@ class SafeApplyTests(unittest.TestCase):
             with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('rollback',cid)
             restore.assert_not_called()
         self.assertIsNotNone(self.agent.pending())
+
+    def test_live_only_owned_forward_guard_legacy_preview_apply_and_pending_recovery(self):
+        before=copy.deepcopy(self.backend.list)
+        self.backend.live_extra=True
+        with self.assertRaisesRegex(a.Rejected,'Unverified live UFW user-forward'):self.preview(rule(18090))
+        self.backend.live_extra=False
+        p=self.preview(rule(18090));self.backend.live_extra=True
+        with self.assertRaisesRegex(a.Rejected,'Unverified live UFW user-forward'):self.change('apply',p['changeId'])
+        self.assertIsNone(self.agent.pending());self.assertEqual(self.backend.list,before)
+        self.backend.live_extra=False
+        p=self.preview(rule(18090));cid=p['changeId'];self.change('apply',cid)
+        self.assertIsNone(self.agent.pending()['routeGuard'])
+        self.backend.live_extra=True
+        with mock.patch.object(self.backend,'restore',wraps=self.backend.restore) as restore:
+            with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('rollback',cid)
+            restore.assert_not_called()
+        self.assertEqual(self.backend.restored_files['rules'],before)
+        self.assertIsNotNone(self.agent.pending())
+        self.backend.live_extra=False
+        self.agent.recover(force=True);self.assertEqual(self.backend.list,before);self.assertIsNone(self.agent.pending())
 
     def test_route_availability_needs_two_enabled_eligible_interfaces_per_family(self):
         self.backend.forwarding_state=lambda f,name=None:name in (None,'eth0') or (f==6 and name=='wf-other')

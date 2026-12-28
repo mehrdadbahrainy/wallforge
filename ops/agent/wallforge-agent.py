@@ -43,6 +43,10 @@ class Rejected(Exception):
     pass
 
 
+class LiveRouteUnverified(Rejected):
+    """No safe proof that an unguarded live user-forward chain is empty."""
+
+
 class AptPolicyFailed(Rejected):
     """Only the fixed read-only APT policy command may signal the known cache race."""
     def __init__(self, retryable=False):
@@ -631,6 +635,23 @@ def live_route_rule(family,line):
         inputInterface=options['-i'],outputInterface=options['-o']),set())
 
 
+
+def has_live_owned_route_entries(output):
+    """Fixed iptables -S output, not arbitrary nftables certification.
+    Only source rules in the two owned user-forward chains count, not the
+    normal UFW before-forward jump TO an empty user-forward chain.
+    """
+    lines=[line.split() for line in output.splitlines() if line.strip()]
+    policies=[tokens for tokens in lines if tokens[0]=='-P']
+    require(len(policies)==3 and {p[1] for p in policies if len(p)==3 and p[2] in ('DROP','ACCEPT')}=={'INPUT','OUTPUT','FORWARD'},
+            'Live filter-table policy unavailable; use local console.')
+    for tokens in lines:
+        require(tokens[0] in ('-P','-N','-A','--append') and len(tokens)>=2,'Unrecognized live filter-table listing.')
+        if tokens[0] in ('-A','--append') and tokens[1] in ('ufw-user-forward','ufw6-user-forward'):
+            return True
+    return False
+
+
 def stock_live_filter(family,output):
     """Read-only stock built-in policies + the generated default-policy
     chains, and return the exact ordered live user-forward body listing.
@@ -786,6 +807,17 @@ class Backend:
         try:return any(tuples or bodies for tuples,bodies in route_references(snapshot).values())
         except (Rejected,ValueError,TypeError,KeyError,UnicodeError):return True
 
+    def has_live_routed_rules(self):
+        for binary in ('/usr/sbin/iptables','/usr/sbin/ip6tables'):
+            if has_live_owned_route_entries(run_fixed(binary,['-S'],timeout=5)):return True
+        return False
+
+    def require_no_live_routed_rules(self):
+        try:present=self.has_live_routed_rules()
+        except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
+            raise LiveRouteUnverified('Unable to verify live UFW user-forward chains; use local console.') from exc
+        if present:raise LiveRouteUnverified('Unverified live UFW user-forward entries; resolve via local console before mutation.')
+
     def restore_toggle_files(self, snapshot):
         require(set(snapshot)==set(FILES)|{'ufw.conf'}, 'Invalid toggle preimage.')
         self.restore_files({name:snapshot[name] for name in FILES})
@@ -797,6 +829,7 @@ class Backend:
 
     def toggle(self, target):
         require(target in ('active','inactive'), 'Invalid firewall state.')
+        self.require_no_live_routed_rules()
         run_fixed('/usr/sbin/ufw',['--force','enable'] if target=='active' else ['disable'])
         require(self.state()==target,'Firewall state did not change.')
 
@@ -1035,7 +1068,8 @@ class Backend:
         # Guarded callers have already restored durable preimages. Verify the
         # stock and live reload preconditions again immediately before invoking
         # UFW; no sysctl/default-policy write is issued directly by WallForge.
-        if guard is not None:
+        if guard is None:self.require_no_live_routed_rules()
+        else:
             current=self.verify_route_reload_guard(guard)
             # If Apply completed, do not overwrite an external live route
             # change outside either exact observed image. Permit a retry after
@@ -1499,6 +1533,10 @@ class SafeApply:
         if pending and (force or pending['boot'] != self.boot() or pending['deadline'] <= self.clock()):
             try:
                 if pending.get('kind')=='toggle':
+                    try:self.backend.require_no_live_routed_rules()
+                    except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
+                        self.backend.restore_toggle_files(pending['snapshot'])
+                        raise Rejected('Global recovery restored durable files but live rollback unverified. Use local console; journal retained.') from exc
                     self.backend.restore_toggle(pending['snapshot'],pending['before'][0])
                 else:
                     guard=pending.get('routeGuard')
@@ -1520,7 +1558,24 @@ class SafeApply:
                         except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
                             raise Rejected('Routed recovery restored durable files but live rollback unverified. Use local console; journal retained.') from exc
                     else:
-                        self.backend.restore(pending['snapshot'])
+                        # Ordinary host edits still must not erase a direct,
+                        # live-only user-forward rule that appeared during the
+                        # pending window. Restore durable files and desired
+                        # state first, then prove no live route before reload.
+                        try:self.backend.require_no_live_routed_rules()
+                        except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
+                            self.backend.restore_files(pending['snapshot'])
+                            if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
+                            raise Rejected('Recovery restored durable files but live rollback unverified. Use local console; journal retained.') from exc
+                        # Preserve the historical dual-restore order: physical
+                        # rollback remains attempted even if desired-state
+                        # restoration later fails. A live-only route race at
+                        # the pre-reload check instead takes the durable-only path.
+                        try:self.backend.restore(pending['snapshot'])
+                        except LiveRouteUnverified as exc:
+                            self.backend.restore_files(pending['snapshot'])
+                            if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
+                            raise Rejected('Recovery restored durable files but live rollback unverified. Use local console; journal retained.') from exc
                         require(self.backend.status()==pending['before'], 'Rollback rule inventory differs from original.')
                         if 'disabledBefore' in pending:self.restore_disabled(pending['disabledBefore'])
             except Exception:
@@ -1614,6 +1669,7 @@ class SafeApply:
         routes=self.backend.route_bindings(rule,selected_rule)
         guarded=bool(routes) or self.backend.has_routed_rules(snapshot)
         guard=self.backend.route_guard(snapshot,lines) if guarded else None
+        if not guarded:self.backend.require_no_live_routed_rules()
         if guard is not None:
             reported_policy=inventory['ruleCapabilities']['routeSelectors']
             require(reported_policy['liveReloadQualified'] and reported_policy['reloadPolicyDigest']==guard['reloadPolicyDigest'],
@@ -1627,6 +1683,7 @@ class SafeApply:
         require(self.backend.interface_bindings(rule,selected['rule'] if selected else None)==bindings,'Network interface changed during preflight. Preview again.')
         require(self.backend.route_bindings(rule,selected_rule)==routes,'Forwarding changed during preflight. Preview again.')
         if guarded:require(self.backend.route_guard(snapshot,lines)==guard,'Live routed reload preimage changed during preflight.')
+        else:self.backend.require_no_live_routed_rules()
         require(self.backend.snapshot()==snapshot and self.backend.status()==lines and self.disabled_preimage()==raw,
                 'Firewall changed during preflight. Preview again.')
         now=self.clock();self.plans={k:v for k,v in self.plans.items() if v['expires']>now}
@@ -1652,6 +1709,7 @@ class SafeApply:
         require(before!=target,'Firewall already has requested state.')
         snapshot=self.backend.toggle_snapshot()
         require(not self.backend.has_routed_rules(snapshot),'Routed rules present; firewall-wide state changes require local console until global policy is qualified.')
+        self.backend.require_no_live_routed_rules()
         now=self.clock();self.plans={k:v for k,v in self.plans.items() if v['expires']>now}
         require(len(self.plans)<64,'Too many active previews. Wait and retry.')
         change_id=secrets.token_hex(24)
@@ -1662,12 +1720,15 @@ class SafeApply:
         require(self.disabled_preimage() is None,'Disabled-rule state changed; preview again.')
         before=[self.backend.state()];snapshot=self.backend.toggle_snapshot()
         require(not self.backend.has_routed_rules(snapshot),'Routed rules present; use local console.')
+        self.backend.require_no_live_routed_rules()
         require(fingerprint(snapshot,before)==plan['fingerprint'],'Firewall changed since preview. Preview again.')
         pending=dict(kind='toggle',changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,deadlineUtc=self.wall()+ROLLBACK_SECONDS,snapshot=snapshot,before=before,after=None,protectedPorts=sorted(self.backend.protected_ports()))
         self.save(pending)
         try:
             self.record('apply-start',actor,change_id,operation=plan['operation'],before=before)
+            self.backend.require_no_live_routed_rules()
             self.backend.toggle(plan['target'])
+            self.backend.require_no_live_routed_rules()
             after=[self.backend.state()];pending['after']=after
             pending['afterFingerprint']=fingerprint(self.backend.toggle_snapshot(),after)
             self.save(pending)
@@ -1700,6 +1761,7 @@ class SafeApply:
         require(self.backend.route_bindings(rule,plan['originalRule'])==plan['routeBindings'],'Forwarding changed since preview. Preview again.')
         guard=plan.get('routeGuard');guarded=guard is not None or bool(plan['routeBindings']) or self.backend.has_routed_rules(snapshot)
         if guarded:require(guard is not None and self.backend.route_guard(snapshot,before)==guard,'Live routed reload preimage changed since preview.')
+        else:self.backend.require_no_live_routed_rules()
         require(self.backend.snapshot()==snapshot and self.backend.status()==before and self.disabled_preimage()==raw,
                 'Firewall changed immediately before apply. Preview again.')
         pending=dict(changeId=change_id,actor=actor,boot=self.boot(),deadline=self.clock()+ROLLBACK_SECONDS,
@@ -1712,6 +1774,7 @@ class SafeApply:
                     'Network interface changed before mutation; rolling back.')
             require(self.backend.route_bindings(rule,plan['originalRule'])==plan['routeBindings'],'Forwarding changed before mutation; rolling back.')
             if guarded:require(self.backend.route_guard(snapshot,before)==guard,'Live routed reload preimage changed before mutation; rolling back.')
+            else:self.backend.require_no_live_routed_rules()
             if plan['backendOp'] is not None:self.backend.apply(plan['backendOp'],rule,index,before)
             require(self.backend.interface_bindings(rule,plan['originalRule'])==plan['interfaceBindings'],
                     'Network interface changed during mutation; rolling back.')
@@ -1719,6 +1782,7 @@ class SafeApply:
             after=self.backend.status();after_snapshot=self.backend.snapshot()
             after_guard=self.backend.route_guard(after_snapshot,after) if guarded else None
             if guarded:require(after_guard['reloadPolicyDigest']==guard['reloadPolicyDigest'],'Live routed reload policy changed during mutation; rolling back.')
+            else:self.backend.require_no_live_routed_rules()
             after_entries=self.backend.entries(after_snapshot,after)
             require([e[0] for e in after_entries]==plan['expectedFamilies'] and [e[1] for e in after_entries]==plan['expected'],
                     'Unexpected resulting rule order or contents; rolling back.')
@@ -1732,6 +1796,7 @@ class SafeApply:
             require(self.backend.snapshot()==after_snapshot and self.backend.status()==after and self.disabled_preimage()==after_raw,
                     'Firewall changed during state commit; rolling back.')
             if guarded:require(self.backend.route_guard(after_snapshot,after)==after_guard,'Live routed state changed during commit; rolling back.')
+            else:self.backend.require_no_live_routed_rules()
             pending['after']=after;pending['afterFingerprint']=self.state_fingerprint(after_snapshot,after,after_raw);pending['routeAfter']=after_guard
             self.save(pending)
             require(self.clock()<pending['deadline'],'Apply exceeded confirmation window.')
@@ -1765,12 +1830,14 @@ class SafeApply:
                     if r is not None:
                         normalized_rule(r,protected);self.backend.verify_protocol(r)
             if pending.get('kind')=='toggle':
+                self.backend.require_no_live_routed_rules()
                 actual=fingerprint(self.backend.toggle_snapshot(),[self.backend.state()])
             else:
                 snapshot=self.backend.snapshot();lines=self.backend.status()
                 if pending.get('routeGuard') is not None or pending.get('routeBindings') or self.backend.has_routed_rules(pending['snapshot']):
                     require(pending.get('routeGuard') is not None and pending.get('routeAfter') is not None and
                             self.backend.route_guard(snapshot,lines)==pending['routeAfter'],'Live routed postimage changed; confirmation refused.')
+                else:self.backend.require_no_live_routed_rules()
                 actual=self.state_fingerprint(snapshot,lines,self.disabled_preimage())
         except (Rejected,OSError,ValueError):
             self.recover(force=True)
