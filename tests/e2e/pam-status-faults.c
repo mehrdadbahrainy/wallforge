@@ -32,6 +32,7 @@ struct spwd *__wrap_getspnam(const char *name) {
     else if (is("disabled")) shadow.sp_pwdp="*";
     else if (is("empty-password")) shadow.sp_pwdp="";
     else shadow.sp_pwdp="fixture-not-a-password";
+    shadow.sp_expire=is("shadow-expired")?1:-1;
     return &shadow;
 }
 int __wrap_pam_start(const char *service,const char *name,const struct pam_conv *conv,pam_handle_t **handle) {

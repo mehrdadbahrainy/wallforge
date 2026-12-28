@@ -9,7 +9,7 @@ def call(scenario,password=b''):
     assert result.returncode==0,(scenario,result.returncode)
     return result.stdout
 for case in ('active',):assert call(case)==b'1',case
-for case in ('missing-user','system-user','missing-shadow','locked','disabled','empty-password','account-expired','password-change','password-expired','pam-denied','pam-user-unknown'):
+for case in ('missing-user','system-user','missing-shadow','locked','disabled','empty-password','shadow-expired','account-expired','password-change','password-expired','pam-denied','pam-user-unknown'):
     assert call(case)==b'0',case
 for case in ('nonroot','nss-error','shadow-error','malformed-shadow','pam-start-system','pam-system','pam-service','pam-abort','pam-auth-unavailable','pam-conversation','pam-memory','pam-end-error'):
     assert call(case)==b'?',case

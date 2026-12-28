@@ -150,8 +150,10 @@ echo "PASS mid-session group revocation"
 test "$(http_code -b "$old_cookie" "$base/api/auth/me")" = "401"
 rm -f "$old_cookie"
 login_admin() {
-  local csrf="$(csrf_token "$admin_jar")"
-  test "$(http_code -b "$admin_jar" -c "$admin_jar" -X POST "$base/api/auth/login" -H 'Content-Type: application/json' -H "X-WallForge-CSRF: $csrf" --data "{\"userName\":\"wf-ci-admin\",\"password\":\"$password\"}")" = "200"
+  local csrf status
+  csrf="$(csrf_token "$admin_jar")" || return 1
+  status="$(http_code -b "$admin_jar" -c "$admin_jar" -X POST "$base/api/auth/login" -H 'Content-Type: application/json' -H "X-WallForge-CSRF: $csrf" --data "{\"userName\":\"wf-ci-admin\",\"password\":\"$password\"}")"
+  if [[ "$status" != 200 ]]; then echo "FAIL fresh admin login: $status (expected 200)" >&2; return 1; fi
 }
 login_admin
 sudo usermod --lock wf-ci-admin
@@ -159,11 +161,13 @@ test "$(http_code -b "$admin_jar" "$base/api/auth/me")" = "401"
 sudo usermod --unlock wf-ci-admin
 test "$(http_code -b "$admin_jar" "$base/api/auth/me")" = "401"
 echo "PASS active password lock revokes cookie permanently, unlock does not revive it"
-login_admin
+login_admin || { echo "FAIL fresh login after password unlock" >&2; exit 1; }
 sudo usermod --expiredate 1 wf-ci-admin
-test "$(http_code -b "$admin_jar" "$base/api/auth/me")" = "401"
+expired_status="$(http_code -b "$admin_jar" "$base/api/auth/me")"
 sudo usermod --expiredate -1 wf-ci-admin
-test "$(http_code -b "$admin_jar" "$base/api/auth/me")" = "401"
+if [[ "$expired_status" != 401 ]]; then echo "FAIL expired-account status: $expired_status (expected 401)" >&2; exit 1; fi
+restored_status="$(http_code -b "$admin_jar" "$base/api/auth/me")"
+if [[ "$restored_status" != 401 ]]; then echo "FAIL restored-account old cookie: $restored_status (expected 401)" >&2; exit 1; fi
 echo "PASS active account expiry revokes cookie permanently"
 
 

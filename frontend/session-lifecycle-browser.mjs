@@ -14,14 +14,14 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=await chromium.launch({headless:true,...(process.env.WF_LOCAL_CHROMIUM?{executablePath:process.env.WF_LOCAL_CHROMIUM}:{})});
 try{
  const ctx=await browser.newContext();
- let signed=false,session,remaining=4000,denyHost=false,offlineHost=false,forbidHost=false,loginCount=0,logoutCount=0,renewCount=0,mutationCount=0,holdMe=false,held=null,badAuthCsrf=false;
+ let signed=false,session,remaining=4000,denyHost=false,offlineHost=false,forbidHost=false,loginCount=0,logoutCount=0,staleLogoutCount=0,renewCount=0,mutationCount=0,holdMe=false,held=null,badAuthCsrf=false;
  const url='http://127.0.0.1:'+server.address().port;
  await ctx.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   const reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
   if(path.endsWith('/csrf'))return signed&&badAuthCsrf?reply(503,{}):reply(200,{token:signed?'fixture-only':'anonymous-fixture',instance:signed?session.instance:null});
   if(path.endsWith('/login')){assert.equal(route.request().headers()['x-wallforge-csrf'],signed?'fixture-only':'anonymous-fixture');loginCount++;signed=true;session=fixtureSession('fixture','admin','native',remaining);return reply(200,session);}
-  if(path.endsWith('/logout')){assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-only');assert.equal(route.request().postDataJSON().instance,session.instance);logoutCount++;signed=false;return route.fulfill({status:204});}
+  if(path.endsWith('/logout')){assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-only');if(route.request().postDataJSON().instance!==session.instance){staleLogoutCount++;return reply(401,{});}logoutCount++;signed=false;return route.fulfill({status:204});}
   if(!signed||Date.now()>=Date.parse(session.expiresAtUtc))return reply(401,{});
   if(path.endsWith('/me')){
     if(holdMe&&route.request().frame().page()===page){holdMe=false;held={route,old:refreshFixtureClock(session)};return;}
@@ -149,6 +149,22 @@ try{
  await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  assert.equal(signed,true);assert.equal(session.userName,'replacement');
  console.log('PASS stale tab rejects replacement-cookie CSRF and leaves the unseen other lease alive');
+ // Cached old token reaches the server and is rejected. No successful logout
+ // occurred, so the valid replacement tab must not receive a change hint.
+ remaining=180000;await login(page);
+ session=fixtureSession('replacement','admin','native');
+ const replacementTab=await ctx.newPage();await replacementTab.goto(url);
+ await replacementTab.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+ const replacementDraft=await open(replacementTab,'18013');
+ await page.getByRole('button',{name:'Sign out'}).click();
+ await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
+ await new Promise(r=>setTimeout(r,300));
+ assert.equal(staleLogoutCount,1);assert.equal(logoutCount,2);assert.equal(signed,true);
+ assert.ok(await replacementDraft.evaluate(d=>d.matches(':modal')));
+ assert.equal(await replacementDraft.getByLabel('First port',{exact:true}).inputValue(),'18013');
+ assert.equal(await replacementDraft.getByLabel('Last port',{exact:true}).inputValue(),'18013');
+ console.log('PASS stale logout 401 sends no change hint and preserves replacement tab draft');
+
 
 
  await ctx.close();

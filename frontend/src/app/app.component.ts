@@ -132,12 +132,14 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
   async logout(): Promise<void> {
     const instance = this.session()?.instance;
     const changed = () => !!this.session() && this.session()?.instance !== instance;
+    let confirmed = false;
     try {
       if (!this.csrf) await this.ensureCsrf();
       if (this.session()?.instance !== instance) return;
       if (!this.csrf) throw new Error();
       await firstValueFrom(this.http.post('/api/auth/logout', {instance},
         { headers: { 'X-WallForge-CSRF': this.csrf }, withCredentials: true }));
+      confirmed = true;
     } catch (e) {
       // Never clear a newer identity because an older logout completed.
       if (changed()) return;
@@ -151,7 +153,7 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
     }
     if (changed()) return;
     this.lifecycle.end('');
-    this.lifecycle.announceChange();
+    if (confirmed) this.lifecycle.announceChange();
     await this.ensureCsrf();
   }
   async refresh(): Promise<void> {

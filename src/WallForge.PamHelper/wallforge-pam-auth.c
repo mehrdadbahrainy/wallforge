@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
+#include <time.h>
 
 #define USER_MAX 32
 #define PASS_MAX 1024
@@ -151,6 +152,14 @@ int main(void) {
         if (!shadow->sp_pwdp[0] || shadow->sp_pwdp[0] == '!' || shadow->sp_pwdp[0] == '*') {
             result = '0';
             goto end;
+        }
+        /* A past local shadow account-expiry date is already definitive,
+           independently of any PAM module's conversation or cleanup result.
+           PAM still decides same-day expiry, password age and other policy. */
+        if (shadow->sp_expire > 0) {
+            time_t now = time(NULL);
+            if (now == (time_t)-1) goto end;
+            if (now / 86400 > shadow->sp_expire) { result = '0'; goto end; }
         }
         struct pam_conv account_conv = {account_conversation, NULL};
         pam_status = pam_start("wallforge", username, &account_conv, &handle);

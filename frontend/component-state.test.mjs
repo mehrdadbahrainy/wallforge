@@ -467,9 +467,10 @@ try {
       await pending;
       assert.equal(app.session().userName,'replacement');assert.equal(app.csrf,'new');app.ngOnDestroy();
     }
-    const app=fixture(null);app.csrf='bound';
+    const app=fixture(null);app.csrf='bound';let broadcasts=0;
+    app.lifecycle.announceChange=()=>broadcasts++;
     app.http.post=()=>{app.lifecycle.end();return throwError(()=>new HttpErrorResponse({status:401}));};
-    await app.logout();assert.equal(app.session(),null);app.ngOnDestroy();
+    await app.logout();assert.equal(app.session(),null);assert.equal(broadcasts,0);app.ngOnDestroy();
   });
   await test('session verification locks on network failure then restores only same identity',async()=>{
     const app=fixture(null); const session=app.session(); let response=async()=>{throw new Error('offline');};
