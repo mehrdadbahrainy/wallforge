@@ -48,9 +48,7 @@ claiming actual hardware discovery.
   Chromium, verifying discovered interface, exact inbound/outbound payload,
   preview binding, apply and exact rollback/audit. This gate intentionally
   fails if the paired backend is absent.
-- Installed native and isolated Windows Docker packet/kernel/rollback, reboot,
-  resource, security and all previously strict gates remain mandatory.
-  No production/public qualification implied by fixture success.
+- Exact corrected [#84](https://github.com/mehrdadbahrainy/wallforge/pull/84) passed installed native and isolated fresh Windows Docker packet/kernel/rollback, reboot, resource, role/security and previously strict gates, including the mandatory native installed Chromium P0/P1/P2A. Windows actual browser used two independent nested peers, 12 real rollback workflows across IPv4/IPv6 TCP/UDP, reversed incoming interface to prove the other link positive, scoped outgoing deny and adjacent/wrong-link allow, two protected 409 rejections, zero confirm/replay, exact audit and cleanup. The hosted fixture now observes each actual app-issued preview POST and raw response in the browser, waits for exact rejection and settled controls even with delayed identical errors, and never replays requests. Native Chromium avoids lost CDP response bodies through an untouched original fetch response plus passive clone, DOM evidence and authoritative pending GET. See [exact acceptance](LOCAL_CANDIDATE_0.3.8.md) for all CI limitations; no production/public qualification implied.
 
 See [#75](https://github.com/mehrdadbahrainy/wallforge/issues/75),
 [#77](https://github.com/mehrdadbahrainy/wallforge/pull/77), and the
