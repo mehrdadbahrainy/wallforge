@@ -13,13 +13,38 @@ spec=importlib.util.spec_from_file_location('agent',pathlib.Path(__file__).paren
 a=importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
 
 
+STOCK_DEFAULTS="""IPV6=yes
+DEFAULT_INPUT_POLICY="DROP"
+DEFAULT_OUTPUT_POLICY="ACCEPT"
+DEFAULT_FORWARD_POLICY="DROP"
+DEFAULT_APPLICATION_POLICY="SKIP"
+MANAGE_BUILTINS=no
+IPT_SYSCTL=/etc/ufw/sysctl.conf
+IPT_MODULES=""
+"""
+STOCK_CONF="# stock active fixture\nENABLED=yes\nLOGLEVEL=low\n"
+
+# Independent positive fixture taken from Ubuntu UFW 0.36.2-6 archive
+# /etc/ufw/sysctl.conf active lines, not generated from the product map.
+STOCK_POLICY="""#net/ipv4/ip_forward=1
+net/ipv4/conf/all/accept_redirects=0
+net/ipv4/conf/default/accept_redirects=0
+net/ipv6/conf/all/accept_redirects=0
+net/ipv6/conf/default/accept_redirects=0
+net/ipv4/icmp_echo_ignore_broadcasts=1
+net/ipv4/icmp_ignore_bogus_error_responses=1
+net/ipv4/icmp_echo_ignore_all=0
+net/ipv4/conf/all/log_martians=0
+net/ipv4/conf/default/log_martians=0
+"""
+
 def rule(port=18080,family=4,action='allow'):
     net='0.0.0.0/0' if family==4 else '::/0'
     return dict(family=family,action=action,protocol='tcp',source=net,destination=net,portStart=port,portEnd=port)
 
 
 class Backend:
-    def __init__(self):self.list=[rule(22)];self.failure=False;self.drift=False;self.restore_failure=False
+    def __init__(self):self.list=[rule(22)];self.failure=False;self.drift=False;self.restore_failure=False;self.live_valid=True;self.live_extra=False;self.restored_files=None
     def status(self):
         def line(i,r):
             v6=' (v6)' if r['family']==6 else ''
@@ -33,6 +58,29 @@ class Backend:
     def rule_version(self):return a.QUALIFIED_UFW_VERSION
     def rule_interfaces(self):return {'eth0':2,'wf-other':3}
     def interface_bindings(self,*rules):return a.Backend.interface_bindings(self,*rules)
+    def route_reload_policy(self):return dict(digest='a'*64,ipv6=True,configuredDefaultPolicy='drop')
+    def route_live_snapshot(self,policy):
+        a.require(policy is not None and self.live_valid,'simulated live policy drift')
+        return {str(f):[copy.deepcopy(r) for r in self.list if r['family']==f and a.route_rule(r)]+(['external'] if self.live_extra else []) for f in (4,6)}
+    def route_guard(self,snapshot,lines):
+        policy=self.route_reload_policy();live=self.route_live_snapshot(policy)
+        a.require(live=={str(f):[r for r in snapshot['rules'] if r['family']==f and a.route_rule(r)] for f in (4,6)},
+                  'simulated live route mismatch')
+        return dict(reloadPolicyDigest=policy['digest'],chains=live)
+    def verify_route_reload_guard(self,guard):return a.Backend.verify_route_reload_guard(self,guard)
+    def restore_files(self,snapshot):self.restored_files=copy.deepcopy(snapshot)
+    def reload_restored(self,snapshot,guard=None,after_guard=None):
+        if guard is None:self.require_no_live_routed_rules()
+        else:
+            current=self.verify_route_reload_guard(guard)
+            if after_guard is not None:a.require(current in (guard['chains'],after_guard['chains']),'simulated live chain drift')
+        self.restore(snapshot)
+    def forwarding_state(self,family,interface=None):return True
+    def global_forwarding(self):return a.Backend.global_forwarding(self)
+    def route_bindings(self,*rules):return a.Backend.route_bindings(self,*rules)
+    def has_routed_rules(self,snapshot):return any(a.route_rule(r) for r in snapshot['rules'])
+    def has_live_routed_rules(self):return self.live_extra or any(a.route_rule(r) for r in self.list)
+    def require_no_live_routed_rules(self):return a.Backend.require_no_live_routed_rules(self)
     def verify_protocol(self,r):
         if a.expanded_rule(r):a.require(self.rule_version()==a.QUALIFIED_UFW_VERSION,'Expanded protocol not qualified for installed UFW version.')
     def validate_syntax(self,op,r,index,before):return None
@@ -113,6 +161,80 @@ class AuthoritativeTupleTests(unittest.TestCase):
         result=a.structured_rows(snap,lines,{22},a.tuple_rows(snap,lines))
         self.assertNotEqual(result['rules'][0]['identity'],result['rules'][1]['identity'])
         self.assertFalse(result['rules'][2]['manageable']);self.assertIsNone(result['rules'][2]['rule'])
+
+    def test_route_snapshot_opaque_reference_and_live_body_order(self):
+        v4=['### tuple ### route:allow tcp 18080 198.19.0.2/32 23000:23002 198.18.0.2/32 in_eth0!out_wf-other',
+            '-A ufw-user-forward -i eth0 -o wf-other -p tcp -m multiport --dports 18080 -m multiport --sports 23000:23002 -d 198.19.0.2/32 -s 198.18.0.2/32 -j ACCEPT']
+        snap=self.config(v4,[])
+        good=a.tuple_candidate(4,v4[0][len('### tuple ### '):],v4[1:])
+        self.assertIsNotNone(good)
+        entries=[(4,good,[v4[0][len('### tuple ### '):],v4[1:]])]
+        self.assertEqual(a.route_snapshot_rules(snap,entries),{4:[good],6:[]})
+        self.assertTrue(a.Backend.has_routed_rules(snap))
+        for line in ('  --append ufw-user-forward -j ACCEPT',' -A FORWARD -j ACCEPT',
+                     '### tuple ### route:opaque proto any', ' -I ufw6-user-forward -j DROP'):
+            opaque=self.config([line],[])
+            self.assertTrue(a.Backend.has_routed_rules(opaque))
+            with self.assertRaises(a.Rejected):a.route_snapshot_rules(opaque,[])
+        self.assertFalse(a.Backend.has_routed_rules(self.config([':ufw-user-forward - [0:0]'],[])))
+        live='-A ufw-user-forward -s 198.18.0.2/32 -d 198.19.0.2/32 -i eth0 -o wf-other -p tcp -m multiport --dports 18080 -m multiport --sports 23000:23002 -j ACCEPT'
+        self.assertEqual(a.live_route_rule(4,live),good)
+        for wrong in (live+' -m comment --comment unknown',live.replace('-m multiport','-m tcp',1),
+                      live.replace(' -o wf-other',''),live.replace('--sports 23000:23002','--sports 23002:23000')):
+            with self.assertRaises(a.Rejected):a.live_route_rule(4,wrong)
+        v6='-A ufw6-user-forward -s 2001:db8:40::2/128 -d 2001:db8:41::2/128 -i eth0 -o wf-other -p udp -m udp --sport 23000 --dport 18080 -j REJECT --reject-with icmp6-port-unreachable'
+        self.assertEqual(a.live_route_rule(6,v6)['action'],'reject')
+        with self.assertRaises(a.Rejected):a.live_route_rule(6,v6.replace('icmp6-port-unreachable','icmp6-adm-prohibited'))
+        with mock.patch.object(a.Backend,'route_reload_policy',return_value=dict(digest='a'*64)),mock.patch.object(a.Backend,'route_live_snapshot',return_value={'4':[live],'6':[]}),mock.patch.object(a.Backend,'entries',return_value=entries):
+            self.assertEqual(a.Backend().route_guard(snap,[])['chains'],{'4':[live],'6':[]})
+        for altered in ([live,live],[],[live.replace('23000:23002','23001:23003')]):
+            with mock.patch.object(a.Backend,'route_reload_policy',return_value=dict(digest='a'*64)),mock.patch.object(a.Backend,'route_live_snapshot',return_value={'4':altered,'6':[]}),mock.patch.object(a.Backend,'entries',return_value=entries):
+                with self.assertRaises(a.Rejected):a.Backend().route_guard(snap,[])
+
+    def test_actual_live_reload_reader_refuses_scalar_drift_before_filter_inspection(self):
+        import io
+        expected={line.split('=')[0]:line.split('=')[1] for line in STOCK_POLICY.splitlines() if line and not line.startswith('#')}
+        values=dict(expected)
+        def fake_open(path,mode):
+            self.assertEqual(mode,'rb')
+            key=str(path).removeprefix('/proc/sys/')
+            self.assertIn(key,values)
+            return io.BytesIO((values[key]+'\n').encode())
+        backend=a.Backend()
+        with mock.patch.object(a.pathlib.Path,'open',fake_open),mock.patch.object(backend,'rule_version',return_value=a.QUALIFIED_UFW_VERSION),mock.patch.object(a,'run_fixed',return_value='filter fixture') as run,mock.patch.object(a,'stock_live_filter',return_value=[]) as parse:
+            self.assertEqual(backend.route_live_snapshot(dict(digest='a'*64)),{'4':[],'6':[]})
+            self.assertEqual(run.call_args_list,[mock.call('/usr/sbin/iptables',['-S'],timeout=5),mock.call('/usr/sbin/ip6tables',['-S'],timeout=5)])
+            self.assertEqual(parse.call_count,2);run.reset_mock()
+            values['net/ipv4/icmp_echo_ignore_all']='1'
+            with self.assertRaisesRegex(a.Rejected,'Live UFW reload sysctl differs'):backend.route_live_snapshot(dict(digest='a'*64))
+            run.assert_not_called()
+
+    def test_live_owned_route_presence_ignores_normal_ufw_jump_and_blocks_direct_entries(self):
+        table='-P INPUT ACCEPT\n-P FORWARD DROP\n-P OUTPUT ACCEPT\n-N ufw-user-forward\n-A FORWARD -j ufw-user-forward\n'
+        self.assertFalse(a.has_live_owned_route_entries(table))
+        for line in ('-A ufw-user-forward -p tcp -j DROP','--append ufw6-user-forward -j ACCEPT','-A ufw6-user-forward -j DROP'):
+            self.assertTrue(a.has_live_owned_route_entries(table+line+'\n'))
+        with self.assertRaises(a.Rejected):a.has_live_owned_route_entries('unverified output')
+        with mock.patch.object(a,'run_fixed',side_effect=[table,table+'-A ufw6-user-forward -j DROP\n']) as run:
+            self.assertTrue(a.Backend().has_live_routed_rules())
+            self.assertEqual(run.call_args_list,[mock.call('/usr/sbin/iptables',['-S'],timeout=5),mock.call('/usr/sbin/ip6tables',['-S'],timeout=5)])
+
+    def test_stock_live_filter_checks_default_policies_and_generated_chains(self):
+        for family in (4,6):
+            prefix='ufw' if family==4 else 'ufw6'
+            lines=['-P INPUT DROP','-P FORWARD DROP','-P OUTPUT ACCEPT','-N '+prefix+'-user-forward']
+            for direction,target in (('input','DROP'),('output','ACCEPT'),('forward','DROP')):
+                lines.append('-N '+prefix+'-reject-'+direction)
+                name=prefix+'-track-'+direction;lines.append('-N '+name)
+                if target=='ACCEPT':lines.extend('-A '+name+' -p '+p+' -m conntrack --ctstate NEW -j ACCEPT' for p in ('tcp','udp'))
+                name=prefix+'-skip-to-policy-'+direction;lines.extend(['-N '+name,'-A '+name+' -j '+target])
+            table='\n'.join(lines)
+            self.assertEqual(a.stock_live_filter(family,table),[])
+            for bad in (table.replace('-P FORWARD DROP','-P FORWARD ACCEPT'),
+                        table.replace('-j DROP','-j ACCEPT',1),
+                        table.replace('--ctstate NEW','--ctstate ESTABLISHED',1),
+                        table+'\n-A '+prefix+'-reject-forward -j REJECT'):
+                with self.assertRaises(a.Rejected):a.stock_live_filter(family,bad)
 
 class SshRuntimeTests(unittest.TestCase):
     def test_fixed_runtime_missing_existing_and_insecure_paths(self):
@@ -268,6 +390,281 @@ class SafeApplyTests(unittest.TestCase):
         with self.assertRaises(a.Rejected):self.change('confirm',cid)
         self.assertIn(r,self.backend.list);self.assertNotIn(rule(18081),self.backend.list)
         self.assertIsNone(self.agent.pending())
+    def test_route_schema_management_and_exact_order(self):
+        r=dict(rule(),source='198.18.0.2/32',destination='198.19.0.2/32',
+               portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]],
+               direction='route',interface=None,inputInterface='eth0',outputInterface='wf-other')
+        expected=['route','allow','in','on','eth0','out','on','wf-other','proto','tcp','from','198.18.0.2/32','port','23000:23002','to','198.19.0.2/32','port','18080']
+        self.assertEqual(a.Backend.commands('create',r,None),[expected])
+        self.assertEqual(a.Backend.commands('insert',r,2),[['route','insert','2',*expected[1:]]])
+        self.assertEqual(a.Backend.commands('update',r,2),[['--force','delete','2'],['route','insert','2',*expected[1:]]])
+        for bad in (dict(r,inputInterface='eth0+'),dict(r,outputInterface='eth0'),dict(r,inputInterface='lo'),
+                    dict(r,outputInterface=None),dict(r,interface='eth0'),dict(r,direction='in'),
+                    dict(r,inputInterface='absent'),dict(r,source='0.0.0.0/0'),
+                    dict(r,destination='198.18.0.0/24'),dict(r,sourcePorts=[]),dict(r,destinationPorts=[]),
+                    dict(r,sourcePorts=[[22,22]]),dict(r,destinationPorts=[[5443,5443]]),dict(r,protocol='any')):
+            with self.subTest(bad=bad),self.assertRaises(a.Rejected):self.preview(bad)
+        self.assertTrue(a.overlaps(r,dict(r,sourcePorts=[[23002,23003]])))
+        self.assertFalse(a.overlaps(r,dict(r,inputInterface='wf-other',outputInterface='eth0')))
+        self.assertFalse(a.overlaps(r,dict(rule(),source=r['source'],destination=r['destination'])))
+        good='### RULES ###\n### tuple ### route:allow tcp 18080 198.19.0.2/32 23000:23002 198.18.0.2/32 in_eth0!out_wf-other\n-A ufw-user-forward -i eth0 -o wf-other -p tcp -m multiport --dports 18080 -m multiport --sports 23000:23002 -d 198.19.0.2/32 -s 198.18.0.2/32 -j ACCEPT\n### END RULES ###\n'
+        self.assertTrue(a.dry_run_matches(good,r));self.assertFalse(a.dry_run_matches(good.replace('user-forward','user-input'),r))
+        self.assertFalse(a.dry_run_matches(good.replace('-o wf-other','-o eth0'),r))
+        self.assertFalse(a.dry_run_matches(good.replace('in_eth0!out_wf-other','in_eth0'),r))
+        with mock.patch.object(a,'run_fixed',side_effect=[good,'Rules updated','']) as run:
+            a.Backend().apply('create',r,None,[])
+            self.assertEqual(run.call_args_list[-1],mock.call('/usr/sbin/iptables',['-C','ufw-user-forward','-i','eth0','-o','wf-other','-p','tcp','-m','multiport','--dports','18080','-m','multiport','--sports','23000:23002','-d','198.19.0.2/32','-s','198.18.0.2/32','-j','ACCEPT'],timeout=5))
+    def test_route_forwarding_state_drift_and_global_guard(self):
+        r=dict(rule(),source='198.18.0.2/32',destination='198.19.0.2/32',
+               portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]],
+               direction='route',interface=None,inputInterface='eth0',outputInterface='wf-other')
+        self.backend.forwarding_state=lambda f,name=None:False
+        caps=self.agent.rule_inventory()['ruleCapabilities']
+        self.assertFalse(caps['routeSelectors']['available'])
+        with self.assertRaises(a.Rejected):self.preview(r)
+        self.backend.forwarding_state=lambda f,name=None:name!='wf-other'
+        with self.assertRaises(a.Rejected):self.preview(r)
+        self.backend.forwarding_state=lambda f,name=None:True
+        p=self.preview(r);cid=p['changeId'];self.assertEqual(p['routeBindings'],[dict(family=4,inputInterface='eth0',outputInterface='wf-other',forwarding=True,reloadPolicyDigest='a'*64)])
+        self.backend.forwarding_state=lambda f,name=None:name is not None
+        with self.assertRaises(a.Rejected):self.change('apply',cid)
+        self.assertEqual(self.backend.list,[rule(22)]);self.assertIsNone(self.agent.pending())
+        self.backend.forwarding_state=lambda f,name=None:True
+        cid,pending=self.apply(r);self.assertEqual(pending['routeBindings'],p['routeBindings'])
+        self.backend.forwarding_state=lambda f,name=None:name!='eth0'
+        with self.assertRaises(a.Rejected):self.change('confirm',cid)
+        self.assertEqual(self.backend.list,[rule(22)]);self.assertIsNone(self.agent.pending())
+        self.backend.forwarding_state=lambda f,name=None:True
+        cid,_=self.apply(r);self.change('confirm',cid)
+        inv=self.agent.rule_inventory();row=next(x for x in inv['rules'] if x['rule']==r)
+        self.assertEqual((row['direction'],row['inputInterface'],row['outputInterface']),('route','eth0','wf-other'))
+        self.backend.forwarding_state=lambda f,name=None:False
+        changed=self.agent.rule_inventory();self.assertNotEqual(changed['snapshot'],inv['snapshot'])
+        self.assertFalse(next(x for x in changed['rules'] if x['rule']==r)['manageable'])
+        with self.assertRaises(a.Rejected):self.agent.preview('alice',dict(operation='delete',index=row['position'],rule=None,snapshot=inv['snapshot'],identity=row['identity']))
+        import base64
+        snapshot={n:{'data':base64.b64encode(b'### RULES ###\n### tuple ### route:deny tcp 18080 198.19.0.2/32 23000 198.18.0.2/32 in_eth0!out_wf-other\n### END RULES ###\n' if n=='user.rules' else b'### RULES ###\n### END RULES ###\n').decode()} for n in a.FILES}
+        self.assertTrue(a.Backend.has_routed_rules(snapshot))
+        snapshot['user.rules']['data']=base64.b64encode(b'### RULES ###\n### END RULES ###\n').decode()
+        self.assertFalse(a.Backend.has_routed_rules(snapshot))
+    def test_route_reload_policy_fail_closed(self):
+        default=STOCK_DEFAULTS
+        policy=STOCK_POLICY
+        digest=a.route_reload_policy(default,policy,STOCK_CONF)['digest']
+        self.assertRegex(digest,'^[0-9a-f]{64}$')
+        self.assertTrue(a.route_reload_policy(default,policy,STOCK_CONF)['ipv6'])
+        for d in (default.replace('IPV6=yes','IPV6=no'),default.replace('DEFAULT_INPUT_POLICY="DROP"',''),
+                  default.replace('DEFAULT_OUTPUT_POLICY="ACCEPT"','DEFAULT_OUTPUT_POLICY="BAD"'),
+                  default.replace('DEFAULT_FORWARD_POLICY="DROP"','DEFAULT_FORWARD_POLICY="ACCEPT"'),
+                  default.replace('DEFAULT_APPLICATION_POLICY="SKIP"','DEFAULT_APPLICATION_POLICY="ACCEPT"'),
+                  default.replace('MANAGE_BUILTINS=no','MANAGE_BUILTINS = no'),default+'IPV6=yes\n',default.replace('\n','\r\n')):
+            with self.subTest(default=d),self.assertRaises(a.Rejected):a.route_reload_policy(d,policy,STOCK_CONF)
+        for conf in (STOCK_CONF.replace('ENABLED=yes','ENABLED=no'),STOCK_CONF.replace('LOGLEVEL=low','LOGLEVEL=high'),
+                     STOCK_CONF.replace('LOGLEVEL=low',''),STOCK_CONF+'LOGLEVEL=low\n'):
+            with self.subTest(conf=conf),self.assertRaises(a.Rejected):a.route_reload_policy(default,policy,conf)
+        self.assertNotEqual(a.route_reload_policy(default,policy,STOCK_CONF+'# comment\n')['digest'],digest)
+        # Same active stock keys/values with comments, blanks or equivalent
+        # fully dotted keys qualify, but raw policy digest still changes.
+        for equivalent in ('\n; harmless whole-line comment\n'+policy,policy.replace('/','.'),policy.replace('=',' \t= ')):
+            self.assertNotEqual(a.route_reload_policy(default,equivalent,STOCK_CONF)['digest'],digest)
+        for d,p in ((default.replace('no','yes'),policy),(default.replace('/etc/ufw/sysctl.conf','/etc/sysctl.conf'),policy),
+                    (default,policy+'net.ipv4.ip_forward=1\n'),(default,policy+'net/ipv6/conf/all/forwarding=1\n'),
+                    (default,policy+'net.ipv4.conf.*.forwarding=1\n'),(default+'export IPT_SYSCTL=/etc/sysctl.conf\n',policy),
+                    (default,policy+'net/ipv6/conf/all/disable_ipv6=1\n'),(default,policy+'net/ipv4/conf/all/rp_filter=1\n'),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','net/ipv4/icmp_echo_ignore_all=1')),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','')),
+                    (default,policy+'net.ipv4.icmp_echo_ignore_all=0\n'),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','-net/ipv4/icmp_echo_ignore_all=0')),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','net.ipv4/icmp_echo_ignore_all=0')),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','net/ipv4/icmp_echo_ignore_all=0 # ambiguous inline')),
+                    (default,policy.replace('net/ipv4/icmp_echo_ignore_all=0','net/ipv4/icmp_echo_ignore_all=0\x00'))):
+            with self.subTest(d=d,p=p),self.assertRaises(a.Rejected):a.route_reload_policy(d,p,STOCK_CONF)
+        r=dict(rule(),source='198.18.0.2/32',destination='198.19.0.2/32',
+               portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]],
+               direction='route',interface=None,inputInterface='eth0',outputInterface='wf-other')
+        self.backend.route_reload_policy=lambda:None
+        self.assertFalse(self.agent.rule_inventory()['ruleCapabilities']['routeSelectors']['available'])
+        with self.assertRaises(a.Rejected):self.preview(r)
+        self.backend.route_reload_policy=lambda:dict(digest='b'*64,ipv6=True,configuredDefaultPolicy='drop')
+        p=self.preview(r)
+        self.backend.route_reload_policy=lambda:dict(digest='c'*64,ipv6=True,configuredDefaultPolicy='drop')
+        with self.assertRaises(a.Rejected):self.change('apply',p['changeId'])
+        self.assertEqual(self.backend.list,[rule(22)])
+    def test_route_reload_policy_accepts_only_absent_or_exact_inactive_stock_hooks(self):
+        # Exercise the actual bounded filesystem reader without root or writes
+        # to the executing machine's policy: map fixed paths into a temp tree.
+        default=STOCK_DEFAULTS
+        with tempfile.TemporaryDirectory() as temp:
+            root=pathlib.Path(temp)
+            def file(path,content,mode=0o640):
+                p=root/path.lstrip('/');p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_text(content);p.chmod(mode);return p
+            file('/etc/default/ufw',default)
+            file('/etc/ufw/sysctl.conf',STOCK_POLICY)
+            file('/etc/ufw/ufw.conf',STOCK_CONF)
+            for name in ('before.rules','before6.rules','after.rules','after6.rules'):
+                file('/usr/share/ufw/iptables/'+name,name)
+                file('/etc/ufw/'+name,name)
+            before=file('/etc/ufw/before.init','stock-before')
+            after=file('/etc/ufw/after.init','stock-after')
+            template_before=file('/usr/share/ufw/before.init','stock-before',0o644)
+            file('/usr/share/ufw/after.init','stock-after',0o644)
+            real_open,real_fstat=os.open,os.fstat
+            def temp_open(path,flags,*args,**kwargs):
+                return real_open(root/path.lstrip('/'),flags,*args,**kwargs)
+            untrusted=False
+            def temp_fstat(fd):
+                value=real_fstat(fd)
+                return SimpleNamespace(st_mode=value.st_mode,st_uid=123 if untrusted else 0,st_size=value.st_size)
+            with mock.patch.object(a.os,'open',side_effect=temp_open),mock.patch.object(a.os,'fstat',side_effect=temp_fstat):
+                observe=a.Backend().route_reload_policy
+                stock=observe();self.assertIsNotNone(stock)
+                before.unlink()
+                absent=observe();self.assertIsNotNone(absent)
+                self.assertNotEqual(stock['digest'],absent['digest'])
+                before.write_text('stock-before');before.chmod(0o640)
+                self.assertEqual(observe()['digest'],stock['digest'])
+                for mode in (0o740,0o641,0o660):
+                    before.chmod(mode);self.assertIsNone(observe())
+                before.chmod(0o640);before.write_text('custom')
+                self.assertIsNone(observe())
+                before.write_text('stock-before')
+                untrusted=True;self.assertIsNone(observe());untrusted=False
+                template_before.chmod(0o744);self.assertIsNone(observe())
+                template_before.chmod(0o644)
+                before.unlink();before.symlink_to(template_before);self.assertIsNone(observe())
+                before.unlink();before.symlink_to(root/'missing');self.assertIsNone(observe())
+                before.unlink();os.mkfifo(before,0o640);self.assertIsNone(observe())
+                before.unlink();before.write_text('stock-before');before.chmod(0o640)
+                after.write_text('custom');self.assertIsNone(observe())
+                after.write_text('stock-after');self.assertEqual(observe()['digest'],stock['digest'])
+    def test_routed_recovery_refuses_changed_reload_policy_and_retains_journal(self):
+        r=dict(rule(),source='198.18.0.2/32',destination='198.19.0.2/32',
+               portStart=None,portEnd=None,sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]],
+               direction='route',interface=None,inputInterface='eth0',outputInterface='wf-other')
+        cid,_=self.apply(r)
+        self.backend.route_reload_policy=lambda:None
+        self.backend.restore_files=mock.Mock()
+        with mock.patch.object(self.backend,'restore',wraps=self.backend.restore) as restore:
+            with self.assertRaises(a.Rejected):self.change('rollback',cid)
+            restore.assert_not_called();self.backend.restore_files.assert_called_once()
+            self.assertIsNotNone(self.agent.pending())
+        self.backend.route_reload_policy=lambda:dict(digest='a'*64,ipv6=True,configuredDefaultPolicy='drop')
+        self.assertTrue(self.agent.recover(force=True))
+        self.assertIsNone(self.agent.pending());self.assertEqual(self.backend.list,[rule(22)])
+    def test_host_pending_with_route_uses_live_guard_and_retains_durable_preimage_on_drift(self):
+        r=dict(rule(),source='198.18.0.2/32',destination='198.19.0.2/32',portStart=None,portEnd=None,
+               sourcePorts=[[23000,23002]],destinationPorts=[[18080,18080]],direction='route',interface=None,
+               inputInterface='eth0',outputInterface='wf-other')
+        cid,_=self.apply(r);self.change('confirm',cid)
+        initial=copy.deepcopy(self.backend.list)
+        self.backend.live_valid=False
+        inv=self.agent.rule_inventory()
+        self.assertFalse(inv['ruleCapabilities']['routeSelectors']['liveReloadQualified'])
+        self.assertTrue(all(not row['manageable'] for row in inv['rules']))
+        with self.assertRaises(a.Rejected):self.preview(rule(18090))
+        self.backend.live_valid=True
+        p=self.preview(rule(18090));self.backend.live_valid=False
+        with self.assertRaises(a.Rejected):self.change('apply',p['changeId'])
+        self.assertEqual(self.backend.list,initial);self.assertIsNone(self.agent.pending())
+        self.backend.live_valid=True
+        p=self.preview(rule(18090));cid=p['changeId'];self.change('apply',cid)
+        self.assertEqual(self.agent.pending()['routeGuard']['chains']['4'],[r])
+        self.assertEqual(self.agent.pending()['routeBindings'],[]) # host-only still protected
+        self.backend.live_valid=False
+        with mock.patch.object(self.backend,'restore',wraps=self.backend.restore) as restore:
+            with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('confirm',cid)
+            restore.assert_not_called()
+        self.assertEqual(self.backend.restored_files['rules'],initial)
+        self.assertIsNotNone(self.agent.pending())
+        self.backend.live_valid=True
+        self.agent.recover(force=True);self.assertEqual(self.backend.list,initial);self.assertIsNone(self.agent.pending())
+        # Changed configured digest also guards host-only pending recovery.
+        p=self.preview(rule(18090));cid=p['changeId'];self.change('apply',cid)
+        self.backend.route_reload_policy=lambda:dict(digest='b'*64,ipv6=True,configuredDefaultPolicy='drop')
+        with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('rollback',cid)
+        self.assertIsNotNone(self.agent.pending())
+        self.backend.route_reload_policy=lambda:dict(digest='a'*64,ipv6=True,configuredDefaultPolicy='drop')
+        self.agent.recover(force=True);self.assertEqual(self.backend.list,initial)
+        # Unexpected external live route drift is not overwritten by rollback
+        # of a fully observed pending change.
+        p=self.preview(rule(18090));cid=p['changeId'];self.change('apply',cid)
+        self.backend.live_extra=True
+        with mock.patch.object(self.backend,'restore',wraps=self.backend.restore) as restore:
+            with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('rollback',cid)
+            restore.assert_not_called()
+        self.assertIsNotNone(self.agent.pending());self.backend.live_extra=False
+        self.agent.recover(force=True);self.assertEqual(self.backend.list,initial)
+        # Exact restoration proof is required before clearing a journal.
+        p=self.preview(rule(18090));cid=p['changeId'];self.change('apply',cid)
+        real_restore=self.backend.restore
+        def wrong_live(snapshot):
+            real_restore(snapshot);self.backend.live_extra=True
+        self.backend.restore=wrong_live
+        with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('rollback',cid)
+        self.assertIsNotNone(self.agent.pending())
+        self.backend.restore=real_restore;self.backend.live_extra=False
+        self.agent.recover(force=True);self.assertIsNone(self.agent.pending())
+        # Earlier journals with routed preimages lack proof; retain rather than reload.
+        p=self.preview(rule(18090));cid=p['changeId'];self.change('apply',cid)
+        pending=self.agent.pending();pending.pop('routeGuard');self.agent.save(pending)
+        with mock.patch.object(self.backend,'restore',wraps=self.backend.restore) as restore:
+            with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('rollback',cid)
+            restore.assert_not_called()
+        self.assertIsNotNone(self.agent.pending())
+
+    def test_live_only_owned_forward_guard_legacy_preview_apply_and_pending_recovery(self):
+        before=copy.deepcopy(self.backend.list)
+        self.backend.live_extra=True
+        with self.assertRaisesRegex(a.Rejected,'Unverified live UFW user-forward'):self.preview(rule(18090))
+        self.backend.live_extra=False
+        p=self.preview(rule(18090));self.backend.live_extra=True
+        with self.assertRaisesRegex(a.Rejected,'Unverified live UFW user-forward'):self.change('apply',p['changeId'])
+        self.assertIsNone(self.agent.pending());self.assertEqual(self.backend.list,before)
+        self.backend.live_extra=False
+        p=self.preview(rule(18090));cid=p['changeId'];self.change('apply',cid)
+        self.assertIsNone(self.agent.pending()['routeGuard'])
+        self.backend.live_extra=True
+        with mock.patch.object(self.backend,'restore',wraps=self.backend.restore) as restore:
+            with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('rollback',cid)
+            restore.assert_not_called()
+        self.assertEqual(self.backend.restored_files['rules'],before)
+        self.assertIsNotNone(self.agent.pending())
+        self.backend.live_extra=False
+        self.agent.recover(force=True);self.assertEqual(self.backend.list,before);self.assertIsNone(self.agent.pending())
+        # Confirm drift must also retain the pending journal, not clear it.
+        p=self.preview(rule(18090));cid=p['changeId'];self.change('apply',cid);self.backend.live_extra=True
+        with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('confirm',cid)
+        self.assertIsNotNone(self.agent.pending());self.backend.live_extra=False
+        self.agent.recover(force=True);self.assertIsNone(self.agent.pending())
+        # Drift injected during a simulated successful reload must not be
+        # silently accepted merely because persisted files were restored.
+        p=self.preview(rule(18090));cid=p['changeId'];self.change('apply',cid)
+        real_restore=self.backend.restore
+        def drift_during_reload(snapshot):
+            real_restore(snapshot);self.backend.live_extra=True
+        self.backend.restore=drift_during_reload
+        with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.change('rollback',cid)
+        self.assertEqual(self.backend.list,before);self.assertIsNotNone(self.agent.pending())
+        self.backend.restore=real_restore;self.backend.live_extra=False
+        self.agent.recover(force=True);self.assertIsNone(self.agent.pending())
+
+    def test_actual_reload_rechecks_empty_owned_forward_after_command(self):
+        backend=a.Backend();snapshot={}
+        with mock.patch.object(backend,'snapshot',return_value=snapshot),mock.patch.object(backend,'status',return_value=[]),mock.patch.object(backend,'has_live_routed_rules',side_effect=[False,True]),mock.patch.object(a,'run_fixed',return_value='') as run:
+            with self.assertRaises(a.LiveRouteUnverified):backend.reload_restored(snapshot)
+            run.assert_called_once_with('/usr/sbin/ufw',['reload'])
+
+    def test_route_availability_needs_two_enabled_eligible_interfaces_per_family(self):
+        self.backend.forwarding_state=lambda f,name=None:name in (None,'eth0') or (f==6 and name=='wf-other')
+        caps=self.agent.rule_inventory()['ruleCapabilities']['routeSelectors']
+        self.assertTrue(caps['available'])
+        self.assertEqual([(x['family'],x['available'],[i['name'] for i in x['eligibleInterfaces']]) for x in caps['families']],
+                         [(4,False,['eth0']),(6,True,['eth0','wf-other'])])
+        self.backend.forwarding_state=lambda f,name=None:name in (None,'eth0')
+        caps=self.agent.rule_inventory()['ruleCapabilities']['routeSelectors'];self.assertFalse(caps['available'])
+        self.assertTrue(all(not f['available'] for f in caps['families']))
+
     def test_typed_selector_bounds_protection_and_legacy_normalization(self):
         def typed(src,dst,**kw):
             return dict(rule(),portStart=None,portEnd=None,sourcePorts=src,destinationPorts=dst,**kw)

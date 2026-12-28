@@ -1,15 +1,18 @@
 import { Component, computed, input, output, signal, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { FirewallRule, RuleCapabilities, NativeProtocol, portless, protocolOptions, protocolLabel, hasPortSets, selectorText, HostDirection, ruleDirection, ruleInterface } from './firewall-rules-view';
+import { FirewallRule, RuleCapabilities, NativeProtocol, portless, protocolOptions, protocolLabel, hasPortSets, selectorText, HostDirection, RuleDirection, ruleDirection, ruleInterface, routeFamily, validRouteLink } from './firewall-rules-view';
 import { parsePortSelector } from './firewall-port-input';
 
-@Component({selector:'wf-firewall-rule-editor',standalone:true,imports:[FormsModule],styles:['fieldset{border:0;padding:0;min-width:0;margin:0}'],template:`
+@Component({styleUrl:'./inventory-presentation.css',selector:'wf-firewall-rule-editor',standalone:true,imports:[FormsModule],styles:['fieldset{border:0;padding:0;min-width:0;margin:0}'],template:`
 <fieldset class="safe-apply-fields" [disabled]="busy()">
   @if(directionAvailable()){
-    <label>Direction<select aria-label="Direction" name="direction" [ngModel]="ruleDirection(rule())" (ngModelChange)="direction($event)"><option value="in">Incoming to this host</option><option value="out">Outgoing from this host</option></select></label>
-    @if(capabilities()?.directionSelectors?.interfaceAvailable){<label>Network interface<select aria-label="Network interface" name="networkInterface" [ngModel]="ruleInterface(rule())" (ngModelChange)="networkInterface($event)"><option [ngValue]="null">Any interface</option>@for(i of capabilities()?.directionSelectors?.interfaces??[];track i.index){<option [ngValue]="i.name">{{i.name}} (#{{i.index}})</option>}</select></label>}
+    <label>Direction<select aria-label="Direction" name="direction" [ngModel]="ruleDirection(rule())" (ngModelChange)="direction($event)"><option value="in">Incoming to this host</option><option value="out">Outgoing from this host</option>@if(routeAvailable()||routed()){<option value="route" [disabled]="!routeAvailable()">Routed through this host (FORWARD)</option>}</select></label>
+    @if(routed()){
+    <label>Ingress interface<select aria-label="Ingress interface" name="inputInterface" [ngModel]="rule().inputInterface??''" (ngModelChange)="routeInterface('inputInterface',$event)" required><option value="">Choose ingress</option>@for(i of eligible();track i.index){<option [value]="i.name" [disabled]="rule().outputInterface===i.name">{{i.name}} (#{{i.index}})</option>}</select></label>
+    <label>Egress interface<select aria-label="Egress interface" name="outputInterface" [ngModel]="rule().outputInterface??''" (ngModelChange)="routeInterface('outputInterface',$event)" required><option value="">Choose egress</option>@for(i of eligible();track i.index){<option [value]="i.name" [disabled]="rule().inputInterface===i.name">{{i.name}} (#{{i.index}})</option>}</select></label>
+    }@else if(capabilities()?.directionSelectors?.interfaceAvailable){<label>Network interface<select aria-label="Network interface" name="networkInterface" [ngModel]="ruleInterface(rule())" (ngModelChange)="networkInterface($event)"><option [ngValue]="null">Any interface</option>@for(i of capabilities()?.directionSelectors?.interfaces??[];track i.index){<option [ngValue]="i.name">{{i.name}} (#{{i.index}})</option>}</select></label>}
   }
-  <label>IP version<select aria-label="IP version" name="family" [ngModel]="rule().family" (ngModelChange)="family($event)"><option [ngValue]="4">IPv4</option><option [ngValue]="6">IPv6</option></select></label>
+  <label>IP version<select aria-label="IP version" name="family" [disabled]="editing()" [ngModel]="rule().family" (ngModelChange)="family($event)"><option [ngValue]="4" [disabled]="routed()&&!familyReady(4)">IPv4</option><option [ngValue]="6" [disabled]="routed()&&!familyReady(6)">IPv6</option></select></label>
   <label>Action<select aria-label="Action" name="action" [ngModel]="rule().action" (ngModelChange)="change({action:$event})"><option value="allow">Allow</option><option value="deny">Deny</option><option value="reject">Reject</option></select></label>
   <label>Protocol<select aria-label="Protocol" name="protocol" [ngModel]="rule().protocol" (ngModelChange)="protocol($event)">@for(p of options();track p.protocol){<option [value]="p.protocol">{{protocolLabel(p.protocol)}}</option>}</select></label>
   <label>Source IP/CIDR<input name="source" [ngModel]="rule().source" (ngModelChange)="change({source:$event})" required maxlength="64"></label>
@@ -31,17 +34,23 @@ import { parsePortSelector } from './firewall-port-input';
 @if(rule().protocol==='any'){<p class="muted text-small">Any matches TCP and UDP on this single destination port. For ranges select TCP or UDP explicitly.</p>}
 @else if(portless(rule().protocol)){<p class="muted text-small">This IP protocol has no port selector. Review source, destination and action before applying.</p>}
 @if(!capabilities()?.expandedAvailable){<p class="muted text-small">Only TCP and UDP selectors are available; installed UFW version: {{capabilities()?.observedUfwVersion??'unverified'}}. Expanded support requires qualified UFW {{capabilities()?.qualifiedUfwVersion??'0.36.2-6'}} and matching capability discovery.</p>}
-@else{<p class="muted text-small">Qualified UFW {{capabilities()?.observedUfwVersion}} · {{directionAvailable()?'host incoming/outgoing rules only':'inbound selectors only'}}. Routed traffic, SCTP and ICMP are not available here.</p>}
+@else{<p class="muted text-small">Qualified UFW {{capabilities()?.observedUfwVersion}} · {{directionAvailable()?'host incoming/outgoing rules':'inbound selectors only'}}. SCTP and ICMP are not available here.</p>}
 @if(directionAvailable()&&!capabilities()?.directionSelectors?.interfaceAvailable){<p class="muted text-small">Specific interfaces could not be verified. Only any interface is available; refresh inventory to retry.</p>}
-@if(outbound()){<p role="status" class="notice warning">Outgoing rules can interrupt host connections or management replies. Choose explicit TCP or UDP and bounded source and destination ports; the host protects SSH and management on both sides. No default policy or routing change.</p>}
+@if(routed()){<p role="status" class="notice warning">FORWARD traffic passes between existing distinct links. Choose explicit non-overlapping IP/CIDR networks and both bounded TCP/UDP port selectors. SSH and management ports on both sides are protected by the host. Existing forwarding and qualified UFW stock policy are read-only; no route, forwarding, interface or policy change.</p>}@else if(!routeAvailable()){<p class="muted text-small">Routed traffic unavailable for this IP family: two forwarding-enabled interfaces and qualified live UFW reload policy are required. No forwarding is enabled here.</p>}
+@if(editing()){<p class="muted text-small">Changing IP family requires a separate delete and create.</p>}
+@if(outbound()&&!routed()){<p role="status" class="notice warning">Outgoing rules can interrupt host connections or management replies. Choose explicit TCP or UDP and bounded source and destination ports; the host protects SSH and management on both sides. No default policy or routing change.</p>}
 
 `})
 export class FirewallRuleEditorComponent implements OnInit {
- readonly rule=input.required<FirewallRule>();readonly capabilities=input<RuleCapabilities|undefined>();readonly busy=input(false);
+ readonly rule=input.required<FirewallRule>();readonly capabilities=input<RuleCapabilities|undefined>();readonly busy=input(false);readonly editing=input(false);
  readonly changed=output<FirewallRule>();
  readonly portless=portless;readonly protocolLabel=protocolLabel;readonly ruleDirection=ruleDirection;readonly ruleInterface=ruleInterface;
  readonly directionAvailable=computed(()=>this.capabilities()?.directionSelectors?.available===true);
- readonly outbound=computed(()=>ruleDirection(this.rule())==='out');
+ readonly routed=computed(()=>ruleDirection(this.rule())==='route');
+ readonly outbound=computed(()=>ruleDirection(this.rule())==='out'||this.routed());
+ readonly eligible=computed(()=>routeFamily(this.capabilities(),this.rule().family)?.eligibleInterfaces??[]);
+ readonly routeAvailable=computed(()=>this.eligible().length>=2);
+ familyReady(f:4|6):boolean{return !!routeFamily(this.capabilities(),f);}
  readonly advanced=signal(false);readonly sourceText=signal('');readonly destinationText=signal('');
  readonly sourceSelection=computed(()=>parsePortSelector(this.sourceText(),!this.outbound()));
  readonly destinationSelection=computed(()=>parsePortSelector(this.destinationText(),false));
@@ -66,25 +75,35 @@ export class FirewallRuleEditorComponent implements OnInit {
  }
  readonly options=computed(()=>protocolOptions(this.capabilities(),this.rule().family).filter(p=>!this.outbound()||p.protocol==='tcp'||p.protocol==='udp'));
  private scoped(r:FirewallRule,direction:HostDirection,iface:string|null):FirewallRule{
-   const {direction:oldDirection,interface:oldInterface,...base}=r;return direction==='in'&&iface===null?base:{...base,direction,interface:iface};
+   const {direction:oldDirection,interface:oldInterface,inputInterface,outputInterface,...base}=r;return direction==='in'&&iface===null?base:{...base,direction,interface:iface};
  }
- direction(value:HostDirection):void{
-   if(this.busy()||!this.directionAvailable()||!['in','out'].includes(value)||value===ruleDirection(this.rule()))return;
+ direction(value:RuleDirection):void{
+   if(this.busy()||!this.directionAvailable()||!['in','out','route'].includes(value)||value===ruleDirection(this.rule())||value==='route'&&!this.routeAvailable())return;
    const r=this.rule(),iface=ruleInterface(r);
    if(value==='in'){this.changed.emit(this.scoped(r,value,iface));return;}
+   if(value==='route'){
+     this.advanced.set(true);this.sourceText.set('');this.destinationText.set('');
+     this.changed.emit({...r,direction:'route',interface:null,inputInterface:'',outputInterface:'',source:'',destination:'',protocol:r.protocol==='udp'?'udp':'tcp',portStart:null,portEnd:null,sourcePorts:[],destinationPorts:[]});return;
+   }
    const tcpUdp=r.protocol==='tcp'||r.protocol==='udp';
    this.advanced.set(true);this.sourceText.set('');this.destinationText.set('');
    this.changed.emit(this.scoped({...r,protocol:tcpUdp?r.protocol:'tcp',portStart:null,portEnd:null,sourcePorts:[],destinationPorts:[]},value,iface));
  }
+ routeInterface(key:'inputInterface'|'outputInterface',value:string):void{
+   if(this.busy()||!this.routed()||value&&(!validRouteLink(value)||!this.eligible().some(i=>i.name===value)||value===this.rule()[key==='inputInterface'?'outputInterface':'inputInterface']))return;
+   this.change({[key]:value});
+ }
  networkInterface(value:string|null):void{
    const d=this.capabilities()?.directionSelectors;
-   if(this.busy()||!this.directionAvailable()||!d?.interfaceAvailable||value!==null&&!d.interfaces.some(i=>i.name===value))return;
-   this.changed.emit(this.scoped(this.rule(),ruleDirection(this.rule()),value));
+   if(this.busy()||this.routed()||!this.directionAvailable()||!d?.interfaceAvailable||value!==null&&!d.interfaces.some(i=>i.name===value))return;
+   this.changed.emit(this.scoped(this.rule(),ruleDirection(this.rule()) as HostDirection,value));
  }
 
  change(patch:Partial<FirewallRule>):void{this.changed.emit({...this.rule(),...patch});}
  family(family:4|6):void{
+   if(this.editing())return;
    const any=family===4?'0.0.0.0/0':'::/0',r=this.rule();
+   if(this.routed()){if(this.familyReady(family)){this.change({family,source:'',destination:'',inputInterface:'',outputInterface:''});}return;}
    if(!protocolOptions(this.capabilities(),family).some(p=>p.protocol===r.protocol)){
      this.change({family,source:any,destination:any,protocol:'tcp',portStart:null,portEnd:null});
    }else this.change({family,source:any,destination:any});

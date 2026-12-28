@@ -1,5 +1,9 @@
 # Changelog
 
+## [Development — provisional unpublished experimental 0.3.10 P2B integration]
+
+- Combine reviewed backend #83 and UI #88 for typed routed/FORWARD selectors, exact existing forwarding-enabled ingress/egress pair and ifindices, explicit non-overlapping IPv4/IPv6 networks, both bounded TCP/UDP management-safe selectors, strict stock reload policy and ordered live FORWARD pre/postimages, independent exact durable and live rollback, direct live-only drift refusal, and explicit modal lifecycle. No app sysctl/default route/bridge/NAT modifications. Existing 0.3.8 P2A and #81 session/CSRF/revocation changes retained. Mandatory actual native browser + packet tests exercise the same disposable peer topology alongside all previous gates. **Not qualified**: latest measured 0.3.9 resource correction incorporated; strict native qualification still pending and any subsequent qualified successor must be integrated before this version is finalized. No release, current Windows replacement or production action. [Scope and gates](docs/P2B_INTEGRATED_CANDIDATE.md).
+
 ## [Development — unpublished experimental 0.3.9 P2A and session candidate]
 
 - Session improvement #81: server-authoritative 20-minute idle renewal, explicit Continue above an open action dialog, 8-hour absolute cap, bounded trusted input, no passive extension, account lock/revocation, CSRF, cross-tab authoritative verification and independent rollback. Includes accepted 0.3.8 P2A; combined qualification pending. [Scope and gates](docs/SESSION_IDLE_CANDIDATE.md).

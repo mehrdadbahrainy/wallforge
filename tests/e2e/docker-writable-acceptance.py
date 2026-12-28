@@ -23,7 +23,7 @@ boot=agent.docker_boot_id()
 def status():return system('ufw','status').stdout.splitlines()[0]
 def health():
     value=Client().call('/api/health')
-    assert value['status']=='ok' and value['version']=='0.3.9' and value['channel']=='local-candidate',value
+    assert value['status']=='ok' and value['version']=='0.3.10' and value['channel']=='local-candidate',value
     return value
 if sys.argv[1:]==['post-restart']:
     # Boot restores files before UFW; API health may precede the agent's final live
@@ -157,7 +157,7 @@ evidence('actual isolated Docker typed IPv4/IPv6 source/destination selector ker
 # P2A host direction/explicit interface; kernel scope only here. Native
 # guest supplies independent packet topology. Dedicated lab interface only.
 scopes=caps['directionSelectors']
-assert scopes['available'] and scopes['interfaceAvailable'] and not scopes['routeAvailable']
+assert scopes['available'] and scopes['interfaceAvailable']
 assert 'eth0' in {x['name'] for x in scopes['interfaces']}
 for family in (4,6):
     for proto in ('tcp','udp'):
@@ -189,6 +189,18 @@ for family in (4,6):
             admin.change('rollback',cid);scoped_kernel(False);assert snapshot()==before and native.DISABLED.read_bytes()==saved
             scoped_row('rule-discard');assert snapshot()==before and not native.DISABLED.exists()
 evidence('actual isolated Docker host INPUT/OUTPUT interface kernel scope and exact desired dual lifecycle, protected both ports and unsupported route refused')
+# P2B actual lab capability is observational only here; this one-link
+# disposable launcher does not add interfaces or enable forwarding.
+route_cap=caps['routeSelectors']
+assert route_cap['forwardingReadOnly'] and route_cap['requiresDistinctInterfaces'] and route_cap['requiresBothPorts']
+assert route_cap['available']==scopes['routeAvailable']
+for f in (4,6):
+    data=dict(rule(family=f),portStart=None,portEnd=None,sourcePorts=[[30000,30009]],
+              destinationPorts=[[18200,18200]],direction='route',interface=None,inputInterface='eth0',outputInterface='eth0')
+    admin.preview(data,status=409)
+    admin.preview(dict(data,outputInterface='wf-absent'),status=409)
+assert snapshot()==before and not native.DISABLED.exists()
+evidence('actual isolated Docker routed capability read-only, same/absent interface pair rejected; no forwarding or topology change')
 for family in (4,6):
     kernel_rule(18080,family,False)
     changes('create',rule(family=family));kernel_rule(18080,family,True)

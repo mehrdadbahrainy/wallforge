@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: unpublished local 0.3.9 combined P2A/session draft, with the verified 0.3.8 P2A source and the independent #81 session change. Exact combined qualification pending; local 0.3.8 remains installed. Latest published stable remains v0.3.0. No production use, publication or current local replacement. [Session scope and gates](docs/SESSION_IDLE_CANDIDATE.md).
+> Current source: provisional unpublished 0.3.10 P2B integration draft. It preserves the separate 0.3.9 P2A/session candidate; the prior exact resource gate is red, the measured corrective successor is incorporated, and strict native qualification is still mandatory before finalization. Latest published stable is v0.3.0. No production use, publication, local replacement or readiness claim. [Scope and gates](docs/P2B_INTEGRATED_CANDIDATE.md).
 
 ## Install on Ubuntu 24.04 LTS x86_64
 
@@ -15,6 +15,8 @@ WallForge is an early-stage, open-source web application for **safe Ubuntu firew
 > Not independently security audited. Use a recoverable Ubuntu host and trusted access only. The API listens on loopback HTTPS; never expose it directly on the Internet.
 
 ## Unreleased UFW development
+P2B [typed routed/FORWARD selectors](docs/UFW_P2B_UI.md) (#78) is a provisional combined experimental 0.3.10 draft after the independent P2A/session phase. Two distinct existing forwarding-enabled interfaces, explicit non-overlapping networks, bounded TCP/UDP both sides excluding management, and qualified existing stock reload/live FORWARD policy are required. No application sysctl/route/default/bridge/NAT changes. Combined actual native/Windows/resource gates pending; not production-ready or published.
+
 
 P2A [host input/output and exact existing interface selectors](docs/UFW_P2A_UI.md) (#75) paired in experimental 0.3.8. Explicit outbound TCP/UDP requires bounded source and destination port selectors excluding all protected ports on both sides; no route/FORWARD, forwarding/sysctl, topology or default-policy changes. Interface identity revalidated through confirmation. Combined actual native installed browser and isolated Windows packet/browser/rollback qualification passed; see the [exact acceptance evidence](docs/LOCAL_CANDIDATE_0.3.8.md).
 P1 [typed source/destination numeric TCP/UDP selector sets](docs/UFW_CAPABILITIES.md) (#70) is paired in the 0.3.7 local candidate after P0. Historical P1 qualification is preserved; public releases are unchanged. Expanded selectors require the qualified UFW package, preserve management/SSH protection and Safe Apply recovery; combined P1 UI and actual installed Windows/native qualification passed, with hosted prerequisite and historical baseline red. No arbitrary rule strings, named services, interface/route or framework mutation.

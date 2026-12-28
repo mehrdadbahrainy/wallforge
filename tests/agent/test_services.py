@@ -6,6 +6,7 @@ class ToggleBackend(Backend):
     def state(self):return self.current
     def toggle_snapshot(self):return {'rules':copy.deepcopy(self.list),'config':self.current}
     def toggle(self,target):self.current=target
+    def restore_toggle_files(self,snapshot):self.restored_files=copy.deepcopy(snapshot)
     def restore_toggle(self,snapshot,target):self.list=copy.deepcopy(snapshot['rules']);self.current=target
 class ServiceTests(unittest.TestCase):
     def setUp(self):self.tmp=tempfile.TemporaryDirectory();self.backend=ToggleBackend();self.now=1;self.agent=a.SafeApply(self.backend,pathlib.Path(self.tmp.name),lambda:self.now,lambda:self.now,lambda:'boot')
@@ -15,6 +16,36 @@ class ServiceTests(unittest.TestCase):
         p=self.dispatch('preview',change={'operation':'disable','index':None,'rule':None});c=p['changeId'];self.assertTrue(self.dispatch('apply',changeId=c)['pending']);self.assertEqual(self.backend.state(),'inactive');self.now+=91;self.assertTrue(self.agent.recover());self.assertEqual(self.backend.state(),'active')
         c=self.dispatch('preview',change={'operation':'disable','index':None,'rule':None})['changeId'];self.dispatch('apply',changeId=c);self.dispatch('confirm',changeId=c);self.assertEqual(self.backend.state(),'inactive')
         c=self.dispatch('preview',change={'operation':'enable','index':None,'rule':None})['changeId'];self.dispatch('apply',changeId=c);self.dispatch('confirm',changeId=c);self.assertEqual(self.backend.state(),'active')
+    def test_live_only_forward_entries_block_toggle_preview_apply_and_pending_recovery(self):
+        change={'operation':'disable','index':None,'rule':None}
+        self.backend.live_extra=True
+        with self.assertRaises(a.Rejected):self.dispatch('preview',change=change)
+        self.backend.live_extra=False
+        cid=self.dispatch('preview',change=change)['changeId'];self.backend.live_extra=True
+        with self.assertRaises(a.Rejected):self.dispatch('apply',changeId=cid)
+        self.assertIsNone(self.agent.pending());self.assertEqual(self.backend.state(),'active')
+        self.backend.live_extra=False
+        cid=self.dispatch('preview',change=change)['changeId'];self.dispatch('apply',changeId=cid)
+        self.backend.live_extra=True
+        with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.dispatch('rollback',changeId=cid)
+        self.assertEqual(self.backend.state(),'inactive');self.assertIsNotNone(self.agent.pending())
+        self.assertEqual(self.backend.restored_files['config'],'active')
+        self.backend.live_extra=False;self.agent.recover(force=True)
+        self.assertEqual(self.backend.state(),'active');self.assertIsNone(self.agent.pending())
+        cid=self.dispatch('preview',change=change)['changeId'];self.dispatch('apply',changeId=cid)
+        restore=self.backend.restore_toggle
+        def drift_during_toggle(snapshot,target):
+            restore(snapshot,target);self.backend.live_extra=True
+        self.backend.restore_toggle=drift_during_toggle
+        with self.assertRaisesRegex(a.Rejected,'live rollback unverified'):self.dispatch('rollback',changeId=cid)
+        self.assertEqual(self.backend.state(),'active');self.assertIsNotNone(self.agent.pending())
+        self.backend.restore_toggle=restore;self.backend.live_extra=False
+        self.agent.recover(force=True);self.assertIsNone(self.agent.pending())
+    def test_actual_global_restore_rechecks_empty_owned_forward_after_toggle(self):
+        backend=a.Backend();snapshot={}
+        with patch.object(backend,'restore_toggle_files') as durable,patch.object(backend,'toggle'),patch.object(backend,'state',return_value='active'),patch.object(backend,'toggle_snapshot',return_value=snapshot),patch.object(backend,'has_live_routed_rules',return_value=True):
+            with self.assertRaises(a.LiveRouteUnverified):backend.restore_toggle(snapshot,'active')
+            self.assertEqual(durable.call_count,2)
     def test_control_allowlist(self):
         with patch.object(a,'run_fixed',return_value='inactive') as run,patch.object(a,'fixed_initial_absent',return_value=True):
             for unit,op in [('ssh.service','stop'),('wallforge-api.service','stop'),('nginx.service;id','start'),('evil','install')]:

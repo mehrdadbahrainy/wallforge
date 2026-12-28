@@ -180,3 +180,7 @@ A version is not complete merely because its UI exists.
 
 ### Local v0.3.8 P2A typed host direction/existing interface (unpublished; combined locally and natively verified)
 - Pair exact #77 reviewed native-tested backend and #82 Chromium-tested UI; incoming/outgoing host scope, actual existing interface ifindex bound, explicit outgoing TCP/UDP both selectors protect local source and remote destination; preserve old inbound and all exact dual recovery. P2B route/FORWARD separate; no topology/default policy changes. Mandatory P0/P1/P2A native browser and fresh actual isolated Windows packet/recovery passed; exact 21/24 CI with only disclosed hosted cgroup prerequisites and historical baseline comparator red, candidate strict 3/3. [Exact evidence and limits](LOCAL_CANDIDATE_0.3.8.md). P2B route/FORWARD, ICMP/SCTP #80, and session-idle improvement #81 remain separate and not included. Independent #7/#11/#17 remain open.
+
+### Provisional combined P2B 0.3.10 scope (#78)
+
+- Separate cloud-only integrated candidate pairs reviewed #83 backend/#88 UI with #87 P2A/session source, preserving all security/resource gates. The 0.3.9 strict resource failure still requires an independently qualified successor before finalization. Mandatory installed route browser alongside exact disposable backend routed peer fixture and native packet/kernel/rollback/boot, prior P0/P1/P2A/session and Windows gates. No product global forwarding/routing/NAT changes, main merge, publication or installation. [Scope and gates](P2B_INTEGRATED_CANDIDATE.md).
