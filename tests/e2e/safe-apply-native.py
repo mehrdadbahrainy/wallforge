@@ -317,15 +317,20 @@ assert s.recvfrom(1024)[0]==b'wf-a2-probe'
         assert len(lines)==1,lines
         tokens=shlex.split(lines[0])
         assert tokens[:2]==['-A',chain] and tokens.count('--comment')==1
-        tag=tokens[tokens.index('--comment')+1]
-        assert tag in (expected,"'"+expected+"'"),(tag,lines)
+        display=tokens[tokens.index('--comment')+1]
+        # iptables -S escapes apostrophes inside double quotes; POSIX shlex
+        # preserves that particular backslash. Its display token is not proof
+        # of the actual kernel string. Use only three known exact candidates.
+        forms=(expected,"'"+expected+"'","\\'"+expected+"\\'")
+        assert display in forms,(display,lines)
         target={'allow':'ACCEPT','deny':'DROP','reject':'REJECT'}[action]
         base=[binary,'-C',chain,'-p',proto,'-d',dst,'--dport','18080','-s',src,'-j',target]
         if action=='reject' and proto=='tcp':base+=['--reject-with','tcp-reset']
-        # Known exact vendor candidate tag forms only; no raw output execution.
-        checks={t:system(*base,'-m','comment','--comment',t,check=False).returncode for t in (expected,"'"+expected+"'")}
-        assert checks[tag]==0 and all(v==1 for t,v in checks.items() if t!=tag),(checks,lines)
-        return dict(tag=tag,kernel=lines[0],checks=checks)
+        checks={t:system(*base,'-m','comment','--comment',t,check=False).returncode for t in forms}
+        print(json.dumps(dict(applicationProfileKernelTagCheck=dict(family=f,protocol=proto,action=action,display=display,checks=checks,kernel=lines[0]))),flush=True)
+        hits=[tag for tag,code in checks.items() if code==0]
+        assert len(hits)==1 and all(code in (0,1) for code in checks.values()),(checks,lines)
+        return dict(tag=hits[0],display=display,kernel=lines[0],checks=checks)
     try:
         nss.write_bytes(qualified_nss);fixture.write_bytes(profile_bytes());fixture.chmod(0o644)
         catalogue=admin.call('/api/host/firewall/application-profiles')
