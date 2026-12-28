@@ -2,6 +2,8 @@
 
 **Status:** current integrated experimental 0.3.8 P2A exact native and fresh Windows verified ([evidence](LOCAL_CANDIDATE_0.3.8.md)); previous 0.3.7 P1 native and fresh Windows verified and its superseded local lab retired after separately authorized verified replacement; previous integrated local 0.3.1 accepted in actual Windows Docker; corrected local 0.3.2 integrated candidate passed actual isolated Windows package transactions and #40; experimental 0.3.3 passed actual fresh exact local acceptance; 0.3.4 passed actual separately authorized fresh exact local acceptance; 0.3.5 passed separate exact rule lifecycle and modal qualification in fresh Windows/native; 0.3.6 P0 real packet/kernel/modal exact fresh Windows qualification passed; corrected native browser test rerun separate. No public/production qualification. The superseded local labs were retired only after verified replacement and separate authorization (0.3.5 correction: only old 0.3.4 and diagnostic 0.3.5 resources; no test-rule migration); no unrelated project, stable release or host configuration was changed. The Docker host is trusted and always retains unrestricted control of its own containers.
 
+**Next unpublished candidates:** exact 0.3.9 P2A/session #87 and exact 0.3.10 P2B #92 have separately passed hosted native, strict and coverage. Fresh Windows acceptance remains outstanding while the owner's PC is offline; 0.3.8 remains the sole active lab. [Exact 0.3.10 qualification](P2B_INTEGRATED_CANDIDATE.md). No replacement before fresh actual Windows verification; no host route/sysctl/NAT changes by product.
+
 ## Purpose and capability parity
 
 | Capability | Native Ubuntu 24.04 VM / bare metal | Opt-in Docker writable lab |
