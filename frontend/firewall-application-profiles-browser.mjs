@@ -1,3 +1,4 @@
+import {installLoginObserver,readCurrentLease,matchesLease} from './native-a1-login-observer.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -16,15 +17,15 @@ const server=createServer(async(req,res)=>{try{
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=await chromium.launch({headless:true,...(process.env.WF_LOCAL_CHROMIUM?{executablePath:process.env.WF_LOCAL_CHROMIUM}:{})});
 try{
- const page=await browser.newPage({viewport:{width:1440,height:850}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
- let auth=false,role='admin',mode='native',session,kind='qualified',calls=[],mutations=[],releaseRead,releasePending,releaseRules,delayPending=true,delayRules=true,pendingState={pending:false},ruleReads=0;
+ const page=await browser.newPage({viewport:{width:1440,height:850}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.addInitScript(installLoginObserver);
+ let auth=false,role='admin',mode='native',session,kind='qualified',calls=[],mutations=[],releaseRead,releasePending,releaseRules,loginKind='valid',loginRequests=0,staleMe=false,delayPending=true,delayRules=true,pendingState={pending:false},ruleReads=0;
  await page.route('**/api/**',async route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname,method=req.method();
   const reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
   if(path.endsWith('/csrf'))return reply(200,{token:auth?'bound':'anonymous',instance:auth?session.instance:null});
-  if(path.endsWith('/login')){auth=true;session=fixtureSession('fixture',role,mode);return reply(200,session);}
+  if(path.endsWith('/login')){loginRequests++;if(loginKind==='transport')return route.abort('failed');if(loginKind==='malformed')return route.fulfill({status:200,contentType:'application/json',body:'{'});if(loginKind==='invalidLease')return reply(200,{role:'admin',userName:'fixture',instance:'invalid'});auth=true;session=fixtureSession('fixture',role,mode);return reply(200,session);}
   if(path.endsWith('/logout')){auth=false;return route.fulfill({status:204});}
-  if(!auth)return reply(401,{});if(path.endsWith('/me'))return reply(200,refreshFixtureClock(session));
+  if(!auth)return reply(401,{});if(path.endsWith('/me'))return reply(200,staleMe?{...refreshFixtureClock(session),instance:'F'.repeat(32)}:refreshFixtureClock(session));
   if(path.endsWith('/renew'))return reply(200,session=renewFixtureSession(session));
   if(path.endsWith('/firewall/status-details')){assert.equal(method,'GET');assert.equal(url.search,'');assert.equal(req.postData(),null);detailsReads++;if(holdDetails)await new Promise(r=>releaseDetails=r);return reply(200,detailsFixture.active);}
   if(path.endsWith('/firewall/application-profiles')){
@@ -56,6 +57,7 @@ try{
  const browse=async()=>{await button('Browse installed profiles').click();await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();};
  const refresh=async(value)=>{kind=value;await button('Refresh installed profiles').click();};
  await page.goto('http://127.0.0.1:'+server.address().port);await login();await panel.waitFor();assert.equal(calls.length,0);
+ await page.waitForFunction(()=>window.__wfA1LoginObserve.settled(0));const initialLease=await page.evaluate(()=>window.__wfA1LoginObserve.read(0));assert.ok(matchesLease(initialLease,'fixture','admin','native'));assert.equal(await page.evaluate(()=>window.__wfA1LoginObserve.count()),1);const initialMe=await page.evaluate(readCurrentLease);assert.ok(matchesLease(initialMe,'fixture','admin','native',initialLease.data.instance));
  const blocked=async()=>{await page.waitForFunction(()=>document.querySelector('.profile-catalogue button')?.disabled===true);assert.equal(calls.length,0);assert.equal(await button('Browse installed profiles').isDisabled(),true);};
  await blocked();assert.ok(releasePending);delayPending=false;releasePending();
  await page.waitForFunction(()=>document.querySelector('.profile-catalogue button')?.disabled===true);await new Promise((resolve,reject)=>{let n=0;const timer=setInterval(()=>{if(releaseRules||++n>100){clearInterval(timer);releaseRules?resolve():reject(Error('rules not requested'));}},20);});
@@ -102,5 +104,13 @@ try{
  let a1Before=calls.length,d1Before=detailsReads;holdDetails=true;releaseDetails=undefined;await detailsButton().click();await detailsPanel.getByText('Reading trusted UFW status details…',{exact:true}).waitFor();await peerBlocked(refreshProfiles());assert.equal(calls.length,a1Before);assert.equal(detailsReads,d1Before+1);assert.ok(releaseDetails);holdDetails=false;releaseDetails();await detailsPanel.getByText(/Snapshot received/).waitFor();kind='dockerQualified';await refreshProfiles().click();await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();assert.equal(calls.length,a1Before+1);assert.equal(detailsReads,d1Before+1);
  await detailsPanel.getByText('Refresh cooldown: please wait.').waitFor({state:'hidden',timeout:6000});a1Before=calls.length;d1Before=detailsReads;kind='delayed';releaseRead=undefined;await refreshProfiles().click();await panel.getByText('Reading trusted local application profile definitions…',{exact:true}).waitFor();await peerBlocked(detailsButton());assert.equal(detailsReads,d1Before);assert.equal(calls.length,a1Before+1);assert.ok(releaseRead);releaseRead();await panel.getByText('Verified catalogue · read-only',{exact:true}).waitFor();await detailsButton().click();await detailsPanel.getByText(/Snapshot received/).waitFor();assert.equal(detailsReads,d1Before+1);assert.equal(calls.length,a1Before+1);
  assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);console.log('PASS sibling A1/D1 simultaneous demand guard, both directions, disabled event dispatch zero GET plus manual valid click');
+ // Actual packaged Angular login observer: new document, one real user action
+ // per case. The test only asserts sanitized settlement and no replay.
+ await button('Sign out').click();auth=false;role='admin';mode='native';
+ for(const [scenario,event,classification] of [['transport','fetch-rejection','fetch-rejected'],['malformed','eof','invalid-json'],['invalidLease','eof','invalid-lease']]){
+  loginKind=scenario;await page.reload();await page.locator('#loginName').waitFor();const beforeLogins=loginRequests;await page.locator('#loginName').fill('fixture');await page.locator('#loginPassword').fill('fixture-only');await button('Sign in').click();await page.waitForFunction(()=>window.__wfA1LoginObserve.settled(0));const seen=await page.evaluate(()=>window.__wfA1LoginObserve.read(0));assert.equal(seen.event,event);assert.equal(seen.classification,classification);assert.equal(seen.data,null);assert.equal(matchesLease(seen,'fixture','admin','native'),false);assert.equal(await page.evaluate(()=>window.__wfA1LoginObserve.count()),1);assert.equal(loginRequests,beforeLogins+1);await page.locator('#loginName').waitFor();assert.equal(await page.getByRole('heading',{name:'Overview',exact:true}).count(),0);
+ }
+ loginKind='valid';await page.reload();await page.locator('#loginName').waitFor();const exactBefore=loginRequests;await login();await page.waitForFunction(()=>window.__wfA1LoginObserve.settled(0));const lease=await page.evaluate(()=>window.__wfA1LoginObserve.read(0));assert.ok(matchesLease(lease,'fixture','admin','native'));const current=await page.evaluate(readCurrentLease);assert.ok(matchesLease(current,'fixture','admin','native',lease.data.instance));staleMe=true;const stale=await page.evaluate(readCurrentLease);assert.equal(stale.event,'eof');assert.equal(stale.classification,'typed-lease');assert.equal(matchesLease(stale,'fixture','admin','native',lease.data.instance),false);staleMe=false;assert.equal(loginRequests,exactBefore+1);assert.equal(await page.evaluate(()=>window.__wfA1LoginObserve.count()),1);assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);console.log('PASS actual original Angular login EOF and bounded independent /me EOF, transport/malformed/invalid/stale identity refusal and exactly one login POST per manual action');
+
  console.log('PASS actual built Chromium A1 bounded read-only catalogue: exact backend rows, numeric expansions, family not inspected, duplicate/protection/opaque flags, unqualified and malformed views, local pagination/filter, XSS-safe text, role/mode and cancelled late reads; fixed no-query GET only, zero mutation.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

@@ -1,3 +1,4 @@
+import {installLoginObserver,readCurrentLease,matchesLease} from './native-a1-login-observer.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {isDeepStrictEqual} from 'node:util';
@@ -145,7 +146,7 @@ const oldLeaseStatus=async cookie=>{
 let loginPosts=0,logoutPosts=0;
 try {
  const page=await browser.newPage({viewport:{width:1280,height:800}}),reads=[],mutations=[];let structuredGets=0;
- await page.addInitScript(installCatalogueObserver,{watchHost:phase==='untrusted'});
+ await page.addInitScript(installCatalogueObserver,{watchHost:phase==='untrusted'});await page.addInitScript(installLoginObserver);
  page.on('response',res=>point(res.request(),'response',res.status()));page.on('requestfinished',req=>point(req,'end'));page.on('requestfailed',req=>point(req,'failure'));
  page.on('request',req=>{point(req,'start');const p=new URL(req.url());if(p.origin===url.origin&&p.pathname==='/api/host/firewall/rules'&&req.method()==='GET')structuredGets++;if(p.origin===url.origin&&req.method()==='POST'){if(p.pathname==='/api/auth/login')loginPosts++;if(p.pathname==='/api/auth/logout')logoutPosts++;}if(p.pathname.endsWith('/firewall/application-profiles'))reads.push({method:req.method(),hasQuery:!!p.search,hasBody:req.postData()!==null});if(p.pathname.startsWith('/api/host/')&&req.method()!=='GET')mutations.push(p.pathname);});
  const actualCatalogue=async(index,action)=>{
@@ -161,9 +162,9 @@ try {
   assert.ok(record.data!==null&&typeof record.data==='object','A1 actual response is JSON');return record.data;
  };
  const currentAdmin=async(instance)=>{
-  const me=await page.evaluate(async()=>{const r=await fetch('/api/auth/me',{cache:'no-store',signal:AbortSignal.timeout(5000)});return {status:r.status,body:r.ok?await r.json():null};});
+  const me=await page.evaluate(readCurrentLease);
   assert.equal(me.status,200,'A1 current admin status after catalogue refresh');
-  assert.ok(me.body?.role==='admin'&&me.body.userName==='wf-a1-browser-admin'&&typeof me.body.instance==='string'&&me.body.instance.length===32&&me.body.instance===instance,'A1 same verified admin lease after refresh');
+  assert.ok(matchesLease(me,'wf-a1-browser-admin','admin','native',instance),'A1 actual /me EOF and same verified admin lease after refresh');
   assert.equal(await page.locator('#session-locked-heading').count(),0,'A1 no session verification lock');
   if(phase==='untrusted')await verifyUntrustedHostProof(page,structuredGets);
   else assert.equal(await page.locator('[role=alert]:visible').count(),0,'A1 no visible app error after refresh');
@@ -172,13 +173,15 @@ try {
  const authResponse=(path)=>page.waitForResponse(r=>new URL(r.url()).origin===url.origin&&new URL(r.url()).pathname===path&&r.request().method()==='POST');
  const login=async(name,secret,role)=>{
   await page.locator('#loginName').fill(name);await page.locator('#loginPassword').fill(secret);
+  const index=await page.evaluate(()=>window.__wfA1LoginObserve.count());assert.equal(index,loginPosts,'A1 no unsolicited login Fetch');
   const response=authResponse('/api/auth/login');await page.getByRole('button',{name:'Sign in',exact:true}).click();
   const signed=await response;assert.equal(signed.status(),200,'A1 exact login POST status');
-  const lease=await signed.json();assert.ok(lease?.role===role&&lease.userName===name&&typeof lease.instance==='string'&&lease.instance.length===32,'A1 expected login role and instance');
+  await page.waitForFunction(i=>window.__wfA1LoginObserve.settled(i),index,{timeout:10000});
+  const lease=await page.evaluate(i=>window.__wfA1LoginObserve.read(i),index);assert.ok(matchesLease(lease,name,role,'native'),'A1 actual original login reader EOF and expected typed lease');assert.equal(lease.status,signed.status());assert.equal(await page.evaluate(()=>window.__wfA1LoginObserve.count()),index+1,'A1 exactly one actual login Fetch');
   await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
-  const me=await page.evaluate(async()=>{const r=await fetch('/api/auth/me',{cache:'no-store',signal:AbortSignal.timeout(5000)});return {status:r.status,body:r.ok?await r.json():null};});
-  assert.equal(me.status,200,'A1 authenticated current lease GET status');assert.ok(me.body?.role===role&&me.body.userName===name&&typeof me.body.instance==='string'&&me.body.instance.length===32&&me.body.instance===lease.instance,'A1 current role and matching instance');
-  console.log('A1 auth proof '+JSON.stringify({login:200,me:200,expectedRole:true,expectedUser:true,matchingInstance:true}));return lease.instance;
+  const me=await page.evaluate(readCurrentLease);
+  assert.equal(me.status,200,'A1 authenticated current lease GET status');assert.ok(matchesLease(me,name,role,'native',lease.data.instance),'A1 actual /me EOF, current role and matching instance');
+  console.log('A1 auth proof '+JSON.stringify({login:200,me:200,expectedRole:true,expectedUser:true,matchingInstance:true,loginReaderEof:true,meReaderEof:true}));return lease.data.instance;
  };
  await page.goto(url.href);const adminInstance=await login('wf-a1-browser-admin',password,'admin');
  await page.getByRole('button',{name:'Firewall',exact:true}).click();
@@ -234,4 +237,4 @@ try {
  assert.equal(hashes(),start);assert.deepEqual(live(),chains);
  vm('test',...(phase==='pending'?[]:['!']),'-e',journal);
  console.log('PASS actual installed A1 browser read-only catalogue phase '+phase+'; immutable native profile/NSS/firewall/config/journal observations and no mutation.');
-}finally{const pages=browser.contexts().flatMap(c=>c.pages());if(pages.length===1){try{console.log('A1 bounded Fetch settlement '+JSON.stringify(await pages[0].evaluate(()=>window.__wfA1CatalogueObserve?.summary()??null)));}catch{console.log('A1 Fetch settlement unavailable');}}console.log('A1 bounded auth counts '+JSON.stringify({loginPosts,logoutPosts}));console.log('A1 bounded endpoint timing '+JSON.stringify(trace));await browser.close();}
+}finally{const pages=browser.contexts().flatMap(c=>c.pages());if(pages.length===1){try{console.log('A1 bounded Fetch settlement '+JSON.stringify(await pages[0].evaluate(()=>window.__wfA1CatalogueObserve?.summary()??null)));}catch{console.log('A1 Fetch settlement unavailable');}}if(pages.length===1){try{console.log('A1 bounded login Fetch settlement '+JSON.stringify(await pages[0].evaluate(()=>window.__wfA1LoginObserve?.summary()??null)));}catch{console.log('A1 login Fetch settlement unavailable');}}console.log('A1 bounded auth counts '+JSON.stringify({loginPosts,logoutPosts}));console.log('A1 bounded endpoint timing '+JSON.stringify(trace));await browser.close();}
