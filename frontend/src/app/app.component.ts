@@ -9,6 +9,7 @@ import { ServiceManagementComponent } from './service-management.component';
 import { LocalInventoryComponent } from './local-inventory.component';
 import { PageHeadingComponent } from './page-heading.component';
 import { WorkspaceNavigationComponent } from './workspace-navigation.component';
+import {AccountPresentationComponent} from './account-presentation.component';
 import {HeaderEnvironmentComponent} from './header-environment.component';
 import { HostSummaryComponent } from './host-summary.component';
 import { RecentActivityComponent } from './recent-activity.component';
@@ -23,7 +24,7 @@ type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services';
 @Component({
   selector: 'wf-root',
   standalone: true,
-  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostSummaryComponent, WorkspaceNavigationComponent, PageHeadingComponent, HeaderEnvironmentComponent],
+  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostSummaryComponent, WorkspaceNavigationComponent, PageHeadingComponent, HeaderEnvironmentComponent, AccountPresentationComponent],
   templateUrl: './app.component.html'
 })
 export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {

@@ -2,7 +2,8 @@ import { Component, computed, input, output, signal } from '@angular/core';
 import {UfwStatusDetailsComponent} from './ufw-status-details.component';
 import {UfwApplicationProfilesComponent} from './ufw-application-profiles.component';
 import { FormsModule } from '@angular/forms';
-import { filterRules, ruleNumber, protocolLabel, portless, rowActionAllowed, rowDirection, rowInterface, rowLinks, RuleRow, RuleSnapshot, RowOperation } from './firewall-rules-view';
+import {ruleNumber,portless,rowActionAllowed,RuleRow,RuleSnapshot,RowOperation,profileInventoryBlocked} from './firewall-rules-view';
+import {filterRules,protocolLabel,rowDirection,rowInterface,rowLinks} from './firewall-rule-presentation';
 @Component({selector:'wf-firewall-rules-table',standalone:true,imports:[FormsModule,UfwApplicationProfilesComponent,UfwStatusDetailsComponent],templateUrl:'./firewall-rules-table.component.html',styleUrls:['./firewall-rules-table.component.css','./inventory-presentation.css']})
 export class FirewallRulesTableComponent {
   readonly data=input<RuleSnapshot|null>(null);readonly raw=input<string[]>([]);readonly status=input('unknown');readonly loading=input(false);readonly error=input('');readonly readOnly=input(true);readonly locked=input(false);readonly editorActive=input(false);
@@ -12,7 +13,7 @@ export class FirewallRulesTableComponent {
   readonly interfaces=computed(()=>[...new Set(this.all().flatMap(rowLinks))].sort());
   readonly pages=computed(()=>Math.max(1,Math.ceil(this.filtered().length/this.pageSize)));readonly current=computed(()=>Math.min(this.page(),this.pages()-1));
   readonly visible=computed(()=>this.filtered().slice(this.current()*this.pageSize,(this.current()+1)*this.pageSize));
-  readonly canAdd=computed(()=>!this.readOnly()&&!this.locked()&&this.status()==='active'&&!!this.data()&&!this.loading()&&!this.error());
+  readonly canAdd=computed(()=>!this.readOnly()&&!this.locked()&&this.status()==='active'&&!!this.data()&&!this.loading()&&!this.error()&&!profileInventoryBlocked(this.data()));
   changeFilter():void{this.page.set(0);}
   reset():void{this.query.set('');this.family.set('');this.actionFilter.set('');this.state.set('');this.direction.set('');this.iface.set('');this.page.set(0);}
   allowed(r:RuleRow,op:RowOperation):boolean{return this.canAdd()&&rowActionAllowed(r,op,this.data()?.toggleSupported===true);}
