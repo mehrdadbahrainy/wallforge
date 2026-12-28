@@ -3,6 +3,7 @@
 import argparse
 import base64
 import contextlib
+import configparser
 import fcntl
 import grp
 import hashlib
@@ -20,6 +21,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import unicodedata
 
 MAX_MESSAGE = 16384
 MAX_RULES = 256
@@ -271,6 +273,249 @@ def rule_capabilities(version,interfaces=None,forwarding=None,reload_policy=None
                         selector='portless',available=enabled) for proto in PORTLESS_PROTOCOLS],
         broadPortlessProtected=['any','tcp','udp'],
         warning='Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol.')
+
+# A1: bounded read-only catalogue of installed UFW application definitions.
+# This is intentionally not an application-rule editor or an app-update wrapper.
+PROFILE_MAX_FILES=128
+PROFILE_MAX_DIRECTORY_ENTRIES=256
+PROFILE_MAX_FILE=16384
+PROFILE_MAX_TOTAL=262144
+PROFILE_MAX_RECORDS=128
+PROFILE_MAX_COMPONENTS=16
+PROFILE_NAME=re.compile(r'[A-Za-z0-9][A-Za-z0-9 _.+\-]{0,63}\Z')
+PROFILE_FILENAME=re.compile(r'[A-Za-z0-9][A-Za-z0-9_.+\-]{0,127}\Z')
+PROFILE_BACKUPS=('.dpkg-new','.dpkg-old','.dpkg-dist','.rpmnew','.rpmsave','~')
+PROFILE_RESERVED=frozenset(('all','any','allow','deny','reject','limit','in','out','route','proto','from','to','app','port','on','log','log-all','comment','delete','insert','prepend','default','info','list','update'))
+
+
+def trusted_profile_directory(parts):
+    """Fixed path components supplied only by product code. Never follow a
+    symlink or use an untrusted/writable directory for privileged reads."""
+    flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
+    fd=os.open('/',flags)
+    try:
+        for component in parts:
+            info=os.fstat(fd)
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022,
+                    'Untrusted application profile directory.')
+            child=os.open(component,flags,dir_fd=fd)
+            os.close(fd);fd=child
+        info=os.fstat(fd)
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022,
+                'Untrusted application profile directory.')
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def profile_stat_signature(info):
+    return (info.st_dev,info.st_ino,info.st_mode,info.st_uid,info.st_gid,info.st_nlink,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+
+def read_trusted_profile_file(fd,name,limit):
+    """Descriptor-relative bounded regular files only. O_NONBLOCK prevents
+    hanging on a raced FIFO before fstat; no follow and no host data writes."""
+    before=os.stat(name,dir_fd=fd,follow_symlinks=False)
+    require(stat.S_ISREG(before.st_mode) and before.st_uid==0 and not before.st_mode&0o022 and
+            before.st_nlink==1 and 0<=before.st_size<=limit,'Untrusted or oversized application profile file.')
+    file_fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
+    try:
+        observed=os.fstat(file_fd)
+        require(profile_stat_signature(observed)==profile_stat_signature(before),'Application profile file changed while opening.')
+        with os.fdopen(file_fd,'rb',closefd=False) as handle:raw=handle.read(limit+1)
+        require(len(raw)<=limit and len(raw)==observed.st_size and
+                profile_stat_signature(os.fstat(file_fd))==profile_stat_signature(observed) and
+                profile_stat_signature(os.stat(name,dir_fd=fd,follow_symlinks=False))==profile_stat_signature(observed),
+                'Application profile file changed during read.')
+        return raw
+    finally:os.close(file_fd)
+
+
+def profile_directory_snapshot():
+    fd=trusted_profile_directory(('etc','ufw','applications.d'))
+    try:
+        before=profile_stat_signature(os.fstat(fd))
+        names=[]
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                require(len(names)<PROFILE_MAX_DIRECTORY_ENTRIES,'Too many application profile directory entries.')
+                names.append(entry.name)
+        files={};issues=[];attempted=0;total=0
+        for name in sorted(names):
+            # Match the vendor skip list before reading content.
+            if name.startswith('.') or name.endswith(PROFILE_BACKUPS):continue
+            if not PROFILE_FILENAME.fullmatch(name):
+                issues.append('unsupported-filename');continue
+            if attempted>=PROFILE_MAX_FILES:
+                issues.append('catalogue-size-limit');break
+            attempted+=1
+            try:
+                observed=os.stat(name,dir_fd=fd,follow_symlinks=False)
+                require(0<=observed.st_size<=PROFILE_MAX_FILE,'Oversized application profile file.')
+                # Reserve the maximum possible actual bytes even if a raced
+                # or malformed file later fails its post-read checks.
+                budget=observed.st_size+1
+                if total+budget>PROFILE_MAX_TOTAL:
+                    issues.append('catalogue-size-limit');break
+                total+=budget
+                raw=read_trusted_profile_file(fd,name,observed.st_size)
+                files[name]=raw
+            except (Rejected,OSError,UnicodeError):
+                issues.append('untrusted-or-unreadable-file')
+        require(before==profile_stat_signature(os.fstat(fd)),'Application profile directory changed during read.')
+        return files,sorted(set(issues))
+    finally:os.close(fd)
+
+
+def profile_services_local():
+    """UFW asks NSS getservbyname during discovery. Restrict qualification
+    to known local NSS backends, never trigger arbitrary remote resolution."""
+    fd=trusted_profile_directory(('etc',))
+    try:raw=read_trusted_profile_file(fd,'nsswitch.conf',16384).decode('utf-8','strict')
+    finally:os.close(fd)
+    rows=[line.split('#',1)[0].split(':',1)[1].split() for line in raw.splitlines() if re.match(r'^\s*services\s*:',line)]
+    return len(rows)==1 and rows[0] in (['files'],['db','files'],['files','db'])
+
+
+def profile_text(value,limit):
+    if not isinstance(value,str):return None
+    if not value or len(value.encode('utf-8'))>limit:return None
+    if any(unicodedata.category(c).startswith('C') and c not in ('\n','\t') for c in value):return None
+    return ' '.join(value.split()) or None
+
+
+def profile_numeric_expansion(declared,protected):
+    """Report exact bounded numeric component semantics; unavailable means
+    not eligible for future rule operations, never a partial expansion."""
+    reasons=set();result=[]
+    if not isinstance(declared,str) or not re.fullmatch(r'[A-Za-z0-9_.,:|/+\-]{1,256}',declared):
+        return None,['unsupported-port-syntax']
+    components=declared.split('|')
+    if not components or len(components)>PROFILE_MAX_COMPONENTS:return None,['too-many-components']
+    for component in components:
+        parts=component.split('/')
+        if len(parts)>2:return None,['unsupported-port-syntax']
+        value=parts[0];proto=parts[1] if len(parts)==2 else None
+        if value.casefold()=='any':return None,['broad-ports']
+        if proto not in (None,'tcp','udp'):return None,['unsupported-protocol']
+        if not re.fullmatch(r'[0-9]+(?::[0-9]+)?(?:,[0-9]+(?::[0-9]+)?)*',value):
+            return None,['named-or-unsupported-port']
+        if proto is None:
+            if ':' in value or ',' in value:return None,['implicit-protocol-multiport']
+            reasons.add('implicit-protocol')
+        try:
+            intervals=normalized_ports([[int(t.split(':')[0]),int(t.split(':')[-1])] for t in value.split(',')])
+        except (Rejected,ValueError):return None,['invalid-or-overlapping-ports']
+        if selector_text(intervals)!=value:
+            # Numeric order/leading zeros differ from the qualified canonical
+            # form; report the bounded expansion, but do not qualify it.
+            reasons.add('noncanonical-ports')
+        for protocol in (('tcp','udp') if proto is None else (proto,)):
+            if any(previous['protocol']==protocol and any(a<=v and u<=b for a,b in intervals for u,v in previous['ports']) for previous in result):
+                reasons.add('duplicate-or-overlapping-components')
+            if any(lo<=p<=hi for lo,hi in intervals for p in protected):reasons.add('protected-port')
+            result.append(dict(protocol=protocol,ports=intervals,implicitProtocol=proto is None))
+    return result,sorted(reasons)
+
+
+def parse_profile_catalogue(files,protected,services_qualified,service_lookup=None):
+    """Strict qualified subset of vendor RawConfigParser semantics. Unknown
+    syntax, default inheritance and duplicate names remain non-actionable."""
+    service_lookup=socket.getservbyname if service_lookup is None else service_lookup
+    rows=[];issues=[]
+    for filename,raw in sorted(files.items()):
+        digest=hashlib.sha256(raw).hexdigest()
+        parser=configparser.RawConfigParser(strict=True)
+        try:
+            text=raw.decode('utf-8','strict')
+            require('\x00' not in text,'Invalid profile file.')
+            parser.read_string(text)
+        except (Rejected,UnicodeError,configparser.Error):
+            issues.append('malformed-file');continue
+        inherited=bool(parser.defaults())
+        for name in parser.sections():
+            require(len(rows)<PROFILE_MAX_RECORDS,'Too many installed application profiles.')
+            reasons=[]
+            if not PROFILE_NAME.fullmatch(name) or name!=name.strip() or name.casefold() in PROFILE_RESERVED or name.isdigit():
+                # Do not expose malformed/unbounded input as a name.
+                issues.append('unverified-profile-name');continue
+            fields=dict(parser.items(name))
+            if inherited:reasons.append('inherited-defaults')
+            if set(fields)!= {'title','description','ports'}:reasons.append('unsupported-profile-fields')
+            title=profile_text(fields.get('title'),128);description=profile_text(fields.get('description'),512)
+            if title is None or description is None:reasons.append('unverified-profile-text')
+            declared=fields.get('ports')
+            expansion,port_reasons=profile_numeric_expansion(declared,protected or set())
+            reasons.extend(port_reasons)
+            if not services_qualified:reasons.append('service-lookup-unqualified')
+            else:
+                try:service_lookup(name)
+                except OSError:pass
+                else:reasons.append('named-service-collision')
+            if protected is None:reasons.append('management-protection-unqualified')
+            definition=hashlib.sha256(json.dumps([name,fields],sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+            rows.append(dict(name=name,title=title,description=description,
+                             declaredPorts=declared if isinstance(declared,str) and re.fullmatch(r'[A-Za-z0-9_.,:|/+\-]{1,256}',declared) else None,
+                             numericExpansion=expansion,sourceFile=filename,sourceSha256=digest,definitionSha256=definition,
+                             reasons=sorted(set(reasons)),readOnly=True,manageable=False))
+    groups={}
+    for row in rows:groups.setdefault(row['name'].casefold(),[]).append(row)
+    result=[]
+    for group in groups.values():
+        if len(group)>1:
+            same={r['name'] for r in group}
+            for row in group:
+                row['reasons']=sorted(set(row['reasons']+['duplicate-profile-name' if len(same)==1 else 'ambiguous-profile-case']))
+        result.extend(group)
+    return sorted(result,key=lambda r:(r['name'].casefold(),r['name'],r['sourceFile'])),sorted(set(issues))
+
+
+def profile_catalogue(backend):
+    version=backend.rule_version()
+    result=dict(readOnly=True,manageable=False,qualifiedUfwVersion=QUALIFIED_UFW_VERSION,
+                observedUfwVersion=version,available=False,catalogSha256=None,protectedPorts=[],items=[],issues=[])
+    if version!=QUALIFIED_UFW_VERSION:
+        result['issues']=['unqualified-ufw-version'];return result
+    try:files,issues=profile_directory_snapshot()
+    except (Rejected,OSError,UnicodeError):
+        result['issues']=['catalogue-unavailable'];return result
+    try:services_qualified=profile_services_local()
+    except (Rejected,OSError,UnicodeError):services_qualified=False
+    try:protected=backend.protected_ports(read_only=True)
+    except (Rejected,OSError,UnicodeError):protected=None
+    result['protectedPorts']=sorted(protected) if protected is not None else []
+    try:
+        rows,parse_issues=parse_profile_catalogue(files,protected,services_qualified)
+        # Re-open trusted path and compare bounded raw bytes, not timestamps.
+        reread,second_issues=profile_directory_snapshot()
+        require(files==reread and issues==second_issues,'Application profile catalogue changed during read.')
+        require(backend.rule_version()==version,'UFW version changed during profile catalogue read.')
+        try:again_services=profile_services_local()
+        except (Rejected,OSError,UnicodeError):again_services=False
+        try:again_protected=backend.protected_ports(read_only=True)
+        except (Rejected,OSError,UnicodeError):again_protected=None
+        require(again_services==services_qualified and again_protected==protected and
+                parse_profile_catalogue(reread,again_protected,again_services)==(rows,parse_issues),
+                'Installed profile semantics changed during catalogue read.')
+    except (Rejected,OSError,UnicodeError,ValueError):
+        result['issues']=['catalogue-unavailable-or-changed'];return result
+    issues=sorted(set(issues+parse_issues))
+    if not services_qualified:issues.append('service-lookup-unqualified')
+    if protected is None:issues.append('management-protection-unqualified')
+    if issues:
+        for row in rows:row['reasons']=sorted(set(row['reasons']+['catalogue-unqualified']))
+    for row in rows:
+        row['available']=not row['reasons']
+        # A1 deliberately does not infer active/numbered rules from profiles.
+        row['activeRuleStatus']='not-inspected'
+    result.update(available=not issues,items=rows,issues=sorted(set(issues)),
+                  catalogSha256=hashlib.sha256(json.dumps([(n,hashlib.sha256(v).hexdigest()) for n,v in sorted(files.items())],separators=(',',':')).encode()).hexdigest() if not issues else None)
+    # Ensure response remains comfortably below fixed agent/API frame cap.
+    require(len(json.dumps(result,separators=(',',':')).encode())<=400000,'Application profile catalogue exceeds response limit.')
+    return result
+
+
 
 def normalized_rule(data, protected):
     legacy=('family','action','protocol','source','destination','portStart','portEnd')
@@ -848,11 +1093,11 @@ class Backend:
         require(all(int(re.match(r'^\[\s*(\d+)\]', line)[1]) == i for i, line in enumerate(lines, 1)), 'Unexpected rule numbering.')
         return lines
 
-    def protected_ports(self):
+    def protected_ports(self,read_only=False):
         ports = {22, 5443}
         sshd = pathlib.Path('/usr/sbin/sshd')
         if sshd.exists():
-            ensure_sshd_runtime()
+            if not read_only:ensure_sshd_runtime()
             output = run_fixed(str(sshd), ['-T'])
             configured = [int(match[1]) for line in output.splitlines() if (match := re.fullmatch(r'port ([0-9]+)', line))]
             require(configured, 'Could not establish SSH listening ports.')
@@ -1115,8 +1360,8 @@ def docker_boot_id():
 
 
 class DockerLabBackend(Backend):
-    def protected_ports(self):
-        return super().protected_ports() | {5444}
+    def protected_ports(self,read_only=False):
+        return super().protected_ports(read_only=read_only) | {5444}
 
     def toggle(self, target):
         if target == 'active':
@@ -1936,6 +2181,9 @@ class SafeApply:
         if op=='packages-plan':
             keys(request,('op','actor','request'))
             return self.package_plan(actor,request['request'])
+        if op=='firewall-application-profiles':
+            keys(request,('op','actor'))
+            return profile_catalogue(self.backend)
         if op=='services-inventory':
             keys(request,('op','actor'))
             return services_inventory()

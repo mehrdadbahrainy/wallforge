@@ -138,6 +138,103 @@ def probe(family=4,port=18080,expected=None):
     return ok
 
 
+def application_profiles_acceptance(admin,viewer,baseline):
+    # Explicit disposable native fixture: product GET itself may not write
+    # profiles, rule files, live firewall, desired state, or pending journal.
+    assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1'
+    import tempfile
+    route='/api/host/firewall/application-profiles'
+    directory=pathlib.Path('/etc/ufw/applications.d')
+    def live():
+        return [system('iptables','-S').stdout,system('ip6tables','-S').stdout]
+    def config():
+        return [pathlib.Path(n).read_bytes() for n in ('/etc/default/ufw','/etc/ufw/ufw.conf','/etc/ufw/sysctl.conf')]
+    def body(name,ports):
+        return f'[{name}]\ntitle=Native fixture\ndescription=Safe synthetic fixture\nports={ports}\n'.encode()
+    original_live=live();original_config=config()
+    initial=admin.call(route)
+    assert initial['readOnly'] and not initial['manageable'] and initial['observedUfwVersion']=='0.36.2-6'
+    viewer.call(route,status=403);Client().call(route,status=401)
+    admin.call(route+'?name=all&path=/etc/shadow',status=400)
+    files={
+        'wf-a1-safe':body('WF A1 Safe','18080/tcp|18082:18084/udp'),
+        'wf-a1-protected':body('WF A1 Protected','22/tcp'),
+        'wf-a1-broad':body('WF A1 Broad','any'),
+        'wf-a1-named':body('WF A1 Named','http/tcp'),
+        'wf-a1-implicit':body('WF A1 Implicit','18090'),
+        'wf-a1-inherited':b'[DEFAULT]\ntitle=Inherited\ndescription=Inherited\nports=18091/tcp\n[WF A1 Inherited]\n',
+        'wf-a1-duplicate-a':body('WF A1 Duplicate','18093/tcp'),
+        'wf-a1-duplicate-z':body('WF A1 Duplicate','18094/udp'),
+    }
+    paths=[directory/name for name in files]
+    hostile=directory/'wf-a1-hostile-link'
+    malformed=directory/'wf-a1-malformed'
+    assert all(not x.exists() and not x.is_symlink() for x in paths+[hostile,malformed])
+    try:
+        for name,raw in files.items():
+            path=directory/name;path.write_bytes(raw);path.chmod(0o644)
+        observed=admin.call(route)
+        print(json.dumps(dict(profileCatalogue=observed)),flush=True)
+        assert observed['readOnly'] and observed['available'] and observed['catalogSha256']
+        assert all(not r['manageable'] and r['activeRuleStatus']=='not-inspected' for r in observed['items'])
+        def row(name,result=observed):return next(r for r in result['items'] if r['name']==name)
+        safe=row('WF A1 Safe')
+        assert safe['available'] and safe['numericExpansion']==[
+            dict(protocol='tcp',ports=[[18080,18080]],implicitProtocol=False),
+            dict(protocol='udp',ports=[[18082,18084]],implicitProtocol=False)]
+        assert safe['sourceSha256']==hashlib.sha256(files['wf-a1-safe']).hexdigest()
+        for name,reason in (('WF A1 Protected','protected-port'),('WF A1 Broad','broad-ports'),
+                            ('WF A1 Named','named-or-unsupported-port'),('WF A1 Implicit','implicit-protocol'),
+                            ('WF A1 Inherited','inherited-defaults'),('WF A1 Duplicate','duplicate-profile-name')):
+            assert not row(name)['available'] and reason in row(name)['reasons'],row(name)
+        # Compare actual installed UFW fixed list/info, using dry-run so
+        # vendor dispatch does not write /run/ufw.lock or invoke initcaps.
+        listed=system('ufw','--dry-run','app','list').stdout
+        info=system('ufw','--dry-run','app','info','WF A1 Safe').stdout
+        assert 'WF A1 Safe' in listed and '18080/tcp' in info and '18082:18084/udp' in info
+        assert admin.call(route)==observed
+        assert snapshot()==baseline and live()==original_live and config()==original_config and not JOURNAL.exists() and not DISABLED.exists()
+        assert all((directory/n).read_bytes()==raw for n,raw in files.items())
+        # A profile-definition drift changes the digest, but no rule is ever
+        # implicitly updated or added.
+        (directory/'wf-a1-safe').write_bytes(body('WF A1 Safe','5443/tcp'))
+        changed=admin.call(route)
+        assert changed['catalogSha256']!=observed['catalogSha256']
+        assert not row('WF A1 Safe',changed)['available'] and 'protected-port' in row('WF A1 Safe',changed)['reasons']
+        assert snapshot()==baseline and live()==original_live
+        (directory/'wf-a1-safe').write_bytes(files['wf-a1-safe'])
+        assert admin.call(route)==observed
+        # Root fixture installs only a synthetic outside target and symlink;
+        # product must refuse to read it, and an ambiguous malformed file
+        # must not leave otherwise valid rows falsely qualified.
+        with tempfile.TemporaryDirectory(prefix='wf-a1-profile-fixture-') as temp:
+            outside=pathlib.Path(temp)/'outside';outside.write_bytes(body('WF A1 Outside','18095/tcp'))
+            hostile.symlink_to(outside)
+            malformed.write_bytes(b'[malformed')
+            try:
+                uncertain=admin.call(route)
+                assert not uncertain['available'] and uncertain['catalogSha256'] is None
+                assert not any(r['name']=='WF A1 Outside' for r in uncertain['items'])
+                assert all(not r['available'] and not r['manageable'] for r in uncertain['items'])
+                assert 'untrusted-or-unreadable-file' in uncertain['issues'] and 'malformed-file' in uncertain['issues']
+            finally:hostile.unlink();malformed.unlink()
+        assert admin.call(route)==observed
+        # Read-only inventory while an ordinary pending mutation exists must
+        # not change the journal or rule/live postimage.
+        cid=begin(admin,rule(18081))
+        pending_bytes=JOURNAL.read_bytes();pending_snapshot=snapshot();pending_live=live()
+        admin.call(route)
+        assert JOURNAL.read_bytes()==pending_bytes and snapshot()==pending_snapshot and live()==pending_live
+        admin.change('rollback',cid)
+        assert snapshot()==baseline and live()==original_live
+        evidence('installed native read-only UFW application profile catalogue, actual list/info and numeric expansion, protected/broad/named/implicit/duplicate/inherited refused, malformed/symlink/drift fail closed; no profile/rule/kernel/config/pending mutation')
+    finally:
+        for path in paths+[hostile,malformed]:
+            if path.exists() or path.is_symlink():path.unlink()
+    assert admin.call(route)==initial
+    assert snapshot()==baseline and live()==original_live and config()==original_config and not JOURNAL.exists() and not DISABLED.exists()
+
+
 def expanded_protocol_acceptance(admin,baseline):
     # Only disposable isolated native fixture. No framework/profile/global policy changes.
     caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
@@ -1120,6 +1217,7 @@ def setup_and_validate():
         admin.call(PREFIX+'preview',dict(operation='delete',index=1,rule=None,snapshot=inventory['snapshot'],identity='0'*64),status=409)
         admin.preview(None,'delete',1,status=409);assert snapshot()==before
         evidence('protected ports, protected rule and invalid input rejected without mutation')
+        application_profiles_acceptance(admin,viewer,before)
         # External UFW edits deliberately use fixed benign disposable test ports.
         # This explicit-source IPv6 projection may omit (v6) beside its port.
         system('ufw','allow','in','proto','tcp','from','2001:db8:31::2','to','::/0','port','18092')
