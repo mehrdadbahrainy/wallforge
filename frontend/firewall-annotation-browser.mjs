@@ -35,7 +35,7 @@ try{
   if(path.endsWith('/renew'))return reply(200,session=renewFixtureSession(session));
   if(path.endsWith('/firewall/rules'))return reply(200,data());if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:raw(),error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});if(path.endsWith('/audit'))return reply(200,[]);
-  if(path.endsWith('/pending'))return reply(200,pending?(bad==='unknownOp'?{...pending.state,operation:'invented'}:bad==='missingOp'?{...pending.state,operation:undefined}:bad==='strippedPending'?{...pending.state,selectedRule:fixture.base,resultRule:fixture.base}:pending.state):{pending:false});
+  if(path.endsWith('/pending'))return reply(200,pending?(bad==='unknownOp'?{...pending.state,operation:'invented'}:bad==='missingOp'?{...pending.state,operation:undefined}:bad==='differentId'?{...pending.state,changeId:identity(99999).slice(-48),selectedRule:fixture.base,resultRule:fixture.base}:bad==='missingId'?{...pending.state,changeId:undefined,selectedRule:fixture.base,resultRule:fixture.base}:bad==='strippedPending'?{...pending.state,selectedRule:fixture.base,resultRule:fixture.base}:pending.state):{pending:false});
   if(!path.includes('/changes/'))return reply(404,{});
   assert.equal(request.method(),'POST');assert.equal(request.headers()['x-wallforge-csrf'],'bound');const body=request.postDataJSON();posts.push({path,body});
   if(path.endsWith('/preview')){
@@ -116,6 +116,14 @@ try{
  await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');
  await preview();await apply();bad='strippedPending';const late=page.waitForResponse(r=>r.url().endsWith('/changes/pending'));await modal.getByRole('button',{name:'Check pending change',exact:true}).click();assert.equal((await late).status(),200);
  await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();bad='';
+ // Different or missing pending ID cannot evade the prior annotation proof.
+ for(const corrupt of ['differentId','missingId']){
+   await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');
+   await preview();await apply();bad=corrupt;const altered=page.waitForResponse(r=>r.url().endsWith('/changes/pending'));await modal.getByRole('button',{name:'Check pending change',exact:true}).click();assert.equal((await altered).status(),200);
+   await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);
+   // Correct read recovers exact ID for rollback only; do not mutate a forged ID.
+   bad='';const recovered=page.waitForResponse(r=>r.url().endsWith('/changes/pending'));await modal.getByRole('button',{name:'Check pending change',exact:true}).click();assert.equal((await recovered).status(),200);assert.equal(await button('Confirm change').isEnabled(),false);await rollback();
+ }
  // Valid apply, no prior corrupted response: a remount/reload must not
  // lose the annotated expectation before the first stripped GET.
  for(const remount of ['view','reload']){
@@ -124,6 +132,13 @@ try{
    if(remount==='view'){await button('Overview').click();await button('Firewall').click();}else{await page.reload();await button('Firewall').click();}
    await page.getByText(/Confirmation pending/).waitFor();await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();bad='';
  }
+ // Readable get with denied write quota: a valid apply cannot be confirmed
+ // when the expectation cannot persist, even after a reload seeing marker 0.
+ await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');await preview();
+ await page.evaluate(()=>{const write=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='wf-recovery-only')throw Error('Quota exceeded');return write.call(this,key,value);};window.name='wf-storage-write-block';});
+ await page.addInitScript(()=>{if(window.name!=='wf-storage-write-block')return;window.name='';const write=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='wf-recovery-only')throw Error('Quota exceeded');return write.call(this,key,value);};});
+ await apply();assert.equal(await page.evaluate(()=>sessionStorage.getItem('wf-recovery-only')),'0');assert.equal(await button('Confirm change').isEnabled(),false);
+ bad='strippedPending';await page.reload();await button('Firewall').click();await page.getByText(/Confirmation pending/).waitFor();await modal.getByText(/Current pending status could not be verified/).waitFor();assert.equal(await button('Confirm change').isEnabled(),false);await rollback();bad='';await page.reload();await button('Firewall').click();await ready();
  // Lost HTTP reply after the host applies: subsequent stripped GET cannot
  // authorize, and the actual apply POST must not be replayed.
  await button('Edit rule 2').click();await field('Per-rule logging').waitFor();await field('Per-rule logging').selectOption('log-all');
