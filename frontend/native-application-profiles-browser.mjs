@@ -19,40 +19,79 @@ const start=hashes(),chains=live();vm('test',...(phase==='pending'?[]:['!']),'-e
 const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${pin}`,'--no-proxy-server']});
 const trace=[],allowed=new Set(['/api/host/firewall','/api/host/firewall/rules','/api/host/firewall/changes/pending','/api/host/firewall/application-profiles','/api/auth/login','/api/auth/logout','/api/auth/me','/api/auth/csrf','/api/auth/renew']);const t0=performance.now();
 const point=(req,event,status)=>{const u=new URL(req.url());if(u.origin!==url.origin||!allowed.has(u.pathname)||trace.length>=128)return;trace.push({ms:Math.round(performance.now()-t0),endpoint:u.pathname,method:req.method(),event,...(status===undefined?{}:{status})});};
-// Observe the actual application XHR load/error/abort/timeout. CDP can lose
-// a response body after an unsubscribe; headers alone are not a successful
-// read. No route interception, send/header/response modification or replay.
+// Observe the actual Angular 22 FetchBackend consumption, not CDP's body
+// cache or XHR (provideHttpClient defaults to FetchBackend). Preserve the
+// original fetch/Response/reader promises and values. No additional read,
+// clone, tee, cancel, intercept, request replay or backpressure change.
 const installCatalogueObserver=()=>{
- const path='/api/host/firewall/application-profiles',target=location.origin+path,records=[];
+ const target=location.origin+'/api/host/firewall/application-profiles',records=[],matchedBodies=new WeakMap(),limit=400000;
  let count=0;
- const original=XMLHttpRequest.prototype.open,events=['load','error','abort','timeout'];
- XMLHttpRequest.prototype.open=function(...args){
-  const result=Reflect.apply(original,this,args);
-  let matches=false;try{matches=typeof args[0]==='string'&&typeof args[1]==='string'&&args[0].toUpperCase()==='GET'&&new URL(args[1],location.href).href===target;}catch{}
-  if(!matches)return result;
-  count++;if(count>2)return result;
-  const xhr=this,record={event:'pending',status:null,classification:'pending',data:null};records.push(record);
-  const settle=event=>{
-   for(const kind of events)xhr.removeEventListener(kind,settle);
-   record.event=event.type;
+ function wrapReader(body,reader){
+  const state=matchedBodies.get(body);if(!state)return;
+  if(state.reader){state.fail('observer-error','multiple-readers');return;}
+  state.reader=reader;
+  const originalRead=reader.read,originalCancel=reader.cancel;
+  try{
+   Object.defineProperty(reader,'read',{configurable:true,writable:true,value:function(...args){
+    let promise;try{promise=Reflect.apply(originalRead,this,args);}catch(error){if(this===reader)state.fail('read-rejection','read-threw');throw error;}
+    if(this===reader)promise.then(value=>{try{state.consume(value);}catch{state.fail('observer-error','unreadable-chunk');}},()=>state.fail('read-rejection','read-rejected'));
+    return promise;
+   }});
+   Object.defineProperty(reader,'cancel',{configurable:true,writable:true,value:function(...args){
+    if(this===reader)state.cancel('reader-cancel');return Reflect.apply(originalCancel,this,args);
+   }});
+  }catch{state.fail('observer-error','reader-observation-unavailable');}
+ }
+ const original=window.fetch;
+ window.fetch=function(...args){
+  const promise=Reflect.apply(original,this,args);
+  let matches=false;try{matches=typeof args[0]==='string'&&typeof (args[1]?.method??'GET')==='string'&&(args[1]?.method??'GET').toUpperCase()==='GET'&&new URL(args[0],location.href).href===target;}catch{}
+  if(!matches)return promise;
+  count++;if(count>2)return promise;
+  const record={event:'pending',status:null,classification:'pending',bytes:0,afterEofAbort:false,afterEofCancel:false,data:null};records.push(record);
+  const signal=args[1]?.signal;let buffer=null,terminal=false;
+  const finish=(event,classification)=>{if(terminal)return;terminal=true;record.event=event;record.classification=classification;buffer=null;if(signal instanceof AbortSignal&&event!=='eof')signal.removeEventListener('abort',onAbort);};
+  const onAbort=()=>{if(record.event==='eof'){record.afterEofAbort=true;return;}finish('abort','original-signal-abort');};
+  const state={reader:null,fail:finish,cancel:(kind)=>{if(record.event==='eof')record.afterEofCancel=true;else finish('cancel',kind);},consume:value=>{
+   if(terminal)return;
+   if(value.done){
+    try{
+     const raw=new TextDecoder('utf-8',{fatal:true}).decode(buffer?.subarray(0,record.bytes));
+     if(record.status!==200){let classification='other-http';if(record.status===409){classification='agent-or-other-conflict';if(raw.length<=2048){try{if(JSON.parse(raw)?.error==='Another firewall request is in progress.')classification='api-single-request-busy';}catch{classification='unclassified-conflict';}}}finish('eof',classification);return;}
+     try{record.data=JSON.parse(raw);finish('eof','body-json');}catch{finish('eof','invalid-json');}
+    }catch{finish('eof','invalid-utf8');}return;
+   }
+   const chunk=value.value;
+   if(!(chunk instanceof Uint8Array)){finish('observer-error','unreadable-chunk');return;}
+   if(chunk.byteLength>limit-record.bytes){finish('oversize','response-byte-limit');return;}
+   if(buffer===null)buffer=new Uint8Array(limit);
+   buffer.set(chunk,record.bytes);record.bytes+=chunk.byteLength;
+  }};
+  if(!(signal instanceof AbortSignal))finish('observer-error','missing-original-signal');
+  else{signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();}
+  promise.then(response=>{
    try{
-    record.status=xhr.status;
-    if(event.type!=='load'){record.classification='transport-'+event.type;return;}
-    if(xhr.responseURL!==target){record.classification='unexpected-response-url';return;}
-    const raw=xhr.responseText;
-    if(typeof raw!=='string'||raw.length>400000||new TextEncoder().encode(raw).length>400000){record.classification='unreadable-or-oversize';return;}
-    if(xhr.status!==200){record.classification='other-http';if(xhr.status===409){record.classification='agent-or-other-conflict';if(raw.length<=2048){try{if(JSON.parse(raw)?.error==='Another firewall request is in progress.')record.classification='api-single-request-busy';}catch{record.classification='unclassified-conflict';}}}return;}
-    try{record.data=JSON.parse(raw);record.classification='load-json';}catch{record.classification='invalid-json';}
-   }catch{record.classification='unreadable-response';}
-  };
-  for(const kind of events)xhr.addEventListener(kind,settle,{once:true});
-  return result;
+    if(terminal)return;record.status=response.status;
+    if(response.url!==target){finish('observer-error','unexpected-response-url');return;}
+    const body=response.body;if(!body){finish('observer-error','missing-response-body');return;}
+    matchedBodies.set(body,state);
+    const originalGetReader=body.getReader,originalCancel=body.cancel;
+    Object.defineProperty(body,'getReader',{configurable:true,writable:true,value:function(...args){
+     let reader;try{reader=Reflect.apply(originalGetReader,this,args);}catch(error){if(this===body)state.fail('observer-error','reader-unavailable');throw error;}
+     if(this===body)wrapReader(body,reader);return reader;
+    }});
+    Object.defineProperty(body,'cancel',{configurable:true,writable:true,value:function(...args){
+     if(this===body)state.cancel('body-cancel');return Reflect.apply(originalCancel,this,args);
+    }});
+   }catch{finish('observer-error','body-observation-unavailable');}
+  },()=>finish('fetch-rejection','fetch-rejected'));
+  return promise;
  };
  Object.defineProperty(window,'__wfA1CatalogueObserve',{value:Object.freeze({
   count:()=>count,
   settled:index=>!!records[index]&&records[index].event!=='pending',
   read:index=>records[index]??null,
-  summary:()=>({count,events:records.map(({event,status,classification})=>({event,status,classification}))})
+  summary:()=>({count,events:records.map(({event,status,classification,bytes,afterEofAbort,afterEofCancel})=>({event,status,classification,bytes,afterEofAbort,afterEofCancel}))})
  }),configurable:false,writable:false});
 };
 // The exact old cookie stays only in memory. Same CA/IP/SPKI trust as the
@@ -88,10 +127,10 @@ try {
   const headers=exact();await action();const received=await headers;
   await page.waitForFunction(i=>window.__wfA1CatalogueObserve.settled(i),index,{timeout:10000});
   const record=await page.evaluate(i=>window.__wfA1CatalogueObserve.read(i),index);
-  assert.equal(record.event,'load','A1 actual XHR must load without abort/error/timeout');
-  assert.equal(record.status,received.status(),'A1 actual XHR and header status agree');
-  if(record.status!==200||record.classification!=='load-json')throw Error('A1 actual catalogue '+record.status+' '+record.classification);
-  assert.equal(await page.evaluate(()=>window.__wfA1CatalogueObserve.count()),index+1,'A1 exactly one actual XHR per click');
+  assert.ok(record.event==='eof','A1 actual reader did not complete: '+record.event+' '+record.classification);
+  assert.equal(record.status,received.status(),'A1 actual Fetch and header status agree');
+  if(record.status!==200||record.classification!=='body-json')throw Error('A1 actual catalogue '+record.status+' '+record.classification);
+  assert.equal(await page.evaluate(()=>window.__wfA1CatalogueObserve.count()),index+1,'A1 exactly one actual Fetch per click');
   assert.ok(record.data!==null&&typeof record.data==='object','A1 actual response is JSON');return record.data;
  };
  const currentAdmin=async(instance)=>{
@@ -149,7 +188,7 @@ try {
   await region.getByText('TCP 18080',{exact:true}).waitFor();await region.getByText('UDP 18082:18084',{exact:true}).waitFor();
  }
  await currentAdmin(adminInstance);
- console.log('A1 refreshed catalogue proof '+JSON.stringify({actualLoads:2,sameBodies:true,oldResultDetached:true,freshExpectedResult:true}));
+ console.log('A1 refreshed catalogue proof '+JSON.stringify({actualReaderEofs:2,sameBodies:true,oldResultDetached:true,freshExpectedResult:true}));
  assert.deepEqual(reads,[{method:'GET',hasQuery:false,hasBody:false},{method:'GET',hasQuery:false,hasBody:false}]);assert.deepEqual(mutations,[]);
  if(phase==='qualified'){
   const viewer=process.env.WF_NATIVE_VIEWER_PASSWORD;assert.ok(viewer?.length>=24);
@@ -166,4 +205,4 @@ try {
  assert.equal(hashes(),start);assert.deepEqual(live(),chains);
  vm('test',...(phase==='pending'?[]:['!']),'-e',journal);
  console.log('PASS actual installed A1 browser read-only catalogue phase '+phase+'; immutable native profile/NSS/firewall/config/journal observations and no mutation.');
-}finally{const pages=browser.contexts().flatMap(c=>c.pages());if(pages.length===1){try{console.log('A1 bounded XHR settlement '+JSON.stringify(await pages[0].evaluate(()=>window.__wfA1CatalogueObserve?.summary()??null)));}catch{console.log('A1 XHR settlement unavailable');}}console.log('A1 bounded auth counts '+JSON.stringify({loginPosts,logoutPosts}));console.log('A1 bounded endpoint timing '+JSON.stringify(trace));await browser.close();}
+}finally{const pages=browser.contexts().flatMap(c=>c.pages());if(pages.length===1){try{console.log('A1 bounded Fetch settlement '+JSON.stringify(await pages[0].evaluate(()=>window.__wfA1CatalogueObserve?.summary()??null)));}catch{console.log('A1 Fetch settlement unavailable');}}console.log('A1 bounded auth counts '+JSON.stringify({loginPosts,logoutPosts}));console.log('A1 bounded endpoint timing '+JSON.stringify(trace));await browser.close();}
