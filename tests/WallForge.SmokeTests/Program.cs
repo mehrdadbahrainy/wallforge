@@ -195,6 +195,39 @@ try
     Verify(store.GetRole("unlisted") is null, "unlisted user denied");
     File.WriteAllText(group, "wallforge-viewer:x:1989:bob\n");
     Verify(store.GetRole("alex") is null, "removed group membership revokes access immediately");
+    // The optimized authorization path must exactly match old full-inventory
+    // semantics without any cache or changes to inventory parsing.
+    string? InventoryRole(string name)
+    {
+        if (!LinuxUserNames.IsValid(name)) return null;
+        var data = store.GetInventory();
+        var user = data.Users.FirstOrDefault(u => u.UserName == name);
+        if (user is null || user.SystemAccount) return null;
+        var groups = data.Groups.Where(g => g.Gid == user.Gid || g.Members.Contains(name, StringComparer.Ordinal)).Select(g=>g.Name).ToHashSet(StringComparer.Ordinal);
+        return groups.Contains("wallforge-admin") ? "admin" : groups.Contains("wallforge-viewer") ? "viewer" : null;
+    }
+    File.WriteAllLines(passwd, new[]{
+        "alex:x:1001:1988::/home/alex:/bin/bash", "bob:x:1002:1002::/home/bob:/bin/bash", "bobby:x:1003:1003::/:/bin/sh",
+        "duplicate:x:99:1988::/:/bin/sh", "duplicate:x:1004:1988::/:/bin/sh", "later:x:invalid:1988::/:/bin/sh", "later:x:1005:1988::/:/bin/sh",
+        "nobody:x:65534:1988::/:/bin/sh", "extra:x:1006:1988::/:/bin/sh:unexpected", "viewer:x:1007:1989::/:/bin/sh", "both:x:1008:1008::/:/bin/sh"});
+    File.WriteAllLines(group,new[]{"wallforge-admin:x:1988:both,,bobby", "wallforge-viewer:x:1989:both,bob", "wallforge-admin:x:notnum:bob", "wallforge-admin:x:1999:bob:extra"});
+    foreach(var name in new[]{"alex","bob","bobby","duplicate","later","nobody","extra","viewer","both","root","unlisted","Bob"})
+        Verify(store.GetRole(name)==InventoryRole(name), "allocation-reduced role scan matches inventory semantics: "+name);
+    Verify(store.GetRole("alex")=="admin" && store.GetRole("bob")=="viewer" && store.GetRole("both")=="admin" && store.GetRole("duplicate") is null, "primary group, exact members, admin precedence and first account record preserved");
+    File.WriteAllText(group,"wallforge-viewer:x:1989:both,bob\n");
+    Verify(store.GetRole("alex") is null && store.GetRole("both")=="viewer", "streamed role scan immediately observes authorization changes");
+    File.WriteAllLines(passwd,Enumerable.Range(1,50).Select(i=>$"user{i}:x:{1000+i}:{1000+i}:Sample:/home/user{i}:/bin/bash"));
+    File.WriteAllLines(group,Enumerable.Range(1,70).Select(i=>$"group{i}:x:{1000+i}:user1,user2,user3").Append("wallforge-admin:x:1988:user50"));
+    for (var i=0;i<20;i++) { _=InventoryRole("user50"); _=store.GetRole("user50"); }
+    long MeasureRole(Func<string?> read)
+    {
+        var start=GC.GetAllocatedBytesForCurrentThread();
+        for (var i=0;i<100;i++) if (read()!="admin") throw new Exception("Role fixture changed unexpectedly");
+        return GC.GetAllocatedBytesForCurrentThread()-start;
+    }
+    var oldRoleBytes=MeasureRole(()=>InventoryRole("user50"));
+    var newRoleBytes=MeasureRole(()=>store.GetRole("user50"));
+    Verify(newRoleBytes<oldRoleBytes*0.65, $"fresh role scan allocation regression: {oldRoleBytes/100} -> {newRoleBytes/100} bytes/check (50 users, 71 groups)");
 }
 finally { Directory.Delete(temp, true); }
 var ufw = UfwInspector.Parse("Status: active\n\n[ 1] 22/tcp ALLOW IN Anywhere\n[ 2] 80/tcp DENY IN Anywhere\n");
@@ -873,6 +906,38 @@ if (OperatingSystem.IsLinux())
         Verify(process.StartInfo.FileName == "/usr/bin/sudo" && process.StartInfo.ArgumentList.SequenceEqual(new[]{"-n","/usr/local/libexec/wallforge-pam-auth"}) && !process.StartInfo.UseShellExecute, "PAM fixed command unchanged");
         return false;
     }), "PAM process start refusal denies authentication");
+    // Test-only child reads the exact stdin frame and produces one protocol
+    // status byte. No privileged helper, host credentials or account changes.
+    bool StartPamFixture(Process process, string fixedFixtureCommand)
+    {
+        process.StartInfo.FileName="/bin/sh";
+        process.StartInfo.ArgumentList.Clear();
+        process.StartInfo.ArgumentList.Add("-c");
+        process.StartInfo.ArgumentList.Add(fixedFixtureCommand);
+        return process.Start();
+    }
+    async Task PamFixtureCall(string fixedFixtureCommand="cat >/dev/null; printf 1", bool expected=true, CancellationToken token=default)
+    {
+        var result=await PamAuthenticator.AuthenticateCoreAsync("alex","test-only",token,process=>StartPamFixture(process,fixedFixtureCommand));
+        if (result!=expected) throw new Exception("PAM transport fixture result did not match expected protocol status");
+    }
+    for (var i=0;i<5;i++) await PamFixtureCall();
+    GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+    Verify(GC.TryStartNoGCRegion(64*1024*1024), "PAM stream descriptor regression can measure without GC cleanup");
+    try
+    {
+        var fdBefore=Directory.EnumerateFileSystemEntries("/proc/self/fd").Count();
+        var gcBefore=GC.CollectionCount(0);
+        for (var i=0;i<40;i++) await PamFixtureCall();
+        foreach (var reply in new[]{"0","?","11",""})
+            await PamFixtureCall("cat >/dev/null; printf '"+reply+"'",false);
+        using (var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100)))
+            await PamFixtureCall("cat >/dev/null; sleep 2",false,cancellation.Token);
+        var fdAfter=Directory.EnumerateFileSystemEntries("/proc/self/fd").Count();
+        Verify(GC.CollectionCount(0)==gcBefore && fdAfter<=fdBefore+4,
+            $"PAM child redirected descriptors bounded before GC: {fdBefore} -> {fdAfter} after 40 successful + 5 denied/malformed/cancelled calls");
+    }
+    finally { GC.EndNoGCRegion(); }
     var refused = await UfwInspector.GetStatusCoreAsync(token => UfwInspector.RunCommandCoreAsync(token, process =>
     {
         Verify(process.StartInfo.FileName == "/usr/bin/sudo" && process.StartInfo.ArgumentList.SequenceEqual(new[]{"-n","/usr/bin/timeout","--signal=TERM","--kill-after=1s","6s","/usr/sbin/ufw","status","numbered"}) && !process.StartInfo.UseShellExecute, "UFW fixed read-only command unchanged");

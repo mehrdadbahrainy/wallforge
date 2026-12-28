@@ -117,14 +117,19 @@ public sealed class PamAuthenticator : IAccountStatusVerifier
             if (!start(process)) return AccountStatus.Unavailable;
             try
             {
-                await process.StandardInput.BaseStream.WriteAsync(payload, timeout.Token);
-                await process.StandardInput.BaseStream.FlushAsync(timeout.Token);
-                process.StandardInput.Close();
+                // Accessing a redirected stream transfers its lifetime to the caller;
+                // Process.Dispose alone does not close an accessed synchronous reader.
+                // Explicit disposal keeps descriptors bounded without waiting for GC.
+                using var input = process.StandardInput;
+                using var output = process.StandardOutput;
+                await input.BaseStream.WriteAsync(payload, timeout.Token);
+                await input.BaseStream.FlushAsync(timeout.Token);
+                input.Close(); // exact EOF is part of the helper protocol
                 var answer = new byte[2];
                 var count = 0;
                 while (count < answer.Length)
                 {
-                    var n = await process.StandardOutput.BaseStream.ReadAsync(answer.AsMemory(count), timeout.Token);
+                    var n = await output.BaseStream.ReadAsync(answer.AsMemory(count), timeout.Token);
                     if (n == 0) break;
                     count += n;
                 }
