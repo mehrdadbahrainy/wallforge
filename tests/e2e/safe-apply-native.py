@@ -534,8 +534,18 @@ def single_profile_rule_acceptance(admin,baseline,admin_password):
         for saved,active in ((r,annotation),(annotation,r)):
             cid=begin(admin,saved);admin.change('confirm',cid)
             cid=edit(saved,'rule-disable');admin.change('apply',cid);admin.change('confirm',cid)
-            desired=DISABLED.read_bytes()
+            desired_before=json.loads(DISABLED.read_bytes())
+            assert len(desired_before['disabled'])==1 and desired_before['disabled'][0]['rule']==saved
             cid=begin(admin,active);admin.change('confirm',cid)
+            # A legitimate active mutation rebinds the fingerprint, and may
+            # shift the logical position. The stored identity and rule must
+            # survive; only the rejected operations must be byte-exact no-ops.
+            desired=DISABLED.read_bytes();desired_mixed=json.loads(desired)
+            assert desired_mixed['version']==desired_before['version']==1
+            assert desired_mixed['activeFingerprint']!=desired_before['activeFingerprint']
+            assert len(desired_mixed['disabled'])==1
+            for key in ('id','rule'):
+                assert desired_mixed['disabled'][0][key]==desired_before['disabled'][0][key]
             inv=admin.call('/api/host/firewall/rules')
             disabled=next(x for x in inv['rules'] if x['rule']==saved and not x['enabled'])
             assert not disabled['manageable']
@@ -1784,7 +1794,7 @@ def annotation_acceptance(admin,baseline):
     system('ufw','reload');assert snapshot()==baseline and owned()==original
     admin.change('rollback',cid)
     assert snapshot()==baseline and owned()==original and not JOURNAL.exists()
-    evidence('actual legacy pending live-only bare RETURN drift sticky; old afterimage confirm and automatic reload refused until explicit exact console preimage')
+    evidence('actual legacy pending live-only bare RETURN drift sticky; old live afterimage with durable baseline, confirm and automatic reload refused until explicit exact console preimage')
     cid=begin(admin,rule(18081))
     original_pending_after={p:p.read_bytes() for p in RULEFILES};after_hash=snapshot()
     external=['iptables','-C','ufw-user-input','-p','tcp','-s','198.18.0.2/32','--dport','18398','-j','ACCEPT']
