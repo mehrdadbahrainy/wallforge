@@ -78,6 +78,9 @@ class Backend:
     def forwarding_state(self,family,interface=None):return True
     def global_forwarding(self):return a.Backend.global_forwarding(self)
     def route_bindings(self,*rules):return a.Backend.route_bindings(self,*rules)
+    def profile_context(self):return None
+    def has_live_profiles(self):return False
+    def has_profiles(self,snapshot):return any(a.profile_rule(r) for r in snapshot['rules'])
     def has_routed_rules(self,snapshot):return any(a.route_rule(r) for r in snapshot['rules'])
     def has_live_routed_rules(self):return self.live_extra or any(a.route_rule(r) for r in self.list)
     def require_no_live_routed_rules(self):return a.Backend.require_no_live_routed_rules(self)

@@ -253,6 +253,106 @@ def application_profiles_acceptance(admin,viewer,baseline):
     assert snapshot()==baseline and live()==original_live and config()==original_config and not JOURNAL.exists() and not DISABLED.exists()
 
 
+def single_profile_rule_acceptance(admin,baseline):
+    """Actual API, native one-family tuple/tag/order, packets and durable recovery;
+    fixture changes only disposable profile/NSS files, never product topology."""
+    import select
+    assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and os.geteuid()==0
+    route='/api/host/firewall/application-profiles';profile=pathlib.Path('/etc/ufw/applications.d/wf-a2-native')
+    nss=pathlib.Path('/etc/nsswitch.conf');original_nss=nss.read_bytes()
+    assert not profile.exists() and not profile.is_symlink()
+    raw=b'[WF A2 Native TCP]\ntitle=Test\ndescription=VM only\nports=18080/tcp\n[WF A2 Native UDP]\ntitle=Test\ndescription=VM only\nports=18080/udp\n[WF A2 Native Group]\ntitle=Test\ndescription=VM only\nports=18080/tcp|18081/udp\n'
+    def live():return [system('iptables','-S').stdout,system('ip6tables','-S').stdout]
+    original_live=live();servers=[]
+    def typed(f,proto,action='allow'):
+        name='WF A2 Native '+proto.upper();cat=admin.call(route)
+        row=next(x for x in cat['items'] if x['name']==name)
+        assert row['available']
+        return dict(rule(18080,f,action),protocol=proto,applicationProfile=name,profileDefinitionSha256=row['definitionSha256'],profileSourceSha256=row['sourceSha256'])
+    def row(r,enabled=True):
+        inv=admin.call('/api/host/firewall/rules')
+        item=next(x for x in inv['rules'] if x['rule']==r and x['enabled']==enabled)
+        assert item['manageable'],item
+        return item
+    def edit(r,op,new=None):
+        inv=admin.call('/api/host/firewall/rules')
+        item=next(x for x in inv['rules'] if x['rule']==r and x['enabled']==(op!='rule-enable' and op!='rule-discard'))
+        assert item['manageable'],item
+        return admin.call(PREFIX+'preview',dict(operation=op,index=item['position'],rule=new,snapshot=inv['snapshot'],identity=item['identity']))['changeId']
+    def kernel(r):
+        f=r['family'];table='ip6tables' if f==6 else 'iptables';chain='ufw6-user-input' if f==6 else 'ufw-user-input'
+        tag="'dapp_"+r['applicationProfile'].replace(' ','%20')+"'"
+        args=[table,'-C',chain,'-p',r['protocol'],'-s',r['source'],'-d',r['destination'],'--dport','18080','-m','comment','--comment',tag,'-j',{'allow':'ACCEPT','deny':'DROP','reject':'REJECT'}[r['action']]]
+        if r['action']=='reject' and r['protocol']=='tcp':args+=['--reject-with','tcp-reset']
+        checked=system(*args,check=False);assert checked.returncode==0,(args,checked.stderr)
+        file=RULEFILES[f==6].read_text();assert file.count(' '+r['applicationProfile'].replace(' ','%20')+' - in')==1
+        assert sum('dapp_'+r['applicationProfile'].replace(' ','%20') in line for line in live()[f==6].splitlines())==1
+    udp_server="import socket,sys;s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM);s.bind((sys.argv[2],int(sys.argv[3])));print('ready',flush=True)\nwhile True:\n d,a=s.recvfrom(1024);s.sendto(d,a)"
+    udp_client="import socket,sys;s=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM);s.settimeout(2);s.sendto(b'wf-a2',(sys.argv[2],int(sys.argv[3])));assert s.recv(64)==b'wf-a2'"
+    def packet(f,proto,port=18080,expected=True):
+        if proto=='tcp':assert probe(f,port)==expected,(f,proto,port,expected)
+        else:
+            addr='198.18.0.1' if f==4 else '2001:db8:31::1'
+            result=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(socket.AF_INET if f==4 else socket.AF_INET6),addr,str(port),check=False)
+            assert (result.returncode==0)==expected,(f,proto,port,expected,result.stderr)
+    try:
+        profile.write_bytes(raw);profile.chmod(0o644)
+        edited,count=re.subn(rb'(?m)^[ \t]*services[ \t]*:[^\r\n]*',b'services: files',original_nss);assert count==1;nss.write_bytes(edited)
+        for f,addr in ((4,'198.18.0.1'),(6,'2001:db8:31::1')):
+            for port in (18080,18081):
+                server=subprocess.Popen(['python3','-u','-c',udp_server,str(socket.AF_INET if f==4 else socket.AF_INET6),addr,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(server)
+                ready,_,_=select.select([server.stdout],[],[],5);assert ready and server.stdout.readline().strip()=='ready'
+        caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']['applicationProfileSelectors']
+        print(json.dumps(dict(profileRuleDiscovery=caps,stockLive=observe_route_stock_live())),flush=True)
+        assert caps['available'] and caps['catalogSha256']==admin.call(route)['catalogSha256'],caps
+        for f in (4,6):
+            for proto in ('tcp','udp'):
+                r=typed(f,proto);packet(f,proto,expected=False)
+                stale=dict(r,profileDefinitionSha256='0'*64);admin.preview(stale,status=409)
+                cid=begin(admin,r);kernel(r);packet(f,proto);assert row(r)['rule']==r;admin.change('confirm',cid)
+                # An adjacent same-family numeric rule makes replacement non-tail.
+                adjacent=dict(rule(18081,f),protocol=proto);cid=begin(admin,adjacent);admin.change('confirm',cid)
+                packet(f,proto,18081);before=snapshot();before_live=live();position=row(r)['position']
+                changed=dict(r,action='deny' if f==4 else 'reject');cid=edit(r,'update',changed);admin.change('apply',cid)
+                kernel(changed);assert row(changed)['position']==position;packet(f,proto,expected=False);packet(f,proto,18081)
+                admin.change('rollback',cid);assert snapshot()==before and live()==before_live;kernel(r);packet(f,proto)
+                cid=edit(r,'rule-disable');admin.change('apply',cid);admin.change('confirm',cid);disabled=DISABLED.read_bytes();row(r,False);packet(f,proto,expected=False)
+                cid=edit(r,'rule-enable');admin.change('apply',cid);kernel(r);packet(f,proto);admin.change('rollback',cid)
+                assert DISABLED.read_bytes()==disabled;packet(f,proto,expected=False)
+                cid=edit(r,'rule-enable');admin.change('apply',cid);admin.change('confirm',cid);assert not DISABLED.exists();assert row(r)['position']==position
+                assert snapshot()==before and live()==before_live
+                cid=edit(adjacent,'delete');admin.change('apply',cid);admin.change('confirm',cid)
+                cid=edit(r,'delete');admin.change('apply',cid);admin.change('confirm',cid);packet(f,proto,expected=False)
+                assert snapshot()==baseline and live()==original_live
+        r=typed(4,'tcp');cid=admin.preview(r)['changeId'];profile.write_bytes(raw.replace(b'18080/tcp',b'18082/tcp',1))
+        admin.change('apply',cid,status=409);assert not JOURNAL.exists() and snapshot()==baseline and live()==original_live
+        profile.write_bytes(raw);cid=begin(admin,r);kernel(r);pending_live=live();profile.write_bytes(raw.replace(b'18080/tcp',b'18082/tcp',1))
+        admin.change('rollback',cid,status=409);assert snapshot()==baseline and live()==pending_live and json.loads(JOURNAL.read_text())['profileRecoveryOnly']
+        profile.write_bytes(raw);admin.change('confirm',cid,status=409);assert JOURNAL.exists()
+        admin.change('rollback',cid);assert not JOURNAL.exists() and snapshot()==baseline and live()==original_live
+        # Any ordinary change with an active profile requires the same reload proof.
+        cid=begin(admin,r);admin.change('confirm',cid);base_with_profile=snapshot();guarded_live=live()
+        cid=begin(admin,rule(18081));after=live();profile.write_bytes(raw.replace(b'18080/tcp',b'18082/tcp',1))
+        admin.change('rollback',cid,status=409);assert snapshot()==base_with_profile and live()==after and JOURNAL.exists()
+        profile.write_bytes(raw);admin.change('confirm',cid,status=409);admin.change('rollback',cid)
+        assert snapshot()==base_with_profile and live()==guarded_live;kernel(r)
+        cid=edit(r,'delete');admin.change('apply',cid);admin.change('confirm',cid)
+        # Independent timer must restore exact live and durable profile image.
+        cid=begin(admin,r);kernel(r);packet(4,'tcp')
+        try:
+            system('systemctl','stop','wallforge-api.service','wallforge-agent.service')
+            assert system('systemctl','is-active','wallforge-recovery.timer').stdout.strip()=='active'
+            wait_for(lambda:not JOURNAL.exists(),125);assert snapshot()==baseline and live()==original_live;packet(4,'tcp',expected=False)
+        finally:system('systemctl','start','wallforge-agent.service','wallforge-api.service')
+        assert snapshot()==baseline and live()==original_live and profile.read_bytes()==raw and nss.read_bytes()==edited
+        evidence('actual A2 single-profile IPv4/IPv6 TCP/UDP tag/tuple packets, non-tail deny/reject and exact desired/file/live rollback, sticky definition drift and independent host timer')
+    finally:
+        for server in servers:server.terminate();server.wait(timeout=5)
+        if profile.exists():profile.unlink()
+        nss.write_bytes(original_nss)
+    assert snapshot()==baseline and live()==original_live and not JOURNAL.exists() and not DISABLED.exists()
+
+
 def expanded_protocol_acceptance(admin,baseline):
     # Only disposable isolated native fixture. No framework/profile/global policy changes.
     caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
@@ -1236,6 +1336,7 @@ def setup_and_validate():
         admin.preview(None,'delete',1,status=409);assert snapshot()==before
         evidence('protected ports, protected rule and invalid input rejected without mutation')
         application_profiles_acceptance(admin,viewer,before)
+        single_profile_rule_acceptance(admin,before)
         # External UFW edits deliberately use fixed benign disposable test ports.
         # This explicit-source IPv6 projection may omit (v6) beside its port.
         system('ufw','allow','in','proto','tcp','from','2001:db8:31::2','to','::/0','port','18092')

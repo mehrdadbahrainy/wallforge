@@ -231,6 +231,35 @@ def validate_profile_catalogue(a):
         assert len([l for l in numbered.splitlines() if l.strip().startswith('[')])==2
         assert 'DENY' not in numbered and UFWBackend.get_rules_count(backend,f==6)==2
         assert len(ufw_backend.UFWBackendIptables.get_app_rules_from_system(backend,expanded[0],f==6))==2
+    # A2 accepts only one explicit numeric singleton destination component.
+    qualified=[dict(r,available=not r['reasons']) for r in rows]
+    context=a.profile_rule_bindings(dict(available=True,catalogSha256='c'*64,items=qualified))
+    assert 'WF Native Safe' not in context['profiles']
+    count=0
+    for f,src,dst in ((4,'198.18.0.2/32','198.18.0.1/32'),(6,'2001:db8:31::2/128','2001:db8:31::1/128')):
+        for name in ('WF Native Dest','WF Native Source'):
+            binding=context['profiles'][name]
+            for action in ('allow','deny','reject'):
+                expected=a.normalized_rule(dict(binding,family=f,action=action,source=src,destination=dst),{22,5443})
+                argv=[action,'in','from',src,'to',dst,'app',name]
+                assert a.Backend.commands('create',expected,None)==[argv]
+                template=UFWCommandRule(action).parse(argv).data['rule']
+                expanded=UFWBackend.get_app_rules_from_template(frontend.backend,template)
+                assert len(expanded)==1
+                r=expanded[0];r.set_v6(f==6);r.normalize()
+                backend=types.SimpleNamespace(dryrun=False,iptables='mock',ip6tables='mock',use_ipv6=lambda:True,
+                    rules=[r] if f==4 else [],rules6=[r] if f==6 else [],get_rules=lambda:[r])
+                with mock.patch.object(ufw_backend,'cmd',return_value=(0,'')):
+                    line=next(x.strip() for x in ufw_backend.UFWBackendIptables.get_status(backend,show_count=True).splitlines() if x.strip().startswith('['))
+                prefix='ufw6' if f==6 else 'ufw'
+                body=ufw_backend.UFWBackendIptables._get_rules_from_formatted(None,f'-A {prefix}-user-input '+r.format_rule()+'\n',prefix,'input')
+                entry=' '.join((r.action,r.protocol,r.dport,r.dst,r.sport,r.src,name.replace(' ','%20'),'-',r.direction))
+                assert a.tuple_candidate(f,entry,body,context['profiles'])==expected,(entry,body)
+                assert a.projection_matches(line,expected),(line,expected)
+                assert a.dry_run_matches('### RULES ###\n### tuple ### '+entry+'\n'+''.join(body)+'### END RULES ###\n',expected)
+                count+=1
+    assert count==12
+    print('PASS 12 exact installed single-component A2 profile tuple/projection/renderer variants',flush=True)
     dual=UFWCommandRule('allow').parse(['allow','in','from','198.18.0.2/32','app','WF Native Source','to','198.18.0.1/32','app','WF Native Dest']).data['rule']
     result=UFWBackend.get_app_rules_from_template(frontend.backend,dual)
     assert len(result)==1 and result[0].protocol=='udp' and result[0].dport=='18080'
