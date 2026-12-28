@@ -11,9 +11,15 @@ public sealed class LocalAccountStore
 {
     private readonly string _passwd;
     private readonly string _group;
+    private readonly Func<string, FileStream> _openRoleFile;
     public LocalAccountStore() : this("/etc/passwd", "/etc/group") { }
-    public LocalAccountStore(string passwdPath, string groupPath)
-    { _passwd = passwdPath; _group = groupPath; }
+    public LocalAccountStore(string passwdPath, string groupPath) : this(passwdPath, groupPath, OpenRoleFile) { }
+    // Internal-only fault injection for the fresh reader ownership regression.
+    // Production always uses the same fixed read-only file opening flags.
+    internal LocalAccountStore(string passwdPath, string groupPath, Func<string, FileStream> openRoleFile)
+    { _passwd = passwdPath; _group = groupPath; _openRoleFile = openRoleFile; }
+    private static FileStream OpenRoleFile(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan);
 
     public UsersSnapshot GetInventory()
     {
@@ -34,7 +40,7 @@ public sealed class LocalAccountStore
             Span<Range> userFields = stackalloc Range[8];
             int? uid = null;
             int gid = 0;
-            using (var users = new FreshLines(_passwd, scratch))
+            using (var users = new FreshLines(_openRoleFile(_passwd), scratch))
             while (users.TryRead(out var value))
             {
                 // Preserve the first valid matching record and exact full-field
@@ -49,7 +55,7 @@ public sealed class LocalAccountStore
             if (uid is null or < 1000 or 65534) return null;
             Span<Range> groupFields = stackalloc Range[5];
             bool admin = false, viewer = false;
-            using (var groups = new FreshLines(_group, scratch))
+            using (var groups = new FreshLines(_openRoleFile(_group), scratch))
             while (groups.TryRead(out var value))
             {
                 if (value.Split(groupFields, ':') != 4) continue;
@@ -80,9 +86,9 @@ public sealed class LocalAccountStore
         private ReadOnlySpan<char> remaining;
         private readonly bool buffered;
 
-        internal FreshLines(string path, Span<char> scratch)
+        internal FreshLines(FileStream opened, Span<char> scratch)
         {
-            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan);
+            stream = opened;
             reader = null!;
             remaining = default;
             buffered = false;
