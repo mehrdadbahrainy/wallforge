@@ -14,17 +14,83 @@ void Verify(bool condition, string message)
     count++;
 }
 
-var metadataNow = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-Microsoft.AspNetCore.Authentication.AuthenticationProperties Ticket(DateTimeOffset? issued, DateTimeOffset? expires) =>
-    new() { IssuedUtc = issued, ExpiresUtc = expires };
-Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", null, metadataNow) is null, "session metadata rejects missing ticket");
-Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(null, metadataNow.AddMinutes(1)), metadataNow) is null, "session metadata requires issue time");
-Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow, null), metadataNow) is null, "session metadata requires expiry");
-Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow.AddSeconds(1), metadataNow.AddMinutes(1)), metadataNow) is null, "session metadata rejects future issue");
-Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow.AddMinutes(-20), metadataNow), metadataNow) is null, "session expiry exact boundary");
-Verify(SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow, metadataNow.AddMinutes(21)), metadataNow) is null, "session lifetime cannot exceed fixed policy");
-var metadata = SessionMetadata.FromTicket("fixture", "viewer", "native", Ticket(metadataNow, metadataNow.AddMinutes(20)), metadataNow);
-Verify(metadata is not null && metadata.ExpiresAtUtc - metadata.IssuedAtUtc == TimeSpan.FromMinutes(20), "session metadata preserves fixed policy");
+// Production lease policy, exercised with a deterministic monotonic test clock.
+var leaseClock = new FixtureClock();
+var leases = new SessionRegistry(leaseClock);
+var firstLease = leases.Create("fixture")!;
+var credentials = firstLease.Principal();
+var ticket = firstLease.Ticket();
+Verify(leases.Read(credentials, null) is null && leases.Read(null, ticket) is null, "session rejects missing cookie fields");
+Verify(firstLease.Idle - firstLease.Issued == TimeSpan.FromMinutes(20) && firstLease.Absolute - firstLease.Issued == TimeSpan.FromHours(8), "idle and absolute lifetimes independent");
+Verify(firstLease.Public("viewer","native",leaseClock.GetUtcNow()).Instance != firstLease.Handle &&
+    !JsonSerializer.Serialize(firstLease.Public("viewer","native",leaseClock.GetUtcNow())).Contains(firstLease.Handle), "public continuity label never discloses cookie handle");
+var malformedTicket = firstLease.Ticket(); malformedTicket.ExpiresUtc = firstLease.Absolute.AddMinutes(1);
+Verify(leases.Read(credentials, malformedTicket) is null && leases.Read(credentials,ticket) is not null, "mismatched ticket does not revive or revoke valid lease");
+leaseClock.Advance(TimeSpan.FromMinutes(19));
+Verify(leases.Read(credentials,ticket)?.Idle == firstLease.Idle, "passive read does not slide idle deadline");
+var extended = leases.Renew(credentials,ticket)!;
+Verify(extended.Idle > firstLease.Idle && extended.Absolute == firstLease.Absolute && extended.Instance == firstLease.Instance, "renew keeps identity and original absolute expiry");
+var snapshotBefore=leases.ReadSnapshot(credentials,ticket)!.Value;
+leaseClock.Advance(TimeSpan.FromSeconds(16));
+var snapshotAfter=leases.RenewSnapshot(credentials,ticket)!.Value;
+Verify(snapshotBefore.ServerTime<snapshotAfter.ServerTime && snapshotBefore.Lease.Idle<snapshotAfter.Lease.Idle &&
+    snapshotBefore.Public("viewer","native").ServerTimeUtc==snapshotBefore.ServerTime &&
+    snapshotBefore.Public("viewer","native").ExpiresAtUtc==snapshotBefore.Lease.Idle, "lease and server time are atomic immutable observations");
+extended=snapshotAfter.Lease;
+
+var concurrent = await Task.WhenAll(Enumerable.Range(0,32).Select(_=>Task.Run(()=>leases.Renew(credentials,ticket))));
+Verify(concurrent.All(e=>e?.Idle==extended.Idle), "concurrent duplicate renewal is monotonic and throttled");
+leaseClock.Advance(TimeSpan.FromMinutes(20));
+Verify(leases.Read(credentials,ticket) is null && leases.Renew(credentials,ticket) is null, "idle boundary terminal even for renewal");
+var capped = leases.Create("fixture")!;
+for (var minute=1;minute<480;minute+=15)
+{
+    leaseClock.Advance(TimeSpan.FromMinutes(minute==1?1:15));
+    Verify(leases.Renew(capped.Principal(),capped.Ticket()) is { } e && e.Idle<=capped.Absolute, "renew bounded by absolute deadline");
+}
+leaseClock.Advance(capped.Absolute-leaseClock.GetUtcNow());
+Verify(leases.Read(capped.Principal(),capped.Ticket()) is null && leases.Renew(capped.Principal(),capped.Ticket()) is null, "absolute expiry exact boundary despite active renewal");
+var loggedOut = leases.Create("fixture")!;
+leases.Revoke(loggedOut.Principal(),loggedOut.Ticket());
+Verify(leases.Renew(loggedOut.Principal(),loggedOut.Ticket()) is null, "logout permanently revokes racing renewal");
+var existing = leases.Create("fixture")!;
+Verify(new SessionRegistry(leaseClock).Read(existing.Principal(),existing.Ticket()) is null, "restart loses every lease even with protected ticket");
+leases.RevokeUser("fixture");
+Verify(leases.Read(existing.Principal(),existing.Ticket()) is null, "account revocation is terminal");
+var capacityLeases = Enumerable.Range(0,32).Select(_=>leases.Create("fixture")).ToArray();
+Verify(capacityLeases.All(e=>e is not null)&&leases.Create("fixture") is null&&leases.Read(capacityLeases[0]!.Principal(),capacityLeases[0]!.Ticket()) is not null, "per-user bound preserves active sessions");
+leaseClock.Advance(TimeSpan.FromMinutes(20));
+Verify(leases.Create("fixture") is not null, "expired lease capacity reclaimed");
+var jumpClock=new FixtureClock();var jumpRegistry=new SessionRegistry(jumpClock);
+var jumped=jumpRegistry.Create("fixture")!;
+jumpClock.ShiftWall(TimeSpan.FromMinutes(21));
+Verify(jumpRegistry.Read(jumped.Principal(),jumped.Ticket()) is null,"UTC forward jump expires lease");
+jumpClock.ShiftWall(TimeSpan.FromMinutes(-21));
+Verify(jumpRegistry.Renew(jumped.Principal(),jumped.Ticket()) is null,"UTC return cannot revive expired lease");
+var back=jumpRegistry.Create("fixture")!;
+jumpClock.Advance(TimeSpan.FromMinutes(10));jumpClock.ShiftWall(TimeSpan.FromMinutes(-15));
+Verify(jumpRegistry.Read(back.Principal(),back.Ticket()) is null,"UTC rollback before lease observation fails closed");
+var monotonicClock=new FixtureClock();var monotonicRegistry=new SessionRegistry(monotonicClock);
+var idleByMono=monotonicRegistry.Create("fixture")!;
+monotonicClock.ShiftWall(TimeSpan.FromMinutes(5));monotonicClock.AdvanceMonotonic(TimeSpan.FromMinutes(20));
+Verify(monotonicRegistry.Renew(idleByMono.Principal(),idleByMono.Ticket()) is null,"stalled/backwards UTC cannot extend monotonic idle limit");
+var monoCap=monotonicRegistry.Create("fixture")!;
+for(int i=1;i<32;i++)
+{
+    monotonicClock.AdvanceMonotonic(TimeSpan.FromMinutes(15));
+    Verify(monotonicRegistry.Renew(monoCap.Principal(),monoCap.Ticket()) is not null,"monotonic renewal under stalled UTC before absolute cap");
+}
+monotonicClock.AdvanceMonotonic(TimeSpan.FromMinutes(15));
+Verify(monotonicRegistry.Renew(monoCap.Principal(),monoCap.Ticket()) is null,"stalled UTC cannot extend monotonic 8h absolute limit");
+
+string ProtectedCookie(IServiceProvider services,string name,int invalidMinutes=0)
+{
+    var options=services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
+    var lease=services.GetRequiredService<SessionRegistry>().Create(name)!;
+    var props=lease.Ticket();
+    if(invalidMinutes!=0)props.ExpiresUtc=lease.Issued.AddMinutes(invalidMinutes);
+    return "__Host-wallforge-session="+options.TicketDataFormat.Protect(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(lease.Principal(),props,"WallForgeCookie"));
+}
 
 if (args.Contains("--platform-coverage"))
 {
@@ -163,12 +229,9 @@ if(args.Contains("--managed-heap"))
         File.WriteAllText(passwd,string.Join('\n',Enumerable.Range(0,100).Select(i=>$"wf{i}:x:{1000+i}:{1000+i}::/home/wf{i}:/bin/bash")));
         File.WriteAllText(group,"wallforge-admin:x:1988:wf0\n"+string.Join('\n',Enumerable.Range(1,49).Select(i=>$"group{i}:x:{2000+i}:wf{i}")));
         using var rootFactory=new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
-        using var factory=rootFactory.WithWebHostBuilder(builder=>builder.ConfigureServices(services=>services.AddSingleton(new LocalAccountStore(passwd,group))).ConfigureLogging(logging=>logging.ClearProviders()));
+        using var factory=rootFactory.WithWebHostBuilder(builder=>builder.ConfigureServices(services=>{services.AddSingleton(new LocalAccountStore(passwd,group));services.AddSingleton<IAccountStatusVerifier,FixtureAccountStatus>();}).ConfigureLogging(logging=>logging.ClearProviders()));
         using var client=factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions{BaseAddress=new Uri("https://localhost"),AllowAutoRedirect=false,HandleCookies=false});
-        var options=factory.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
-        var identity=new System.Security.Claims.ClaimsIdentity(new[]{new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name,"wf0")},"WallForgeCookie");
-        var props=new Microsoft.AspNetCore.Authentication.AuthenticationProperties{IssuedUtc=DateTimeOffset.UtcNow,ExpiresUtc=DateTimeOffset.UtcNow.AddMinutes(10)};
-        client.DefaultRequestHeaders.TryAddWithoutValidation("Cookie","__Host-wallforge-session="+options.TicketDataFormat.Protect(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(new System.Security.Claims.ClaimsPrincipal(identity),props,"WallForgeCookie")));
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Cookie",ProtectedCookie(factory.Services,"wf0"));
         var routes=new[]{"/api/health","/api/auth/me","/api/host/users","/api/audit"};
         var samples=new List<(int Wave,long Retained,long Heap,long Private,long Working)>();var times=new List<double>();
         using var process=Process.GetCurrentProcess();
@@ -240,15 +303,10 @@ try
     File.WriteAllText(p,"alex:x:1001:1001::/home/alex:/bin/bash\nbob:x:1002:1002::/home/bob:/bin/bash\n");
     File.WriteAllText(g,"wallforge-admin:x:1988:alex\nwallforge-viewer:x:1989:bob\n");
     using var rootFactory=new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
-    using var factory=rootFactory.WithWebHostBuilder(builder=>builder.ConfigureServices(services=>{services.AddSingleton(new LocalAccountStore(p,g));services.AddSingleton(new DeploymentMode(true,true));services.AddSingleton(labRead);services.AddSingleton(AptCatalogueTests.Fixture());}));
+    using var factory=rootFactory.WithWebHostBuilder(builder=>builder.ConfigureServices(services=>{services.AddSingleton(new LocalAccountStore(p,g));services.AddSingleton<IAccountStatusVerifier,FixtureAccountStatus>();services.AddSingleton(new DeploymentMode(true,true));services.AddSingleton(labRead);services.AddSingleton(AptCatalogueTests.Fixture());}));
     using var dockerClient=factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions{BaseAddress=new Uri("https://localhost"),AllowAutoRedirect=false,HandleCookies=false});
-    var options=factory.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
-    string CookieFor(string name)
-    {
-        var ident=new System.Security.Claims.ClaimsIdentity(new[]{new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name,name)},"WallForgeCookie");
-        var props=new Microsoft.AspNetCore.Authentication.AuthenticationProperties{IssuedUtc=DateTimeOffset.UtcNow,ExpiresUtc=DateTimeOffset.UtcNow.AddMinutes(5)};
-        return "__Host-wallforge-session="+options.TicketDataFormat.Protect(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(new System.Security.Claims.ClaimsPrincipal(ident),props,"WallForgeCookie"));
-    }
+    var dockerCookies=new Dictionary<string,string>();
+    string CookieFor(string name) => dockerCookies.TryGetValue(name,out var cookie)?cookie:dockerCookies[name]=ProtectedCookie(factory.Services,name);
     async Task<HttpResponseMessage> DockerSend(string route,string name,HttpMethod? method=null,string? body=null,string? extraCookie=null,string? csrf=null)
     {
         using var request=new HttpRequestMessage(method??HttpMethod.Get,route);request.Headers.TryAddWithoutValidation("Cookie",CookieFor(name)+(extraCookie is null?"":"; "+extraCookie));
@@ -314,24 +372,23 @@ try
     var group = Path.Combine(fixtureDir, "group");
     File.WriteAllText(passwd, "alex:x:1001:1001::/home/alex:/bin/bash\nbob:x:1002:1002::/home/bob:/bin/bash\n");
     File.WriteAllText(group, "wallforge-admin:x:1988:alex\nwallforge-viewer:x:1989:bob\n");
+    var httpClock=new FixtureClock();
     using var baseFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
     using var host = baseFactory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
         {
         services.AddSingleton(new LocalAccountStore(passwd, group));
+        services.AddSingleton<FixtureAccountStatus>();
+        services.AddSingleton<IAccountStatusVerifier>(s=>s.GetRequiredService<FixtureAccountStatus>());
+        services.AddSingleton<TimeProvider>(httpClock);
         services.AddTransient<Microsoft.AspNetCore.Authentication.IClaimsTransformation, MissingPrimaryIdentityTransformation>();
     }));
     using var client = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
     {
         BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = false
     });
-    var options = host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
-    string Cookie(string name, int minutes = 5)
-    {
-        var identity = new System.Security.Claims.ClaimsIdentity(
-            new[] { new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, name) }, "WallForgeCookie");
-        var props = new Microsoft.AspNetCore.Authentication.AuthenticationProperties { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(minutes) };
-        return "__Host-wallforge-session=" + options.TicketDataFormat.Protect(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(new System.Security.Claims.ClaimsPrincipal(identity), props, "WallForgeCookie"));
-    }
+    var hostCookies=new Dictionary<string,string>();
+    string Cookie(string name,int invalidMinutes=0) => invalidMinutes!=0?ProtectedCookie(host.Services,name,invalidMinutes):
+        hostCookies.TryGetValue(name,out var cookie)?cookie:hostCookies[name]=ProtectedCookie(host.Services,name);
     async Task<HttpResponseMessage> Send(string path, string name, HttpMethod? method = null)
     {
         using var req = new HttpRequestMessage(method ?? HttpMethod.Get, path);
@@ -342,7 +399,7 @@ try
     {
         malformed.Headers.TryAddWithoutValidation("Cookie", Cookie("alex", 21));
         using var rejected = await client.SendAsync(malformed);
-        Verify(rejected.StatusCode == System.Net.HttpStatusCode.Unauthorized, "me rejects overlong authenticated ticket");
+        Verify(rejected.StatusCode == System.Net.HttpStatusCode.Unauthorized, "me rejects incorrect authenticated ticket lifetime");
     }
     foreach (var name in new[] { "alex", "bob" })
     {
@@ -414,6 +471,32 @@ try
     using var csrfJson = System.Text.Json.JsonDocument.Parse(await csrfResponse.Content.ReadAsStringAsync());
     var csrfToken = csrfJson.RootElement.GetProperty("token").GetString();
     var csrfCookie = csrfResponse.Headers.GetValues("Set-Cookie").First(x => x.StartsWith("__Host-wallforge-xsrf=", StringComparison.Ordinal)).Split(';')[0];
+    var sessionInstance=csrfJson.RootElement.GetProperty("instance").GetString()!;
+    using (var pre=await Send("/api/auth/me","alex"))
+    using (var before=JsonDocument.Parse(await pre.Content.ReadAsStringAsync()))
+    {
+        Verify(sessionInstance==before.RootElement.GetProperty("instance").GetString(),"authenticated CSRF metadata identifies same validated cookie lease");
+        httpClock.Advance(TimeSpan.FromMinutes(1));
+        using var noCsrf=new HttpRequestMessage(HttpMethod.Post,"/api/auth/renew");
+        noCsrf.Headers.TryAddWithoutValidation("Cookie",sessionCookie);
+        noCsrf.Content=new StringContent(JsonSerializer.Serialize(new{instance=sessionInstance}),System.Text.Encoding.UTF8,"application/json");
+        using var rejectedRenew=await client.SendAsync(noCsrf);
+        Verify(rejectedRenew.StatusCode==System.Net.HttpStatusCode.BadRequest,"renew requires CSRF");
+        using var req=new HttpRequestMessage(HttpMethod.Post,"/api/auth/renew");
+        req.Headers.TryAddWithoutValidation("Cookie",sessionCookie+"; "+csrfCookie);
+        req.Headers.Add("X-WallForge-CSRF",csrfToken!);
+        req.Content=new StringContent(JsonSerializer.Serialize(new{instance=sessionInstance}),System.Text.Encoding.UTF8,"application/json");
+        using var renewed=await client.SendAsync(req);
+        Verify(renewed.StatusCode==System.Net.HttpStatusCode.OK,"explicit authorized HTTP renewal");
+        using var after=JsonDocument.Parse(await renewed.Content.ReadAsStringAsync());
+        Verify(after.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset()>before.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset() &&
+            after.RootElement.GetProperty("absoluteExpiresAtUtc").GetDateTimeOffset()==before.RootElement.GetProperty("absoluteExpiresAtUtc").GetDateTimeOffset() &&
+            after.RootElement.GetProperty("instance").GetString()==before.RootElement.GetProperty("instance").GetString() &&
+            renewed.Headers.Contains("Set-Cookie"),"renewal extends idle only, re-protects cookie and preserves lease");
+        using var oldTicket=await Send("/api/auth/me","alex");
+        Verify(oldTicket.IsSuccessStatusCode,"same lease still works in another tab without new cookie");
+    }
+
     foreach(var serviceRoute in new[]{"/api/host/services/inventory","/api/host/services/logs?unit=ufw.service"})
     {
         using var v=await Send(serviceRoute,"bob"); Verify(v.StatusCode==System.Net.HttpStatusCode.Forbidden,"service viewer denied");
@@ -457,9 +540,97 @@ try
     using var logoutRequest = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout");
     logoutRequest.Headers.TryAddWithoutValidation("Cookie", sessionCookie + "; " + csrfCookie);
     logoutRequest.Headers.Add("X-WallForge-CSRF", csrfToken!);
+    logoutRequest.Content=new StringContent(JsonSerializer.Serialize(new{instance=sessionInstance}),System.Text.Encoding.UTF8,"application/json");
     using var logoutResponse = await client.SendAsync(logoutRequest);
     Verify(logoutResponse.StatusCode == System.Net.HttpStatusCode.NoContent, "valid authenticated logout");
     Verify(logoutResponse.Headers.GetValues("Set-Cookie").Any(x => x.StartsWith("__Host-wallforge-session=", StringComparison.Ordinal)), "logout clears session cookie");
+    using var replay=await Send("/api/auth/me","alex");
+    Verify(replay.StatusCode==System.Net.HttpStatusCode.Unauthorized,"old cookie cannot be replayed after logout");
+    hostCookies.Remove("alex");
+    var verifier=host.Services.GetRequiredService<FixtureAccountStatus>();
+    verifier.Result=AccountStatus.Unavailable;
+    using(var unavailable=await Send("/api/auth/me","alex"))
+        Verify(unavailable.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable&&unavailable.Headers.Contains("X-WallForge-Session-Unverified"),"unavailable account check denies protected access without fabricating lock");
+    verifier.Result=AccountStatus.Active;
+    using(var recovered=await Send("/api/auth/me","alex"))
+        Verify(recovered.IsSuccessStatusCode,"same lease revalidates after transient status broker failure");
+    // Explicit sign-out must still let the operator revoke this lease if the
+    // account broker fails again. The same cookie-bound CSRF is mandatory.
+    var statusCookie=Cookie("alex");
+    using var logoutCsrfRequest=new HttpRequestMessage(HttpMethod.Get,"/api/auth/csrf");
+    logoutCsrfRequest.Headers.TryAddWithoutValidation("Cookie",statusCookie);
+    using var logoutCsrfResponse=await client.SendAsync(logoutCsrfRequest);
+    using var logoutCsrfJson=JsonDocument.Parse(await logoutCsrfResponse.Content.ReadAsStringAsync());
+    var logoutCsrfCookie=logoutCsrfResponse.Headers.GetValues("Set-Cookie").First(x=>x.StartsWith("__Host-wallforge-xsrf=",StringComparison.Ordinal)).Split(';')[0];
+    var replacementInstance=logoutCsrfJson.RootElement.GetProperty("instance").GetString()!;
+    Verify(replacementInstance!=sessionInstance,"fresh replacement cookie exposes its own public continuity label");
+    using(var beforeSwap=await Send("/api/auth/me","alex"))
+    using(var replacementBefore=JsonDocument.Parse(await beforeSwap.Content.ReadAsStringAsync()))
+    {
+        foreach(var action in new[]{"renew","logout"})
+        {
+            // New cookie and its valid CSRF somehow reached an old page, whose
+            // explicit operation still carries the old displayed instance.
+            using var stale=new HttpRequestMessage(HttpMethod.Post,"/api/auth/"+action);
+            stale.Headers.TryAddWithoutValidation("Cookie",statusCookie+"; "+logoutCsrfCookie);
+            stale.Headers.Add("X-WallForge-CSRF",logoutCsrfJson.RootElement.GetProperty("token").GetString()!);
+            stale.Content=new StringContent(JsonSerializer.Serialize(new{instance=sessionInstance}),System.Text.Encoding.UTF8,"application/json");
+            using var rejected=await client.SendAsync(stale);
+            Verify(rejected.StatusCode==System.Net.HttpStatusCode.Unauthorized&&!rejected.Headers.Contains("Set-Cookie"),"older tab cannot "+action+" unseen replacement with valid replacement CSRF");
+            using var missing=new HttpRequestMessage(HttpMethod.Post,"/api/auth/"+action);
+            missing.Headers.TryAddWithoutValidation("Cookie",statusCookie+"; "+logoutCsrfCookie);
+            missing.Headers.Add("X-WallForge-CSRF",logoutCsrfJson.RootElement.GetProperty("token").GetString()!);
+            missing.Content=new StringContent("{}",System.Text.Encoding.UTF8,"application/json");
+            using var denied=await client.SendAsync(missing);
+            Verify(denied.StatusCode==System.Net.HttpStatusCode.BadRequest,"explicit "+action+" requires expected public instance");
+            using var publicOnly=new HttpRequestMessage(HttpMethod.Post,"/api/auth/"+action);
+            publicOnly.Content=new StringContent(JsonSerializer.Serialize(new{instance=replacementInstance}),System.Text.Encoding.UTF8,"application/json");
+            using var anonymous=await client.SendAsync(publicOnly);
+            Verify(anonymous.StatusCode==System.Net.HttpStatusCode.Unauthorized,"public instance cannot authenticate "+action);
+        }
+        using var afterSwap=await Send("/api/auth/me","alex");
+        using var replacementAfter=JsonDocument.Parse(await afterSwap.Content.ReadAsStringAsync());
+        Verify(afterSwap.IsSuccessStatusCode&&replacementAfter.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset()==replacementBefore.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset(),"replacement lease remains live and unchanged");
+    }
+    httpClock.Advance(TimeSpan.FromSeconds(16));
+    string renewedStatusCookie;
+    using(var renewRequest=new HttpRequestMessage(HttpMethod.Post,"/api/auth/renew"))
+    {
+        renewRequest.Headers.TryAddWithoutValidation("Cookie",statusCookie+"; "+logoutCsrfCookie);
+        renewRequest.Headers.Add("X-WallForge-CSRF",logoutCsrfJson.RootElement.GetProperty("token").GetString()!);
+        renewRequest.Content=new StringContent(JsonSerializer.Serialize(new{instance=replacementInstance}),System.Text.Encoding.UTF8,"application/json");
+        using var renewedResponse=await client.SendAsync(renewRequest);
+        Verify(renewedResponse.IsSuccessStatusCode,"second tab can receive re-protected cookie for same active lease");
+        renewedStatusCookie=renewedResponse.Headers.GetValues("Set-Cookie").First(x=>x.StartsWith("__Host-wallforge-session=",StringComparison.Ordinal)).Split(';')[0];
+        Verify(renewedStatusCookie!=statusCookie,"renewal re-protects rather than copies old cookie");
+    }
+    verifier.Result=AccountStatus.Unavailable;
+    using(var req=new HttpRequestMessage(HttpMethod.Post,"/api/auth/logout"))
+    {
+        req.Headers.TryAddWithoutValidation("Cookie",renewedStatusCookie+"; "+logoutCsrfCookie);
+        req.Headers.Add("X-WallForge-CSRF",logoutCsrfJson.RootElement.GetProperty("token").GetString()!);
+        req.Content=new StringContent(JsonSerializer.Serialize(new{instance=replacementInstance}),System.Text.Encoding.UTF8,"application/json");
+        using var signedOut=await client.SendAsync(req);
+        Verify(signedOut.StatusCode==System.Net.HttpStatusCode.NoContent,"CSRF logout revokes own valid lease even if status broker unavailable");
+    }
+    verifier.Result=AccountStatus.Active;
+    using(var oldAfter=await Send("/api/auth/me","alex"))
+        Verify(oldAfter.StatusCode==System.Net.HttpStatusCode.Unauthorized,"status recovery cannot revive other tab's old cookie");
+    using(var newAfterRequest=new HttpRequestMessage(HttpMethod.Get,"/api/auth/me"))
+    {
+        newAfterRequest.Headers.TryAddWithoutValidation("Cookie",renewedStatusCookie);
+        using var newAfter=await client.SendAsync(newAfterRequest);
+        Verify(newAfter.StatusCode==System.Net.HttpStatusCode.Unauthorized,"status recovery cannot revive logged-out re-protected cookie");
+    }
+    hostCookies.Remove("alex");
+    verifier.Result=AccountStatus.Inactive;
+    using(var locked=await Send("/api/auth/me","alex"))
+        Verify(locked.StatusCode==System.Net.HttpStatusCode.Unauthorized,"locked account revokes active lease");
+    verifier.Result=AccountStatus.Active;
+    using(var unlocked=await Send("/api/auth/me","alex"))
+        Verify(unlocked.StatusCode==System.Net.HttpStatusCode.Unauthorized,"account unlock cannot revive old lease");
+    hostCookies.Remove("alex");
+
     using var deniedLoginClient = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
     using var anonymousCsrf = await deniedLoginClient.GetAsync("/api/auth/csrf");
     using var anonymousToken = System.Text.Json.JsonDocument.Parse(await anonymousCsrf.Content.ReadAsStringAsync());
@@ -472,9 +643,29 @@ try
     File.WriteAllText(group, "wallforge-viewer:x:1989:bob\n");
     using var removed = await Send("/api/auth/me", "alex");
     Verify(removed.StatusCode == System.Net.HttpStatusCode.Unauthorized, "membership removal revokes authenticated ticket");
+    // Simulate membership removal while the asynchronous account check is in flight.
+    File.WriteAllText(group,"wallforge-admin:x:1988:alex\nwallforge-viewer:x:1989:bob\n");
+    hostCookies.Remove("alex");
+    verifier.OnCheck=()=>File.WriteAllText(group,"wallforge-viewer:x:1989:bob\n");
+    using(var during=await Send("/api/auth/me","alex"))
+        Verify(during.StatusCode==System.Net.HttpStatusCode.Unauthorized,"post-await dynamic membership re-check fails closed");
+    verifier.OnCheck=null;
+    httpClock.Advance(TimeSpan.FromMinutes(20));
+    using(var expired=await Send("/api/auth/me","bob"))
+        Verify(expired.StatusCode==System.Net.HttpStatusCode.Unauthorized,"HTTP idle deadline rejects previously registered cookie");
+    using(var renewal=await Send("/api/auth/renew","bob",HttpMethod.Post))
+        Verify(renewal.StatusCode==System.Net.HttpStatusCode.Unauthorized,"expired HTTP session cannot renew");
 }
 finally { Directory.Delete(fixtureDir, true); }
 var pam = new PamAuthenticator();
+var accountVerifier=(IAccountStatusVerifier)pam;
+Verify(await accountVerifier.CheckAsync("bad;name",CancellationToken.None)==AccountStatus.Unavailable,"account status rejects invalid names");
+using(var stoppedStatus=new CancellationTokenSource())
+{
+    stoppedStatus.Cancel();
+    Verify(await accountVerifier.CheckAsync("alex",stoppedStatus.Token)==AccountStatus.Unavailable,"cancelled status check fails closed");
+}
+
 foreach (var input in new[] { ("root", "test"), ("bad;name", "test"), ("alex", ""), ("alex", "a\0b"), ("alex", new string('é', 513)) })
     Verify(!await pam.AuthenticateAsync(input.Item1, input.Item2, CancellationToken.None), "PAM rejects invalid input");
 var missingStore = new LocalAccountStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "passwd"), "/nonexistent/group");
@@ -538,6 +729,9 @@ if (Environment.GetEnvironmentVariable("WF_REAL_PAM_TEST") == "1")
     var password = Environment.GetEnvironmentVariable("WF_TEST_PASSWORD") ?? throw new InvalidOperationException("Missing lab password");
     Verify(await pam.AuthenticateAsync("wfcoverage", password, CancellationToken.None), "real PAM accepts lab account");
     Verify(!await pam.AuthenticateAsync("wfcoverage", password + "-wrong", CancellationToken.None), "real PAM rejects wrong password");
+    Verify(await accountVerifier.CheckAsync("wfcoverage",CancellationToken.None)==AccountStatus.Active,"genuine PAM account status active");
+    Verify(await accountVerifier.CheckAsync("wf_nonexistent_test_account",CancellationToken.None)!=AccountStatus.Active,"genuine PAM status denies missing account or fails unavailable");
+
     using var realFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
     using var realClient = realFactory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
     using var tokenResponse = await realClient.GetAsync("/api/auth/csrf");
@@ -553,13 +747,22 @@ if (Environment.GetEnvironmentVariable("WF_REAL_PAM_TEST") == "1")
     using var meJson = System.Text.Json.JsonDocument.Parse(await me.Content.ReadAsStringAsync());
     Verify(meJson.RootElement.GetProperty("role").GetString() == "admin", "real account role is admin");
     var loginExpiry = loginJson.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset();
-    Verify(loginExpiry - loginJson.RootElement.GetProperty("issuedAtUtc").GetDateTimeOffset() == TimeSpan.FromMinutes(20), "real login advertises fixed maximum lifetime");
+    Verify(loginExpiry - loginJson.RootElement.GetProperty("issuedAtUtc").GetDateTimeOffset() == TimeSpan.FromMinutes(20) && loginJson.RootElement.GetProperty("absoluteExpiresAtUtc").GetDateTimeOffset() - loginJson.RootElement.GetProperty("issuedAtUtc").GetDateTimeOffset()==TimeSpan.FromHours(8), "real PAM login advertises idle and maximum lifetime");
     Verify(meJson.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset() == loginExpiry &&
         meJson.RootElement.GetProperty("issuedAtUtc").GetDateTimeOffset() == loginJson.RootElement.GetProperty("issuedAtUtc").GetDateTimeOffset(), "real me retains ticket timestamps");
     Verify(!me.Headers.Contains("Set-Cookie") && me.Headers.CacheControl?.NoStore == true, "me neither renews nor caches session");
     using var laterMe = await realClient.GetAsync("/api/auth/me");
     using var laterJson = JsonDocument.Parse(await laterMe.Content.ReadAsStringAsync());
     Verify(laterJson.RootElement.GetProperty("expiresAtUtc").GetDateTimeOffset() == loginExpiry && !laterMe.Headers.Contains("Set-Cookie"), "repeated me does not slide expiry");
+    for(var i=1;i<32;i++) Verify(realFactory.Services.GetRequiredService<SessionRegistry>().Create("wfcoverage") is not null,"bounded lease fixture created");
+    using var fullClient=realFactory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions{BaseAddress=new Uri("https://localhost")});
+    using var fullToken=await fullClient.GetAsync("/api/auth/csrf");
+    using var fullJson=JsonDocument.Parse(await fullToken.Content.ReadAsStringAsync());
+    fullClient.DefaultRequestHeaders.Add("X-WallForge-CSRF",fullJson.RootElement.GetProperty("token").GetString()!);
+    using var fullBody=new StringContent(JsonSerializer.Serialize(new{userName="wfcoverage",password}),System.Text.Encoding.UTF8,"application/json");
+    using var refused=await fullClient.PostAsync("/api/auth/login",fullBody);
+    Verify(refused.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable,"full lease registry rejects new login instead of evicting operator");
+    Verify((await realClient.GetAsync("/api/auth/me")).IsSuccessStatusCode,"operator lease survives capacity rejection");
     var snapshot = await new UfwInspector().GetStatusAsync(CancellationToken.None);
     Verify(snapshot.Available, "real UFW status read succeeds");
     Verify(snapshot.Status == "active" || snapshot.Status == "inactive", "real UFW status recognized");
@@ -749,4 +952,24 @@ sealed class MissingPrimaryIdentityTransformation : Microsoft.AspNetCore.Authent
 sealed class MissingPrimaryIdentityPrincipal(System.Security.Claims.ClaimsPrincipal principal) : System.Security.Claims.ClaimsPrincipal(principal.Identities)
 {
     public override System.Security.Principal.IIdentity? Identity => null;
+}
+
+
+sealed class FixtureClock : TimeProvider
+{
+    private readonly DateTimeOffset initial=DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    private long elapsed,wallElapsed;
+    public override DateTimeOffset GetUtcNow()=>initial.AddTicks(Interlocked.Read(ref wallElapsed));
+    public override long GetTimestamp()=>Interlocked.Read(ref elapsed);
+    public override long TimestampFrequency=>TimeSpan.TicksPerSecond;
+    public void Advance(TimeSpan amount){ AdvanceMonotonic(amount);ShiftWall(amount); }
+    public void AdvanceMonotonic(TimeSpan amount)=>Interlocked.Add(ref elapsed,amount.Ticks);
+    public void ShiftWall(TimeSpan amount)=>Interlocked.Add(ref wallElapsed,amount.Ticks);
+}
+sealed class FixtureAccountStatus : IAccountStatusVerifier
+{
+    public AccountStatus Result {get;set;}=AccountStatus.Active;
+    public Action? OnCheck {get;set;}
+    public Task<AccountStatus> CheckAsync(string username,CancellationToken cancellationToken)
+    { OnCheck?.Invoke(); return Task.FromResult(Result); }
 }

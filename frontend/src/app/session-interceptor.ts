@@ -10,7 +10,7 @@ export const sessionInterceptor: HttpInterceptorFn = (request, next) => {
   const path = request.url.split('?', 1)[0];
   if (['/api/auth/csrf', '/api/auth/login', '/api/health'].includes(path)) return next(request);
   const lifecycle = inject(SessionLifecycle);
-  const verification = path === '/api/auth/me' || path === '/api/auth/logout';
+  const verification = path === '/api/auth/me' || path === '/api/auth/logout' || path === '/api/auth/renew';
   if (!verification && (lifecycle.expireIfDue() || !lifecycle.verified())) {
     return throwError(() => new HttpErrorResponse({status: 503, statusText: 'Protected session unavailable'}));
   }
@@ -18,7 +18,7 @@ export const sessionInterceptor: HttpInterceptorFn = (request, next) => {
   const response = next(request).pipe(catchError(error => {
     if (revision === lifecycle.revision && lifecycle.session() && error instanceof HttpErrorResponse) {
       if (error.status === 401) lifecycle.end();
-      else if (!verification && error.status === 0) lifecycle.suspend();
+      else if (!verification && (error.status === 0 || error.headers.has('X-WallForge-Session-Unverified'))) lifecycle.suspend();
     }
     return throwError(() => error);
   }));

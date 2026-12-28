@@ -1,4 +1,4 @@
-import { fixtureSession, refreshFixtureClock } from './session-test-fixture.mjs';
+import { fixtureSession, refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 let authenticationFixture;
 // Actual production Angular Chromium, deterministic native inventory contract only.
 import {chromium} from 'playwright';
@@ -12,10 +12,10 @@ const browser=await chromium.launch({headless:true,...(process.env.WF_LOCAL_CHRO
 try{
  page=await browser.newPage({viewport:{width:1280,height:800}});let signed=false,state='retryable',mutation=0,legacyInstalled=false,legacyRequest=null;
  await page.route('**/api/**',route=>{const p=new URL(route.request().url()).pathname;const reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
-  if(p.endsWith('/csrf'))return reply(200,{token:'fixture'});
+  if(p.endsWith('/csrf'))return reply(200,{token:'fixture',instance:signed?authenticationFixture.instance:null});
   if(p.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture','admin','native');return reply(200,authenticationFixture);}
   if(!signed)return reply(401,{});
-  if(p.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
+  if(p.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));if(p.endsWith('/renew'))return reply(200,authenticationFixture=renewFixtureSession(authenticationFixture));
   if(p.endsWith('/services/inventory'))return reply(200,{units:[{unit:'nginx.service',boot:'enabled',load:'loaded',active:'active',sub:'running',actions:['start']}],catalog:[{package:'nginx',unit:'nginx.service',installed:state==='ready'?'(none)':'unknown',candidate:state==='ready'?'1.24.0-2':'unknown',job:state==='retryable'?['activating','success']:['inactive','success'],metadataState:state},...['ufw','openssh-server'].map(packageName=>({package:packageName,unit:packageName+'.service',installed:state==='ready'?(legacyInstalled&&packageName==='ufw'?'1.0':'(none)'):'unknown',candidate:state==='ready'?'1.0':'unknown',job:['inactive','success'],metadataState:state}))]});
   if(p.endsWith('/packages/job'))return reply(200,{jobId:null,state:'none',changes:[],startedAtUtc:null,finishedAtUtc:null,error:null});
   if(p.endsWith('/services/action')){mutation++;legacyRequest=route.request().postDataJSON();assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture');assert.deepEqual(legacyRequest,{unit:'ufw',action:'install',acknowledged:true});legacyInstalled=true;return reply(200,{accepted:true});}

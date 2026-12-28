@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {resolve,extname} from 'node:path';
-import {fixtureSession,refreshFixtureClock} from './session-test-fixture.mjs';
+import {fixtureSession,refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 import {ruleSnapshot,identity} from './firewall-fixture.mjs';
 const fixture=JSON.parse(await readFile('port-selector-fixture.json','utf8')),p0=JSON.parse(await readFile('protocol-capability-fixture.json','utf8'));
 const root=resolve('dist/wallforge/browser'),types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'};
@@ -25,8 +25,8 @@ try{
  const rowFor=(r)=>({family:r.family===4?'ipv4':'ipv6',action:r.action,protocol:r.protocol,source:r.source,destination:r.destination,sourcePort:portless(r.protocol)?null:fmt(r.sourcePorts??[]),destinationPort:portless(r.protocol)?null:fmt(r.destinationPorts??[[r.portStart,r.portEnd]]),enabled:true,manageable:true,protected:false,reason:null,raw:null,rule:r});
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname, method=route.request().method(),reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture'});if(path.endsWith('/login')){auth=true;session=fixtureSession('fixture','admin','native');return reply(200,session);}
-  if(path.endsWith('/logout')){auth=false;return route.fulfill({status:204});}if(!auth)return reply(401,{});if(path.endsWith('/me'))return reply(200,refreshFixtureClock(session));
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture',instance:auth?session.instance:null});if(path.endsWith('/login')){auth=true;session=fixtureSession('fixture','admin','native');return reply(200,session);}
+  if(path.endsWith('/logout')){auth=false;return route.fulfill({status:204});}if(!auth)return reply(401,{});if(path.endsWith('/me'))return reply(200,refreshFixtureClock(session));if(path.endsWith('/renew'))return reply(200,session=renewFixtureSession(session));
   if(path.endsWith('/firewall/rules'))return reply(200,snapshot());if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:raw(),error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});if(path.endsWith('/audit'))return reply(200,[]);
   if(path.endsWith('/pending'))return reply(200,pending?.state??{pending:false});if(path.includes('/changes/')){

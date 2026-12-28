@@ -5,7 +5,7 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: unpublished local v0.3.8 experimental UFW P2A host direction/interface candidate, actual fresh isolated Windows and native qualification passed (21/24 CI; two hosted cgroup startup blockers and historical baseline comparator red); prior v0.3.7 locally/natively verified and its superseded local lab was retired only after verified replacement; prior v0.3.6 locally verified in isolated Windows; prior v0.3.5 verified in isolated Windows and native Ubuntu; prior v0.3.4 accepted in a fresh isolated Windows lab; latest published stable remains v0.3.0. Production/public qualification remains incomplete; do not use it in production. Published versions are listed in [GitHub Releases](https://github.com/mehrdadbahrainy/wallforge/releases/latest); verify release checksums and CI evidence before use.
+> Current source: unpublished local 0.3.9 combined P2A/session draft, with the verified 0.3.8 P2A source and the independent #81 session change. Exact combined qualification pending; local 0.3.8 remains installed. Latest published stable remains v0.3.0. No production use, publication or current local replacement. [Session scope and gates](docs/SESSION_IDLE_CANDIDATE.md).
 
 ## Install on Ubuntu 24.04 LTS x86_64
 

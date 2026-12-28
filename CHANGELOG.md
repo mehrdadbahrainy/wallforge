@@ -1,5 +1,9 @@
 # Changelog
 
+## [Development — unpublished experimental 0.3.9 P2A and session candidate]
+
+- Session improvement #81: server-authoritative 20-minute idle renewal, explicit Continue above an open action dialog, 8-hour absolute cap, bounded trusted input, no passive extension, account lock/revocation, CSRF, cross-tab authoritative verification and independent rollback. Includes accepted 0.3.8 P2A; combined qualification pending. [Scope and gates](docs/SESSION_IDLE_CANDIDATE.md).
+
 ## [Locally and natively verified — unpublished experimental 0.3.8 P2A host direction and interface]
 
 - Integrated typed host inbound/outbound and exact existing interface (#75). Qualify UFW version and actual ifindex through inventory/preview/apply/confirm, typed selectors and exact generated user-input/user-output body/kernel. Outbound explicit TCP/UDP with both bounded source/destination selectors excluding all protected ports on both sides; broad/unknown/route unsupported, old inbound any-interface canonical, exact dual recovery. Mandatory installed native P0/P1/P2A browser, bounded read-only GET after rendered pending (no POST replay), original strict resource/role/package/reboot gates. Actual native P0/P1/P2A browser, IPv4/IPv6 packet/kernel, independent timer/reboot, and fresh isolated Windows 12 real packet rollback workflows, signed package/service and scope-specific UI tests passed. Exact CI 21/24: two hosted cgroup startup failures before the product and historical baseline comparator red; candidate independent strict 3/3 passed. Prior 0.3.7 remained unchanged until verified replacement, then only its exclusive local lab resources were retired as authorized. Session improvement #81 and P2B are separate. No production/public claim. [Exact acceptance and limits](docs/LOCAL_CANDIDATE_0.3.8.md).

@@ -7,7 +7,8 @@ import { SafeApplyComponent } from './safe-apply.component';
 import { SafeApplyHistoryComponent } from './safe-apply-history.component';
 import { ServiceManagementComponent } from './service-management.component';
 import { LocalInventoryComponent } from './local-inventory.component';
-import { HostOverviewComponent } from './host-overview.component';
+import { WorkspaceNavigationComponent } from './workspace-navigation.component';
+import { HostSummaryComponent } from './host-summary.component';
 import { RecentActivityComponent } from './recent-activity.component';
 
 interface Firewall { available: boolean; status: string; rules: string[]; error: string | null; }
@@ -20,7 +21,7 @@ type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services';
 @Component({
   selector: 'wf-root',
   standalone: true,
-  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostOverviewComponent],
+  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostSummaryComponent, WorkspaceNavigationComponent],
   templateUrl: './app.component.html'
 })
 export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
@@ -36,15 +37,22 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
   readonly loginPassword = signal('');
   protected csrf = '';
   @ViewChild('mainContent') private mainContent?: ElementRef<HTMLElement>;
+  @ViewChild('sessionWarning', {static:true}) private sessionWarning?: ElementRef<HTMLDialogElement>;
   private resetMainScroll = false;
 
   private readonly subscription: Subscription;
   constructor(private readonly http: HttpClient, protected readonly lifecycle: SessionLifecycle) {
     this.subscription = lifecycle.changes.subscribe(event => {
-      if (event === 'restored') { void this.refresh(); return; }
+      if (event === 'warning' || event === 'warning-cleared') {
+        const dialog = this.sessionWarning?.nativeElement;
+        if (event === 'warning' && dialog && !dialog.open) dialog.showModal();
+        else if (event === 'warning-cleared') this.dismissWarning();
+        return;
+      }
+      if (event === 'restored') { void this.restoreAccess(); return; }
       this.clearHostState();
+      this.csrf = '';
       if (event === 'ended') {
-        this.csrf = '';
         this.loginPassword.set('');
         this.error.set(lifecycle.message());
       }
@@ -55,27 +63,45 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
     return firstValueFrom(this.http.get<Session>('/api/auth/me', { withCredentials: true }).pipe(timeout({first:5000})));
   }
 
+  private async renewSession(): Promise<Session> {
+    const revision = this.lifecycle.revision, instance = this.session()?.instance;
+    if (!this.csrf) await this.ensureCsrf();
+    if (!this.csrf || revision !== this.lifecycle.revision) throw new Error();
+    return firstValueFrom(this.http.post<Session>('/api/auth/renew', {instance},
+      {headers: {'X-WallForge-CSRF': this.csrf}, withCredentials:true}).pipe(timeout({first:5000})));
+  }
   async ngOnInit(): Promise<void> {
-    this.lifecycle.start(() => this.readSession());
-    await this.ensureCsrf();
+    this.lifecycle.start(() => this.readSession(), () => this.renewSession());
     await this.checkSession();
+    if (!this.session()) await this.ensureCsrf();
     this.loading.set(false);
   }
   private async ensureCsrf(): Promise<void> {
     const revision = this.lifecycle.revision;
+    this.csrf = '';
     try {
-      const token = await firstValueFrom(this.http.get<{token: string}>('/api/auth/csrf', { withCredentials: true }));
-      if (revision === this.lifecycle.revision) this.csrf = token.token;
+      const response = await firstValueFrom(this.http.get<{token: string; instance: string | null}>('/api/auth/csrf', { withCredentials: true }).pipe(timeout({first:5000})));
+      if (revision !== this.lifecycle.revision) return;
+      const token = response?.token;
+      if (typeof token !== 'string' || !token.trim() || (this.session() && response.instance !== this.session()?.instance)) throw new Error();
+      this.csrf = token;
     } catch {
       if (revision === this.lifecycle.revision) this.error.set('Cannot connect to WallForge API over a trusted HTTPS connection.');
     }
+  }
+  private async restoreAccess(): Promise<void> {
+    const revision = this.lifecycle.revision;
+    await this.ensureCsrf();
+    if (revision !== this.lifecycle.revision) return;
+    if (!this.csrf) { this.lifecycle.suspend(); return; }
+    await this.refresh();
   }
   private async checkSession(): Promise<void> {
     try {
       const requestedAt = performance.now();
       const user = await this.readSession();
       if (!this.lifecycle.accept(user, requestedAt)) throw new Error('Invalid session metadata');
-      await this.refresh();
+      await this.restoreAccess();
     } catch {
       this.lifecycle.end();
     }
@@ -95,9 +121,8 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
       if (!this.lifecycle.accept(user, requestedAt)) throw new Error('Invalid session metadata');
       this.lifecycle.announceChange();
       this.loginPassword.set('');
-      // Antiforgery tokens are bound to authentication identity. Refresh after login.
-      await this.ensureCsrf();
-      await this.refresh();
+      // Never retain an anonymous or different-lease token after PAM login.
+      await this.restoreAccess();
     } catch (e) {
       this.loginPassword.set('');
       this.error.set(e instanceof HttpErrorResponse && e.status === 429
@@ -106,19 +131,30 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
     } finally { this.busy.set(false); }
   }
   async logout(): Promise<void> {
+    const instance = this.session()?.instance;
+    const changed = () => !!this.session() && this.session()?.instance !== instance;
+    let confirmed = false;
     try {
-      await firstValueFrom(this.http.post('/api/auth/logout', {},
+      if (!this.csrf) await this.ensureCsrf();
+      if (this.session()?.instance !== instance) return;
+      if (!this.csrf) throw new Error();
+      await firstValueFrom(this.http.post('/api/auth/logout', {instance},
         { headers: { 'X-WallForge-CSRF': this.csrf }, withCredentials: true }));
+      confirmed = true;
     } catch (e) {
+      // Never clear a newer identity because an older logout completed.
+      if (changed()) return;
       // A failed request can leave the server session valid. Do not claim sign-out.
       if (!(e instanceof HttpErrorResponse) || e.status !== 401) {
+        this.csrf = '';
         this.lifecycle.suspend();
         this.error.set('Sign out could not be confirmed. Please try again.');
         return;
       }
     }
+    if (changed()) return;
     this.lifecycle.end('');
-    this.lifecycle.announceChange();
+    if (confirmed) this.lifecycle.announceChange();
     await this.ensureCsrf();
   }
   async refresh(): Promise<void> {
@@ -154,6 +190,7 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
     this.resetMainScroll = true;
     this.currentView.set(view);
   }
+  dismissWarning(): void { this.sessionWarning?.nativeElement.close(); }
   ngAfterViewChecked(): void {
     // Reset after Angular has replaced the selected view, not against stale content.
     if (!this.resetMainScroll) return;

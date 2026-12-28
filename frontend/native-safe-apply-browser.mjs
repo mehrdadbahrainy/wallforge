@@ -187,12 +187,12 @@ try {
  await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).click();
  console.log('PASS actual installed service inventory, package catalogue and journal UI');
  const meta=await page.evaluate(async()=>{const r=await fetch('/api/auth/me');return {status:r.status,body:await r.json()};});
- assert.equal(meta.status,200);assert.equal(Date.parse(meta.body.expiresAtUtc)-Date.parse(meta.body.issuedAtUtc),20*60*1000);
+ assert.equal(meta.status,200);assert.ok(Date.parse(meta.body.expiresAtUtc)-Date.parse(meta.body.serverTimeUtc)<=20*60*1000);assert.equal(Date.parse(meta.body.absoluteExpiresAtUtc)-Date.parse(meta.body.issuedAtUtc),8*60*60*1000);
  await page.locator('.account-expiry').filter({hasText:'Expires in'}).waitFor();
  const second=await context.newPage();await second.goto(url.href);await second.getByRole('heading',{name:'Overview',exact:true}).waitFor();
  await page.getByRole('button',{name:'Sign out'}).click();await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
  await second.getByRole('heading',{name:'Secure sign in'}).waitFor({timeout:18000});
- await second.close();console.log('PASS actual installed fixed session metadata and cross-tab automatic sign out');
+ await second.close();console.log('PASS actual installed idle/absolute session metadata and cross-tab automatic sign out');
  console.log('PASS actual installed native production browser login, preview, apply, pending recovery and explicit rollback');
  await page.close();
 } catch(error) {

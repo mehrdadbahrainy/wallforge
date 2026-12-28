@@ -5,10 +5,11 @@ All user-specific routes require a `__Host-wallforge-session` HTTPS-only cookie,
 | Method | Path | Permissions | Description |
 |---|---|---|---|
 | GET | `/api/health` | public | Service health without host details |
-| GET | `/api/auth/csrf` | public, rate limited | Returns one-time antiforgery request token |
+| GET | `/api/auth/csrf` | public, rate limited | Antiforgery token; candidate v0.3.9 also returns the current validated lease’s public `instance` (or `null`) |
 | POST | `/api/auth/login` | public, rate limited + CSRF | Body `{userName,password}`; returns `{userName,role}` |
 | GET | `/api/auth/me` | authenticated | Current account and up-to-date role |
-| POST | `/api/auth/logout` | authenticated + CSRF | Terminates the session |
+| POST | `/api/auth/logout` | authenticated + CSRF | Terminates the session; candidate v0.3.9 requires `{instance}` |
+| POST | `/api/auth/renew` | authenticated + CSRF, candidate v0.3.9 | `{instance}` matching current validated lease; returns updated server metadata |
 | GET | `/api/host/firewall` | admin or viewer | UFW availability, active/inactive status, raw numbered rules |
 | GET | `/api/host/firewall/rules` | admin (candidate only) | authoritative active UFW structured rows, snapshot and identity |
 | GET | `/api/host/users` | admin or viewer | Read-only local users and groups |
@@ -41,6 +42,8 @@ POST /api/auth/login
   Content-Type: application/json
   {"userName":"alice","password":"..."}
 ```
+
+For candidate v0.3.9, `/api/auth/login` and `/api/auth/me` return `{userName,role,mode,instance,issuedAtUtc,expiresAtUtc,absoluteExpiresAtUtc,serverTimeUtc}`. After login, obtain a fresh `/api/auth/csrf` response `{token,instance}`. Only accept that token when the response's public `instance` matches the accepted session. The label is not a credential. Both `/api/auth/renew` and `/api/auth/logout` require same-origin HTTPS, the protected cookie, identity-bound CSRF, and JSON `{instance}` matching that cookie's live server lease. A stale/invalid instance cannot renew or revoke a replacement lease. Passive reads never renew; renewal is limited to 20 minutes idle and the original 8-hour maximum. Revocation/expiry/server restart invalidates the lease; unavailable status checks fail closed (503), and logout may still revoke its own live cookie-bound lease. No mutation is replayed automatically.
 
 Use same-origin HTTPS access (or a trusted local TLS reverse proxy). Avoid recording passwords in proxy logs or command history.
 

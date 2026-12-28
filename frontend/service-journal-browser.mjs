@@ -1,4 +1,4 @@
-import {fixtureSession,refreshFixtureClock} from './session-test-fixture.mjs';
+import {fixtureSession,refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 let authenticationFixture;
 // Actual production Chromium over deterministic synthetic selected journal and long inventory.
 import {chromium} from 'playwright';
@@ -17,11 +17,11 @@ try{
  const entries=unit=>Array.from({length:50},(_,i)=>({timestamp:i===0?'1798380000123456':i===1?'invalid':'1798380001000000',message:i===0?`Unique ${unit} STARTED`:i===2?'<img src=x onerror=alert(1)> '+('long-word'.repeat(100)): `${unit} fixture entry ${i}`}));
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname,method=route.request().method(),reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture'});
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture',instance:signed?authenticationFixture.instance:null});
   if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
+  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));if(path.endsWith('/renew'))return reply(200,authenticationFixture=renewFixtureSession(authenticationFixture));
   if(path.endsWith('/services/inventory'))return reply(200,{readOnly:mode==='docker-lab',units,catalog});
   if(path.endsWith('/packages/job'))return reply(200,{jobId:null,state:'none',changes:[],startedAtUtc:null,finishedAtUtc:null,error:null});
   if(path.endsWith('/services/logs')){

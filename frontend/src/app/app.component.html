@@ -1,11 +1,19 @@
+@let mode = session()?.mode;
+@let role = session()?.role;
 <div class="app-shell" [class.authenticated]="!!session()">
+    <dialog #sessionWarning class="login session-dialog" aria-labelledby="session-warning-title" (cancel)="$event.preventDefault()">
+      <h2 id="session-warning-title">Your session ends soon.</h2>
+      <p role="status">{{ lifecycle.status() }}. Unconfirmed firewall changes recover independently.</p>
+      <p>{{ lifecycle.absoluteWarning()?'Maximum session duration reached soon. Finish work, then sign in again.':'Continue to keep working.' }}</p>
+      <button type="button" class="button primary" [disabled]="lifecycle.renewing()" (click)="lifecycle.absoluteWarning()?dismissWarning():lifecycle.renew()">{{ lifecycle.absoluteWarning()?'Finish work':'Continue session' }}</button>
+    </dialog>
   <header class="topbar" [class.authenticated]="!!session()">
     <div class="header-brand">
       <img class="brand-logo" src="/brand/wallforge-horizontal-light.svg" alt="WallForge" width="182" height="71">
       <span class="header-context">Host console</span>
     </div>
     <div class="header-controls">
-      <span class="environment" [attr.data-mode]="session()?.mode ?? (session() ? 'native' : 'guest')"><span class="status-dot" aria-hidden="true"></span>{{ !session() ? 'Sign-in required' : session()?.mode === 'docker-writable-lab' ? (session()?.role === 'admin' ? 'Docker lab · isolated write' : 'Docker lab · read-only') : session()?.mode === 'docker-lab' ? 'Docker lab · read-only' : session()?.mode === 'restricted' ? 'Restricted · read-only' : session()?.role === 'admin' ? 'Native host · admin' : 'Native host · read-only' }}</span>
+      <span class="environment" [attr.data-mode]="mode ?? (session() ? 'native' : 'guest')"><span class="status-dot" aria-hidden="true"></span>{{ !session() ? 'Sign-in required' : mode === 'docker-writable-lab' ? (role === 'admin' ? 'Docker lab · isolated write' : 'Docker lab · read-only') : mode === 'docker-lab' ? 'Docker lab · read-only' : mode === 'restricted' ? 'Restricted · read-only' : role === 'admin' ? 'Native host · admin' : 'Native host · read-only' }}</span>
       @if (session(); as user) {
         <div class="account">
           <span class="account-avatar" aria-hidden="true">{{ user.userName.slice(0, 1).toUpperCase() }}</span>
@@ -22,84 +30,68 @@
     <main class="center">
       <form class="login" (ngSubmit)="login()">
         <img class="login-logo" src="/brand/wallforge-horizontal-light.svg" alt="WallForge" width="1330" height="520"><h1>Secure sign in</h1>
-        <p class="muted">Use your Ubuntu account. WallForge access requires an authorized Linux group.</p>
+        <p class="muted">Sign in with an Ubuntu account in an authorized WallForge group.</p>
         <label for="loginName">Ubuntu username</label>
         <input id="loginName" name="username" autocomplete="username" required [ngModel]="loginName()" (ngModelChange)="loginName.set($event)">
         <label for="loginPassword">Password</label>
         <input id="loginPassword" type="password" name="password" autocomplete="current-password" required [ngModel]="loginPassword()" (ngModelChange)="loginPassword.set($event)">
         <button class="button primary" type="submit" [disabled]="busy()"> {{ busy() ? 'Verifying…' : 'Sign in' }}</button>
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
-        <p class="hint">v0.3.8 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
+        <p class="hint">v0.3.9 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
       </form>
     </main>
-  } @else if (!lifecycle.verified()) {
+  } @else if (!lifecycle.verified() || !csrf) {
     <main class="center">
       <section class="login" aria-labelledby="session-locked-heading">
         <h1 id="session-locked-heading">Session verification required</h1>
-        <p role="status">{{ lifecycle.message() }}</p>
+        <p role="status">{{ lifecycle.message() || 'Request token unavailable.' }}</p>
         <button type="button" class="button primary" (click)="lifecycle.verify()" [disabled]="lifecycle.checking()">{{ lifecycle.checking() ? 'Checking…' : 'Retry session check' }}</button>
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
       </section>
     </main>
   } @else {
     <div class="workspace">
-      <nav class="sidebar" aria-label="Main navigation">
-        <p class="nav-heading">Workspace</p>
-        <button aria-label="Overview" [attr.aria-current]="currentView()==='overview' ? 'page' : null" [class.selected]="currentView()==='overview'" (click)="go('overview')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#overview"/></svg> <span>Overview</span></button>
-        <button aria-label="Firewall" [attr.aria-current]="currentView()==='firewall' ? 'page' : null" [class.selected]="currentView()==='firewall'" (click)="go('firewall')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#firewall"/></svg> <span>Firewall</span></button>
-        <button aria-label="Local users" [attr.aria-current]="currentView()==='users' ? 'page' : null" [class.selected]="currentView()==='users'" (click)="go('users')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#users"/></svg> <span>Local users</span></button>
-        @if (session()?.role === 'admin') {
-          <button aria-label="Services" [attr.aria-current]="currentView()==='services' ? 'page' : null" [class.selected]="currentView()==='services'" (click)="go('services')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#services"/></svg> <span>Services</span></button>
-          <button aria-label="Activity" [attr.aria-current]="currentView()==='activity' ? 'page' : null" [class.selected]="currentView()==='activity'" (click)="go('activity')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#activity"/></svg> <span>Activity</span></button>
-        }
-        <p class="nav-note">v0.3.8 — local candidate</p>
-      </nav>
+      @defer(on immediate){<nav wfWorkspaceNavigation class="sidebar" aria-label="Main navigation" [currentView]="currentView()" [role]="role" (navigate)="go($event)"></nav>}
+      @placeholder{<nav class="sidebar" aria-label="Main navigation"><p role="status">Loading navigation…</p></nav>}
+      @error{<nav class="sidebar" aria-label="Main navigation"><p role="alert">Navigation unavailable. Refresh to retry.</p></nav>}
       <main #mainContent class="content" tabindex="0" aria-labelledby="page-title">
         <div class="content-inner">
-        <div class="page-heading"><div><span class="eyebrow">{{(session()?.mode==='docker-lab'||session()?.mode==='docker-writable-lab')?'LOCAL DOCKER LAB':session()?.mode==='restricted'?'RESTRICTED ENVIRONMENT':'LOCAL UBUNTU HOST'}}</span>
+        <div class="page-heading"><div><span class="eyebrow">{{(mode==='docker-lab'||mode==='docker-writable-lab')?'LOCAL DOCKER LAB':mode==='restricted'?'RESTRICTED ENVIRONMENT':'LOCAL UBUNTU HOST'}}</span>
           <h1 id="page-title">{{ currentView()==='overview' ? 'Overview' : currentView()==='firewall' ? 'Firewall' : currentView()==='users' ? 'Local users' : currentView()==='services' ? 'Services' : 'Activity' }}</h1>
-          <p class="muted">{{session()?.mode==='docker-writable-lab'?'Manage only this isolated disposable Ubuntu container. The Docker host is not managed.':session()?.mode==='docker-lab'?'Inspect local container inventory in read-only mode.':session()?.mode==='restricted'?'Inspect available local data. Native administrative operations are unavailable in this environment.':currentView()==='overview'?'Current local host status and your access level.':currentView()==='firewall'?'Inspect UFW rules. Any enabled administrative change requires Safe Apply.':currentView()==='users'?'Inspect local Linux accounts and group membership.':currentView()==='services'?'Inspect systemd runtime and boot policy, selected packages and allowed operations.':'Review recent events and persistent firewall audit where available.'}}</p>
+          <p class="muted">{{mode==='docker-writable-lab'?'Manage only this disposable Ubuntu container, not the Docker host.':mode==='docker-lab'?'Inspect local container inventory; read-only.':mode==='restricted'?'Inspect local data; native administration is unavailable.':currentView()==='overview'?'Current local host status and your access level.':currentView()==='firewall'?'Inspect UFW rules; changes require Safe Apply.':currentView()==='users'?'Inspect local Linux accounts and group membership.':currentView()==='services'?'Inspect systemd runtime and boot policy, selected packages and allowed operations.':'Review recent events and available persistent firewall audit.'}}</p>
           </div>@if(currentView()!=='services'){<button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button>}</div>
-        @if (lifecycle.warning()) { <p class="notice session-warning" role="status">Your session ends soon. Sign in again when it expires. Finish or safely roll back any pending changes; unconfirmed firewall changes recover independently.</p> }
+
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
         @if (currentView()==='overview') {
-          <h2 class="section-title">Host snapshot</h2>
-          <div class="metrics">
-            <article class="tile"><small>UFW status</small><h2 [attr.data-state]="firewall()?.status ?? 'unknown'">{{ firewall()?.status ?? 'unknown' }}</h2><p>Firewall engine</p></article>
-            <article class="tile"><small>UFW rules</small><h2>{{ firewall()?.rules?.length ?? '—' }}</h2><p>Numbered rules</p></article>
-            <article class="tile"><small>Local users</small><h2>{{ inventory()?.users?.length ?? '—' }}</h2><p>Including system accounts</p></article>
-            <article class="tile"><small>Account role</small><h2>{{ session()?.role }}</h2><p>Linux group access</p></article>
-          </div>
-          @defer (on immediate) {<wf-host-overview />}
+          @defer (on immediate) {<wf-host-summary [firewallStatus]="firewall()?.status??'unknown'" [ruleCount]="firewall()?.rules?.length??'—'" [userCount]="inventory()?.users?.length??'—'" [role]="session()!.role" [mode]="session()!.mode" />}
           @placeholder {<p class="state-message" role="status">Loading system information…</p>}
-          @error {<p class="alert" role="alert">System information interface could not be loaded.</p>}
-          <div class="notice"><strong>{{session()?.mode==='docker-lab'?'Docker lab — read-only':session()?.mode==='restricted'?'Restricted — read-only':session()?.role==='admin'?'Firewall Safe Apply':'Read-only mode'}}</strong><p>{{session()?.mode==='docker-lab'||session()?.mode==='restricted'?'Native mutation and recovery agents are unavailable here. No host service or firewall changes are supported.':'Firewall changes require administrator approval and timed rollback. Linux users, groups, SSH keys and sudo permissions are read-only.'}}</p></div>
+          @error {<p class="alert" role="alert">System information interface could not be loaded. Refresh to retry.</p>}
         }
         @if (currentView()==='firewall') {
-          <wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [firewallAvailable]="firewall()?.available??false" [firewallError]="firewall()?.error??null" [readOnly]="session()?.role!=='admin'||session()?.mode==='docker-lab'||session()?.mode==='restricted'" [token]="csrf" [actor]="session()!.userName" (changed)="refresh()" />
+          <wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [firewallAvailable]="firewall()?.available??false" [firewallError]="firewall()?.error??null" [readOnly]="role!=='admin'||mode==='docker-lab'||mode==='restricted'" [token]="csrf" [actor]="session()!.userName" (changed)="refresh()" />
         }
         @if (currentView()==='users') {
           @defer (on immediate) {<wf-local-inventory [inventory]="inventory()" />}
           @placeholder {<p class="state-message" role="status">Loading local account interface…</p>}
           @error {<p class="alert" role="alert">Account interface could not be loaded. Refresh the page to retry.</p>}
         }
-        @if(currentView()==='services' && session()?.role==='admin'){
-          @defer (on immediate) {<wf-service-management [token]="csrf" [deploymentMode]="session()?.mode??'native'" />}
+        @if(currentView()==='services' && role==='admin'){
+          @defer (on immediate) {<wf-service-management [token]="csrf" [deploymentMode]="mode??'native'" />}
           @placeholder {<p class="state-message" role="status">Loading service interface…</p>}
           @error {<p class="alert" role="alert">Service interface could not be loaded. Refresh the page before retrying.</p>}
         }
-        @if (currentView()==='activity' && session()?.role==='admin') {
+        @if (currentView()==='activity' && role==='admin') {
           @defer (on immediate) {<wf-recent-activity [events]="events()" />}
           @placeholder {<p class="state-message" role="status">Loading recent event interface…</p>}
           @error {<p class="alert" role="alert">Recent event interface could not be loaded. Refresh the page to retry.</p>}
-          @if(session()?.mode==='docker-lab'||session()?.mode==='restricted'){<p class="notice">Persistent firewall audit unavailable in this read-only environment.</p>}
+          @if(mode==='docker-lab'||mode==='restricted'){<p class="notice">Persistent firewall audit unavailable in this read-only environment.</p>}
           @else {
             @defer (on immediate) {<wf-safe-apply-history />}
             @placeholder {<p class="state-message" role="status">Loading persistent firewall audit…</p>}
             @error {<p class="alert" role="alert">Firewall audit interface could not be loaded. Refresh the page to retry.</p>}
           }
         }
-        <footer>WallForge v0.3.8 — local candidate · Open source · Safety-first server management</footer>
+        <footer>WallForge v0.3.9 — local candidate · Open source · Safety-first server management</footer>
         </div>
       </main>
     </div>

@@ -1,4 +1,4 @@
-import {fixtureSession,refreshFixtureClock} from './session-test-fixture.mjs';
+import {fixtureSession,refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 let authenticationFixture;
 // Actual production Chromium over an authoritative synthetic server contract.
 import {chromium} from 'playwright';import assert from 'node:assert/strict';
@@ -13,11 +13,11 @@ try{
  const raw=base.map(r=>r.raw??`[ ${r.position}] ${r.destinationPort}/tcp ALLOW IN Anywhere`);
  const id='a'.repeat(48);const pendingState=()=>pending?{pending:true,changeId:id,actor:'fixture',deadlineUtc:deadline,protectedPorts:[22,5443],before:raw.slice(0,51),after:raw}:{pending:false};
  await page.route('**/api/**',async route=>{const url=new URL(route.request().url()),path=url.pathname,method=route.request().method(),body=()=>route.request().postDataJSON();const reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture'});
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture',instance:signed?authenticationFixture.instance:null});
   if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
+  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));if(path.endsWith('/renew'))return reply(200,authenticationFixture=renewFixtureSession(authenticationFixture));
   if(path.endsWith('/firewall/rules')){assert.equal(method,'GET');return mode==='native'&&role==='admin'?reply(200,snapshot()):reply(403,{error:'Structured rules unavailable in this read-only mode'});}
   if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:raw,error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});if(path.endsWith('/audit'))return reply(200,[]);

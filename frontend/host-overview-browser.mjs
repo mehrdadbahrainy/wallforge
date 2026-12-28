@@ -1,4 +1,4 @@
-import {fixtureSession,refreshFixtureClock} from './session-test-fixture.mjs';
+import {fixtureSession,refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 let authenticationFixture;
 // Synthetic HTTP contract, actual built Chromium UI. No credentials or host mutations.
 import { chromium } from 'playwright';
@@ -24,11 +24,11 @@ try {
  await page.route('**/api/**',async route=>{
   const p=new URL(route.request().url()).pathname;
   const reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
-  if(p.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
+  if(p.endsWith('/csrf'))return reply(200,{token:'fixture-token',instance:signed?authenticationFixture.instance:null});
   if(p.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture-user',role,'docker-writable-lab');return reply(200,authenticationFixture);}
   if(p.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(p.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
+  if(p.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));if(p.endsWith('/renew'))return reply(200,authenticationFixture=renewFixtureSession(authenticationFixture));
   if(p.endsWith('/overview')){calls++;return failed?reply(503,{}):reply(200,{
     scope,hostName:scope==='native'?'ubuntu-test':null,osName:'Ubuntu 24.04 LTS',osVersion:'24.04',kernel:'6.8.0',architecture:'X64',cgroup:'v2',uptimeSeconds:90060,
     cpu:{logicalCpus:4,quotaCores:null,quotaState:'unlimited',usedCores:0.2},

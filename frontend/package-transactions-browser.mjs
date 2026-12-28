@@ -1,4 +1,4 @@
-import { fixtureSession, refreshFixtureClock } from './session-test-fixture.mjs';
+import { fixtureSession, refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 let authenticationFixture;
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -37,11 +37,11 @@ try{
   try{
   if(key&&stressReads)await new Promise(r=>setTimeout(r,80));
   if(key&&readBusy[key]>0){readBusy[key]--;return await reply(409,{error:'Another firewall request is in progress.'});}
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
+  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token',instance:signed?authenticationFixture.instance:null});
   if(path.endsWith('/login')){signed=true;authenticationFixture=fixtureSession('fixture',role,mode);return reply(200,authenticationFixture);}
   if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
   if(!signed)return reply(401,{});
-  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
+  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));if(path.endsWith('/renew'))return reply(200,authenticationFixture=renewFixtureSession(authenticationFixture));
   if(path.endsWith('/firewall'))return reply(200,{available:true,status:'active',rules:[],error:null});
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});
   if(path.endsWith('/audit'))return reply(200,[]);

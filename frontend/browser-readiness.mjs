@@ -1,4 +1,4 @@
-import { fixtureSession, refreshFixtureClock } from './session-test-fixture.mjs';
+import { fixtureSession, refreshFixtureClock,renewFixtureSession} from './session-test-fixture.mjs';
 let authenticationFixture;
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
@@ -27,11 +27,11 @@ try {
     await page.route('**/api/**',async route=>{
       const path=new URL(route.request().url()).pathname;
       const reply=(status,json)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
-      if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token'});
+      if(path.endsWith('/csrf'))return reply(200,{token:'fixture-token',instance:signed?authenticationFixture.instance:null});
       if(path.endsWith('/login')){if(deny)return reply(401,{});signed=true;authenticationFixture=fixtureSession('fixture',role,'native');return reply(200,authenticationFixture);}
       if(path.endsWith('/logout')){signed=false;return route.fulfill({status:204});}
       if(!signed)return reply(401,{});
-      if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));
+      if(path.endsWith('/me'))return reply(200,refreshFixtureClock(authenticationFixture));if(path.endsWith('/renew'))return reply(200,authenticationFixture=renewFixtureSession(authenticationFixture));
       if(path.endsWith('/firewall/rules'))return reply(200,ruleSnapshot(mode==='active'?[ruleRow(1,{family:6,port:443,raw:'443/tcp (v6)'})]:[]));
       if(path.endsWith('/firewall'))return reply(200,{available:mode!=='unavailable',status:mode,rules:mode==='active'?['443/tcp (v6)']:[],error:mode==='unavailable'?'Test unavailable':null});
       if(path.endsWith('/users'))return reply(200,{users:[{userName:'fixture',uid:1001,gid:1001,home:'/home/fixture',shell:'/bin/bash',systemAccount:false},{userName:'daemon',uid:1,gid:1,home:'/usr/sbin',shell:'/usr/sbin/nologin',systemAccount:true},...Array.from({length:70},(_,i)=>({userName:'fixture-user-'+i,uid:3000+i,gid:3000+i,home:'/home/fixture-user-'+i+'/some-long-directory',shell:'/usr/sbin/nologin',systemAccount:false}))],groups:[{name:'fixture',gid:1001,members:['fixture']},{name:'empty',gid:1002,members:[]},...Array.from({length:50},(_,i)=>({name:'group'+i,gid:2000+i,members:['fixture']}))]});

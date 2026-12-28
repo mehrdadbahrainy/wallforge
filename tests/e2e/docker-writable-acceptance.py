@@ -23,7 +23,7 @@ boot=agent.docker_boot_id()
 def status():return system('ufw','status').stdout.splitlines()[0]
 def health():
     value=Client().call('/api/health')
-    assert value['status']=='ok' and value['version']=='0.3.8' and value['channel']=='local-candidate',value
+    assert value['status']=='ok' and value['version']=='0.3.9' and value['channel']=='local-candidate',value
     return value
 if sys.argv[1:]==['post-restart']:
     # Boot restores files before UFW; API health may precede the agent's final live
@@ -231,6 +231,7 @@ while True:
         time.sleep(1)
 assert boot==agent.docker_boot_id(), 'Agent restart must retain container boot identity'
 evidence('independent timed UFW recovery with API and agent stopped; shared boot identity verified')
+admin.call('/api/auth/me',status=401);evidence('API restart invalidates prior Docker lab session')
 admin=Client();admin.login('wf-writable-reboot-admin','admin')
 changes('create',rule(18082))
 admin.row_change('rule-disable',18082);assert snapshot()==before
