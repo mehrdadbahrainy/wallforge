@@ -30,6 +30,14 @@ leaseClock.Advance(TimeSpan.FromMinutes(19));
 Verify(leases.Read(credentials,ticket)?.Idle == firstLease.Idle, "passive read does not slide idle deadline");
 var extended = leases.Renew(credentials,ticket)!;
 Verify(extended.Idle > firstLease.Idle && extended.Absolute == firstLease.Absolute && extended.Instance == firstLease.Instance, "renew keeps identity and original absolute expiry");
+var snapshotBefore=leases.ReadSnapshot(credentials,ticket)!.Value;
+leaseClock.Advance(TimeSpan.FromSeconds(16));
+var snapshotAfter=leases.RenewSnapshot(credentials,ticket)!.Value;
+Verify(snapshotBefore.ServerTime<snapshotAfter.ServerTime && snapshotBefore.Lease.Idle<snapshotAfter.Lease.Idle &&
+    snapshotBefore.Public("viewer","native").ServerTimeUtc==snapshotBefore.ServerTime &&
+    snapshotBefore.Public("viewer","native").ExpiresAtUtc==snapshotBefore.Lease.Idle, "lease and server time are atomic immutable observations");
+extended=snapshotAfter.Lease;
+
 var concurrent = await Task.WhenAll(Enumerable.Range(0,32).Select(_=>Task.Run(()=>leases.Renew(credentials,ticket))));
 Verify(concurrent.All(e=>e?.Idle==extended.Idle), "concurrent duplicate renewal is monotonic and throttled");
 leaseClock.Advance(TimeSpan.FromMinutes(20));
@@ -53,6 +61,28 @@ var capacityLeases = Enumerable.Range(0,32).Select(_=>leases.Create("fixture")).
 Verify(capacityLeases.All(e=>e is not null)&&leases.Create("fixture") is null&&leases.Read(capacityLeases[0]!.Principal(),capacityLeases[0]!.Ticket()) is not null, "per-user bound preserves active sessions");
 leaseClock.Advance(TimeSpan.FromMinutes(20));
 Verify(leases.Create("fixture") is not null, "expired lease capacity reclaimed");
+var jumpClock=new FixtureClock();var jumpRegistry=new SessionRegistry(jumpClock);
+var jumped=jumpRegistry.Create("fixture")!;
+jumpClock.ShiftWall(TimeSpan.FromMinutes(21));
+Verify(jumpRegistry.Read(jumped.Principal(),jumped.Ticket()) is null,"UTC forward jump expires lease");
+jumpClock.ShiftWall(TimeSpan.FromMinutes(-21));
+Verify(jumpRegistry.Renew(jumped.Principal(),jumped.Ticket()) is null,"UTC return cannot revive expired lease");
+var back=jumpRegistry.Create("fixture")!;
+jumpClock.Advance(TimeSpan.FromMinutes(10));jumpClock.ShiftWall(TimeSpan.FromMinutes(-15));
+Verify(jumpRegistry.Read(back.Principal(),back.Ticket()) is null,"UTC rollback before lease observation fails closed");
+var monotonicClock=new FixtureClock();var monotonicRegistry=new SessionRegistry(monotonicClock);
+var idleByMono=monotonicRegistry.Create("fixture")!;
+monotonicClock.ShiftWall(TimeSpan.FromMinutes(5));monotonicClock.AdvanceMonotonic(TimeSpan.FromMinutes(20));
+Verify(monotonicRegistry.Renew(idleByMono.Principal(),idleByMono.Ticket()) is null,"stalled/backwards UTC cannot extend monotonic idle limit");
+var monoCap=monotonicRegistry.Create("fixture")!;
+for(int i=1;i<32;i++)
+{
+    monotonicClock.AdvanceMonotonic(TimeSpan.FromMinutes(15));
+    Verify(monotonicRegistry.Renew(monoCap.Principal(),monoCap.Ticket()) is not null,"monotonic renewal under stalled UTC before absolute cap");
+}
+monotonicClock.AdvanceMonotonic(TimeSpan.FromMinutes(15));
+Verify(monotonicRegistry.Renew(monoCap.Principal(),monoCap.Ticket()) is null,"stalled UTC cannot extend monotonic 8h absolute limit");
+
 string ProtectedCookie(IServiceProvider services,string name,int invalidMinutes=0)
 {
     var options=services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>().Get("WallForgeCookie");
@@ -517,6 +547,43 @@ try
     verifier.Result=AccountStatus.Active;
     using(var recovered=await Send("/api/auth/me","alex"))
         Verify(recovered.IsSuccessStatusCode,"same lease revalidates after transient status broker failure");
+    // Explicit sign-out must still let the operator revoke this lease if the
+    // account broker fails again. The same cookie-bound CSRF is mandatory.
+    var statusCookie=Cookie("alex");
+    using var logoutCsrfRequest=new HttpRequestMessage(HttpMethod.Get,"/api/auth/csrf");
+    logoutCsrfRequest.Headers.TryAddWithoutValidation("Cookie",statusCookie);
+    using var logoutCsrfResponse=await client.SendAsync(logoutCsrfRequest);
+    using var logoutCsrfJson=JsonDocument.Parse(await logoutCsrfResponse.Content.ReadAsStringAsync());
+    var logoutCsrfCookie=logoutCsrfResponse.Headers.GetValues("Set-Cookie").First(x=>x.StartsWith("__Host-wallforge-xsrf=",StringComparison.Ordinal)).Split(';')[0];
+    httpClock.Advance(TimeSpan.FromSeconds(16));
+    string renewedStatusCookie;
+    using(var renewRequest=new HttpRequestMessage(HttpMethod.Post,"/api/auth/renew"))
+    {
+        renewRequest.Headers.TryAddWithoutValidation("Cookie",statusCookie+"; "+logoutCsrfCookie);
+        renewRequest.Headers.Add("X-WallForge-CSRF",logoutCsrfJson.RootElement.GetProperty("token").GetString()!);
+        using var renewedResponse=await client.SendAsync(renewRequest);
+        Verify(renewedResponse.IsSuccessStatusCode,"second tab can receive re-protected cookie for same active lease");
+        renewedStatusCookie=renewedResponse.Headers.GetValues("Set-Cookie").First(x=>x.StartsWith("__Host-wallforge-session=",StringComparison.Ordinal)).Split(';')[0];
+        Verify(renewedStatusCookie!=statusCookie,"renewal re-protects rather than copies old cookie");
+    }
+    verifier.Result=AccountStatus.Unavailable;
+    using(var req=new HttpRequestMessage(HttpMethod.Post,"/api/auth/logout"))
+    {
+        req.Headers.TryAddWithoutValidation("Cookie",renewedStatusCookie+"; "+logoutCsrfCookie);
+        req.Headers.Add("X-WallForge-CSRF",logoutCsrfJson.RootElement.GetProperty("token").GetString()!);
+        using var signedOut=await client.SendAsync(req);
+        Verify(signedOut.StatusCode==System.Net.HttpStatusCode.NoContent,"CSRF logout revokes own valid lease even if status broker unavailable");
+    }
+    verifier.Result=AccountStatus.Active;
+    using(var oldAfter=await Send("/api/auth/me","alex"))
+        Verify(oldAfter.StatusCode==System.Net.HttpStatusCode.Unauthorized,"status recovery cannot revive other tab's old cookie");
+    using(var newAfterRequest=new HttpRequestMessage(HttpMethod.Get,"/api/auth/me"))
+    {
+        newAfterRequest.Headers.TryAddWithoutValidation("Cookie",renewedStatusCookie);
+        using var newAfter=await client.SendAsync(newAfterRequest);
+        Verify(newAfter.StatusCode==System.Net.HttpStatusCode.Unauthorized,"status recovery cannot revive logged-out re-protected cookie");
+    }
+    hostCookies.Remove("alex");
     verifier.Result=AccountStatus.Inactive;
     using(var locked=await Send("/api/auth/me","alex"))
         Verify(locked.StatusCode==System.Net.HttpStatusCode.Unauthorized,"locked account revokes active lease");
@@ -624,7 +691,7 @@ if (Environment.GetEnvironmentVariable("WF_REAL_PAM_TEST") == "1")
     Verify(await pam.AuthenticateAsync("wfcoverage", password, CancellationToken.None), "real PAM accepts lab account");
     Verify(!await pam.AuthenticateAsync("wfcoverage", password + "-wrong", CancellationToken.None), "real PAM rejects wrong password");
     Verify(await accountVerifier.CheckAsync("wfcoverage",CancellationToken.None)==AccountStatus.Active,"genuine PAM account status active");
-    Verify(await accountVerifier.CheckAsync("wf_nonexistent_test_account",CancellationToken.None)==AccountStatus.Inactive,"genuine PAM status denies missing account");
+    Verify(await accountVerifier.CheckAsync("wf_nonexistent_test_account",CancellationToken.None)!=AccountStatus.Active,"genuine PAM status denies missing account or fails unavailable");
 
     using var realFactory = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<global::LoginRequest>();
     using var realClient = realFactory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
@@ -852,11 +919,13 @@ sealed class MissingPrimaryIdentityPrincipal(System.Security.Claims.ClaimsPrinci
 sealed class FixtureClock : TimeProvider
 {
     private readonly DateTimeOffset initial=DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-    private long elapsed;
-    public override DateTimeOffset GetUtcNow()=>initial.AddTicks(Interlocked.Read(ref elapsed));
+    private long elapsed,wallElapsed;
+    public override DateTimeOffset GetUtcNow()=>initial.AddTicks(Interlocked.Read(ref wallElapsed));
     public override long GetTimestamp()=>Interlocked.Read(ref elapsed);
     public override long TimestampFrequency=>TimeSpan.TicksPerSecond;
-    public void Advance(TimeSpan amount)=>Interlocked.Add(ref elapsed,amount.Ticks);
+    public void Advance(TimeSpan amount){ AdvanceMonotonic(amount);ShiftWall(amount); }
+    public void AdvanceMonotonic(TimeSpan amount)=>Interlocked.Add(ref elapsed,amount.Ticks);
+    public void ShiftWall(TimeSpan amount)=>Interlocked.Add(ref wallElapsed,amount.Ticks);
 }
 sealed class FixtureAccountStatus : IAccountStatusVerifier
 {

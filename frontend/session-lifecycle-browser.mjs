@@ -14,16 +14,19 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=await chromium.launch({headless:true,...(process.env.WF_LOCAL_CHROMIUM?{executablePath:process.env.WF_LOCAL_CHROMIUM}:{})});
 try{
  const ctx=await browser.newContext();
- let signed=false,session,remaining=4000,denyHost=false,offlineHost=false,forbidHost=false,loginCount=0,logoutCount=0,renewCount=0,mutationCount=0;
+ let signed=false,session,remaining=4000,denyHost=false,offlineHost=false,forbidHost=false,loginCount=0,logoutCount=0,renewCount=0,mutationCount=0,holdMe=false,held=null,badAuthCsrf=false;
  const url='http://127.0.0.1:'+server.address().port;
  await ctx.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   const reply=(status,data)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
-  if(path.endsWith('/csrf'))return reply(200,{token:'fixture-only'});
-  if(path.endsWith('/login')){loginCount++;signed=true;session=fixtureSession('fixture','admin','native',remaining);return reply(200,session);}
-  if(path.endsWith('/logout')){logoutCount++;signed=false;return route.fulfill({status:204});}
+  if(path.endsWith('/csrf'))return signed&&badAuthCsrf?reply(503,{}):reply(200,{token:signed?'fixture-only':'anonymous-fixture'});
+  if(path.endsWith('/login')){assert.equal(route.request().headers()['x-wallforge-csrf'],signed?'fixture-only':'anonymous-fixture');loginCount++;signed=true;session=fixtureSession('fixture','admin','native',remaining);return reply(200,session);}
+  if(path.endsWith('/logout')){assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-only');logoutCount++;signed=false;return route.fulfill({status:204});}
   if(!signed||Date.now()>=Date.parse(session.expiresAtUtc))return reply(401,{});
-  if(path.endsWith('/me'))return reply(200,refreshFixtureClock(session));
+  if(path.endsWith('/me')){
+    if(holdMe&&route.request().frame().page()===page){holdMe=false;held={route,old:refreshFixtureClock(session)};return;}
+    return reply(200,refreshFixtureClock(session));
+  }
   if(path.endsWith('/renew')){assert.equal(route.request().method(),'POST');assert.equal(route.request().headers()['x-wallforge-csrf'],'fixture-only');renewCount++;return reply(200,session=renewFixtureSession(session));}
   if(denyHost)return reply(401,{});
   if(offlineHost)return route.abort();
@@ -45,7 +48,7 @@ try{
  await page.getByRole('heading',{name:'Secure sign in'}).waitFor({timeout:10000});
  assert.equal(await page.locator('.workspace').count(),0);
  assert.equal(loginCount,1);assert.equal(renewCount,0);console.log('PASS announced deadline automatically returns to login without reload/renewal');
- remaining=130000;await login(page);
+ remaining=136000;await login(page);
  const another=await ctx.newPage();await another.goto(url);await another.getByRole('heading',{name:'Overview',exact:true}).waitFor();
  const open=async(p,port)=>{
   await p.getByRole('button',{name:'Firewall',exact:true}).click();
@@ -56,16 +59,21 @@ try{
   return dialog;
  };
  const form=await open(page,'18011'),otherForm=await open(another,'18012');
- await page.bringToFront();
+ holdMe=true;await page.bringToFront();
  const warning=page.getByRole('dialog',{name:'Your session ends soon.'});
- await warning.waitFor({timeout:20000});
+ await warning.waitFor({timeout:25000});
  assert.ok(await warning.evaluate(d=>d.matches(':modal')));
  await another.bringToFront();
  await another.getByRole('dialog',{name:'Your session ends soon.'}).waitFor({timeout:15000});
  assert.ok(await another.locator('dialog.session-dialog').evaluate(d=>d.matches(':modal')));
  await page.bringToFront();
+ assert.ok(held,'Periodic /me must actually be in flight before Continue');
  await warning.getByRole('button',{name:'Continue session'}).click();
  await warning.waitFor({state:'hidden'});
+ // Exaggerate the old GET/new-clock race; the stale shorter lease observation
+ // must never clear the current populated dialog or extend its deadline.
+ await held.route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(refreshFixtureClock(held.old))});
+ await new Promise(r=>setTimeout(r,150));
  await another.getByRole('dialog',{name:'Your session ends soon.'}).waitFor({state:'hidden',timeout:10000});
  for(const [dialog,port] of [[form,'18011'],[otherForm,'18012']]){
    assert.ok(await dialog.evaluate(d=>d.matches(':modal')));
@@ -74,7 +82,7 @@ try{
  }
  assert.equal(renewCount,1);assert.equal(mutationCount,0);
  await form.getByRole('button',{name:'Cancel editing'}).click();await another.close();
- console.log('PASS warning is native top layer; Continue preserves both local and cross-tab unapplied drafts without mutation');
+ console.log('PASS warning is native top layer; Continue preserves local and cross-tab unapplied drafts despite delayed shorter GET, no mutation');
  // Give the real client throttle time to elapse, observing passive polling.
  await new Promise(r=>setTimeout(r,31000));
  assert.equal(renewCount,1);
@@ -106,5 +114,26 @@ try{
  await second.getByRole('heading',{name:'Secure sign in'}).waitFor({timeout:6000});
  assert.equal(logoutCount,1); assert.equal(loginCount,3);
  console.log('PASS API 401 and multi-tab logout clear protected view; no login or logout replay');
+ await second.close();
+ // Fresh login is successful, but the post-login identity-bound CSRF read is
+ // unavailable. No old anonymous token may be reused and controls stay locked.
+ badAuthCsrf=true;remaining=130000;
+ await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
+ await page.locator('#loginName').fill('fixture');await page.locator('#loginPassword').fill('test-only');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ await page.getByRole('heading',{name:'Session verification required'}).waitFor();
+ assert.equal(await page.locator('.workspace').count(),0);assert.equal(renewCount,2);
+ badAuthCsrf=false;
+ await page.getByRole('button',{name:'Retry session check'}).click();
+ await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+ const recoveredWarning=page.getByRole('dialog',{name:'Your session ends soon.'});
+ await recoveredWarning.waitFor({timeout:20000});
+ await recoveredWarning.getByRole('button',{name:'Continue session'}).click();
+ await recoveredWarning.waitFor({state:'hidden'});assert.equal(renewCount,3);
+ await page.getByRole('button',{name:'Sign out'}).click();
+ await page.getByRole('heading',{name:'Secure sign in'}).waitFor();
+ assert.equal(logoutCount,2);assert.equal(loginCount,4);assert.equal(mutationCount,0);
+ console.log('PASS failed post-login identity CSRF refresh locks controls; fresh token recovery, renewal and logout succeed without anonymous token reuse');
+
  await ctx.close();
 }finally{await browser.close();await new Promise(r=>server.close(r));}

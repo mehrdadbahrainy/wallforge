@@ -120,7 +120,7 @@ app.MapGet("/api/auth/csrf", (HttpContext context, IAntiforgery antiforgery) =>
 
 app.MapPost("/api/auth/login", async (
     HttpContext context, LoginRequest input, IAntiforgery antiforgery,
-    PamAuthenticator pam, LocalAccountStore accounts, AuditStore audit, DeploymentMode mode, SessionRegistry registry, TimeProvider clock) =>
+    PamAuthenticator pam, LocalAccountStore accounts, AuditStore audit, DeploymentMode mode, SessionRegistry registry) =>
 {
     if (!await CsrfGuard.ValidAsync(context, antiforgery))
         return Results.BadRequest(new { error = "Invalid request token." });
@@ -137,47 +137,51 @@ app.MapPost("/api/auth/login", async (
     registry.Revoke(old.Principal, old.Properties);
     role = accounts.GetRole(input.UserName);
     if (role is null) return Results.Unauthorized();
-    var lease = registry.Create(input.UserName);
-    if (lease is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
-    await context.SignInAsync("WallForgeCookie", lease.Principal(), lease.Ticket());
+    var observed = registry.CreateSnapshot(input.UserName);
+    if (observed is not { } signedIn) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    await context.SignInAsync("WallForgeCookie", signedIn.Lease.Principal(), signedIn.Lease.Ticket());
     audit.Record("login", input.UserName);
     context.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(lease.Public(role, mode.Name, clock.GetUtcNow()));
+    return Results.Ok(signedIn.Public(role, mode.Name));
 }).RequireRateLimiting("login");
 
 var session = app.MapGroup("/api").RequireAuthorization();
 session.AddEndpointFilter(SessionRoleFilter.InvokeAsync);
 
-session.MapGet("/auth/me", async (HttpContext context, DeploymentMode mode, SessionRegistry registry, TimeProvider clock) =>
+session.MapGet("/auth/me", async (HttpContext context, DeploymentMode mode, SessionRegistry registry) =>
 {
     context.Response.Headers.CacheControl = "no-store";
     var ticket = await context.AuthenticateAsync("WallForgeCookie");
-    var lease = registry.Read(context.User, ticket.Properties);
-    return lease is null ? Results.Unauthorized() : Results.Ok(lease.Public((string)context.Items["wallforge-role"]!, mode.Name, clock.GetUtcNow()));
+    var observed = registry.ReadSnapshot(context.User, ticket.Properties);
+    return observed is { } current ? Results.Ok(current.Public((string)context.Items["wallforge-role"]!, mode.Name)) : Results.Unauthorized();
 });
 
-session.MapPost("/auth/renew", async (HttpContext context, IAntiforgery antiforgery, DeploymentMode mode, SessionRegistry registry, TimeProvider clock) =>
+session.MapPost("/auth/renew", async (HttpContext context, IAntiforgery antiforgery, DeploymentMode mode, SessionRegistry registry) =>
 {
     if (!await CsrfGuard.ValidAsync(context, antiforgery))
         return Results.BadRequest(new { error = "Invalid request token." });
     var ticket = await context.AuthenticateAsync("WallForgeCookie");
-    var lease = registry.Renew(context.User, ticket.Properties);
-    if (lease is null) return Results.Unauthorized();
+    if (registry.RenewSnapshot(context.User, ticket.Properties) is not { } renewed) return Results.Unauthorized();
     // Cookie stays bound to its original handle and absolute ticket lifetime.
-    await context.SignInAsync("WallForgeCookie", lease.Principal(), lease.Ticket());
-    return Results.Ok(lease.Public((string)context.Items["wallforge-role"]!, mode.Name, clock.GetUtcNow()));
+    await context.SignInAsync("WallForgeCookie", renewed.Lease.Principal(), renewed.Lease.Ticket());
+    return Results.Ok(renewed.Public((string)context.Items["wallforge-role"]!, mode.Name));
 });
 
-session.MapPost("/auth/logout", async (HttpContext context, IAntiforgery antiforgery, AuditStore audit, SessionRegistry registry) =>
+// Logout only reduces authority. It requires the same live registry-bound
+// cookie and CSRF, but may revoke its own lease even while the PAM account
+// broker is unavailable. No host endpoint bypasses SessionRoleFilter.
+app.MapPost("/api/auth/logout", async (HttpContext context, IAntiforgery antiforgery, AuditStore audit, SessionRegistry registry) =>
 {
     if (!await CsrfGuard.ValidAsync(context, antiforgery))
         return Results.BadRequest(new { error = "Invalid request token." });
     var ticket = await context.AuthenticateAsync("WallForgeCookie");
+    var lease = registry.Read(context.User, ticket.Properties);
+    if (lease is null) return Results.Unauthorized();
     registry.Revoke(context.User, ticket.Properties);
-    audit.Record("logout", context.User.Identity!.Name!);
+    audit.Record("logout", lease.Name);
     await context.SignOutAsync("WallForgeCookie");
     return Results.NoContent();
-});
+}).RequireAuthorization();
 
 session.MapGet("/host/overview", async (HostOverviewInspector overview, DeploymentMode mode, CancellationToken ct) =>
 {

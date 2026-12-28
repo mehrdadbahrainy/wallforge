@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import { FirewallRulesTableComponent } from './firewall-rules-table.component';
 import { FirewallRuleEditorComponent } from './firewall-rule-editor.component';
+import { FirewallSnapshotDetailsComponent } from './firewall-snapshot-details.component';
 import { FirewallRule, RuleSnapshot, RuleRow, RowOperation, rowActionAllowed, snapshotChanges, ruleNumber, isLifecycle, validLifecycle, sameRule, LifecycleReview, editableRule, ruleDescription, samePortSelectors } from './firewall-rules-view';
 export type { FirewallRule } from './firewall-rules-view';
 type Operation='create'|'update'|'delete'|'enable'|'disable'|'rule-enable'|'rule-disable'|'rule-discard';
@@ -12,7 +13,7 @@ interface Preview extends LifecycleReview { changeId: string; operation: string;
 interface Pending extends LifecycleReview { pending: boolean; changeId?: string; actor?: string; deadlineUtc?: number; before?: string[]; after?: string[]; protectedPorts?: number[]; }
 const emptyRule = (): FirewallRule => ({ family:4, action:'allow', protocol:'tcp', source:'0.0.0.0/0', destination:'0.0.0.0/0', portStart:443, portEnd:443 });
 const rowOps:Operation[]=['update','delete','rule-enable','rule-disable','rule-discard'];
-@Component({selector:'wf-safe-apply',standalone:true,imports:[FormsModule,FirewallRulesTableComponent,FirewallRuleEditorComponent],templateUrl:'./safe-apply.component.html',styleUrl:'./safe-apply.component.css'})
+@Component({selector:'wf-safe-apply',standalone:true,imports:[FormsModule,FirewallRulesTableComponent,FirewallRuleEditorComponent,FirewallSnapshotDetailsComponent],templateUrl:'./safe-apply.component.html',styleUrl:'./safe-apply.component.css'})
 export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterViewChecked {
   readonly rules = input.required<string[]>();readonly firewallState=input('active');readonly firewallAvailable=input(true);readonly firewallError=input<string|null>(null);
   readonly token=input.required<string>();readonly actor=input.required<string>();readonly readOnly=input(false);readonly changed=output<void>();

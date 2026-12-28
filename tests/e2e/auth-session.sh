@@ -38,6 +38,9 @@ cleanup() {
   kill "$api_pid" 2>/dev/null || true
   rm -f "$admin_jar" "$viewer_jar" /tmp/wallforge-ci.key /tmp/wallforge-ci.crt
   if [[ -n "${old_cookie:-}" ]]; then rm -f "$old_cookie"; fi
+  if sudo test -e /usr/local/libexec/wallforge-pam-auth.session-test-backup; then
+    sudo mv /usr/local/libexec/wallforge-pam-auth.session-test-backup /usr/local/libexec/wallforge-pam-auth
+  fi
   sudo rm -f /tmp/wallforge-ci.pfx
 }
 trap cleanup EXIT
@@ -113,6 +116,20 @@ dt=datetime.datetime.fromisoformat
 assert (dt(a['absoluteExpiresAtUtc'])-dt(a['issuedAtUtc'])).total_seconds()==8*3600
 PYSESSION
 echo "PASS genuine PAM session idle renewal, CSRF, same-lease other tab and unchanged absolute cap"
+# This CI runner is disposable. Simulate an unavailable fixed helper, never an
+# account lock; restore its exact inode immediately and verify the same lease.
+test ! -e /usr/local/libexec/wallforge-pam-auth.session-test-backup
+sudo mv /usr/local/libexec/wallforge-pam-auth /usr/local/libexec/wallforge-pam-auth.session-test-backup
+test "$(http_code -b "$admin_jar" "$base/api/auth/me")" = "503"
+sudo mv /usr/local/libexec/wallforge-pam-auth.session-test-backup /usr/local/libexec/wallforge-pam-auth
+restored_me="$(curl -fsSk -b "$old_cookie" "$base/api/auth/me")"
+python3 - "$renewed_me" "$restored_me" <<'PYSESSION'
+import json,sys
+before,after=map(json.loads,sys.argv[1:])
+assert before['instance']==after['instance'] and before['expiresAtUtc']==after['expiresAtUtc']
+PYSESSION
+echo "PASS genuine session survives unavailable status broker without granting access or sliding expiry"
+
 
 
 sudo gpasswd -d wf-ci-admin wallforge-admin >/dev/null

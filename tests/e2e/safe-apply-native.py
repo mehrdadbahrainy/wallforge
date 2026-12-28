@@ -385,7 +385,7 @@ def setup_and_validate():
     processes=network_setup()
     try:
         before=snapshot();assert not probe() and not probe(6);evidence('real IPv4 and IPv6 ingress blocked initially')
-        admin=Client();admin.login('wf-safe-admin','admin');viewer=Client();viewer.login('wf-safe-view','viewer')
+        admin=Client();admin_password=admin.login('wf-safe-admin','admin');viewer=Client();viewer.login('wf-safe-view','viewer')
         Client().call(PREFIX+'pending',status=401)
         viewer.call(PREFIX+'pending',status=403)
         viewer.call(PREFIX+'history',status=403)
@@ -398,8 +398,19 @@ def setup_and_validate():
             peer.connect('/run/wallforge-agent/control.sock');peer.settimeout(3)
             assert 'Unauthorized agent peer' in peer.recv(4096).decode()
         evidence('anonymous/viewer/CSRF and direct socket UID boundaries')
-        system('passwd','-l','wf-safe-admin');admin.preview(rule(),status=409);system('passwd','-u','wf-safe-admin')
-        evidence('root agent rechecks locked local account before write preview')
+        system('passwd','-l','wf-safe-admin')
+        try:
+            admin.preview(rule(),status=401) # new server lease revoked before dispatch
+            # Prove the original independent root-agent guard still rejects a
+            # direct request from its exact authorized unprivileged peer UID.
+            direct=system('sudo','-u','wallforge-api','python3','-c',
+                'import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect("/run/wallforge-agent/control.sock"); s.sendall(sys.stdin.buffer.read()); print(s.makefile("rb").readline(4096).decode().strip()); s.close()',
+                input=json.dumps({'op':'preview','actor':'wf-safe-admin','request':{'operation':'create','index':None,'rule':rule()}})+'\n')
+            assert json.loads(direct.stdout)=={'ok':False,'error':'Administrator account is locked or unavailable.'}
+            assert snapshot()==before and not JOURNAL.exists()
+        finally:system('passwd','-u','wf-safe-admin')
+        admin.call('/api/auth/me',status=401);admin.login('wf-safe-admin','admin',admin_password)
+        evidence('API locked account revokes session, unlock cannot revive it; independent root agent exact locked-peer guard and unchanged preimage')
         admin.preview(rule(22),status=409);admin.preview(rule(5443),status=409)
         admin.preview(dict(rule(),source='198.18.0.2;id'),status=409)
         Client().call('/api/host/firewall/rules',status=401)
@@ -493,6 +504,8 @@ def setup_and_validate():
             system('systemctl','start','wallforge-agent.service','wallforge-api.service')
         wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
         evidence('independent host timer restores exact UFW and disabled desired state with API/agent stopped')
+        admin.call('/api/auth/me',status=401);admin.login('wf-safe-admin','admin',admin_password)
+        evidence('API process restart invalidates old cookie; new genuine PAM sign-in required')
         # Re-enable inserts before remaining family rule, not at arbitrary tail.
         for f in (6,4):
             admin.row_change('rule-enable',18080,f);assert probe(f,18080,expected=True)
@@ -511,10 +524,12 @@ def setup_and_validate():
         system('systemctl','start','wallforge-agent.service','wallforge-api.service')
         wait_for(lambda:system('curl','--cacert',CERT,'-fsS',BASE+'/api/health',check=False).returncode==0,30)
         evidence('independent host timer restores after API and agent stop/browser disconnect')
+        admin.call('/api/auth/me',status=401);admin.login('wf-safe-admin','admin',admin_password)
         cid=begin(admin,rule());assert probe()
         # Revocation must prevent privileged confirmation; still roll back through host watchdog.
         system('gpasswd','-d','wf-safe-admin','wallforge-admin');admin.change('confirm',cid,status=401)
         system('usermod','-aG','wallforge-admin','wf-safe-admin')
+        admin.call('/api/auth/me',status=401)
         system('systemctl','restart','wallforge-agent.service');wait_for(lambda:not JOURNAL.exists(),30)
         assert snapshot()==before; evidence('live group revocation denies confirmation, then restart recovers')
         # Persist an unconfirmed change for separate CI reboot validation (new credentials; fresh session).

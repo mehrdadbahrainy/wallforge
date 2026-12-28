@@ -30,7 +30,7 @@
     <main class="center">
       <form class="login" (ngSubmit)="login()">
         <img class="login-logo" src="/brand/wallforge-horizontal-light.svg" alt="WallForge" width="1330" height="520"><h1>Secure sign in</h1>
-        <p class="muted">Use your Ubuntu account. WallForge access requires an authorized Linux group.</p>
+        <p class="muted">Sign in with an Ubuntu account in an authorized WallForge group.</p>
         <label for="loginName">Ubuntu username</label>
         <input id="loginName" name="username" autocomplete="username" required [ngModel]="loginName()" (ngModelChange)="loginName.set($event)">
         <label for="loginPassword">Password</label>
@@ -40,11 +40,11 @@
         <p class="hint">v0.3.9 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
       </form>
     </main>
-  } @else if (!lifecycle.verified()) {
+  } @else if (!lifecycle.verified() || !csrf) {
     <main class="center">
       <section class="login" aria-labelledby="session-locked-heading">
         <h1 id="session-locked-heading">Session verification required</h1>
-        <p role="status">{{ lifecycle.message() }}</p>
+        <p role="status">{{ lifecycle.message() || 'Request token unavailable.' }}</p>
         <button type="button" class="button primary" (click)="lifecycle.verify()" [disabled]="lifecycle.checking()">{{ lifecycle.checking() ? 'Checking…' : 'Retry session check' }}</button>
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
       </section>
@@ -66,7 +66,7 @@
         <div class="content-inner">
         <div class="page-heading"><div><span class="eyebrow">{{(mode==='docker-lab'||mode==='docker-writable-lab')?'LOCAL DOCKER LAB':mode==='restricted'?'RESTRICTED ENVIRONMENT':'LOCAL UBUNTU HOST'}}</span>
           <h1 id="page-title">{{ currentView()==='overview' ? 'Overview' : currentView()==='firewall' ? 'Firewall' : currentView()==='users' ? 'Local users' : currentView()==='services' ? 'Services' : 'Activity' }}</h1>
-          <p class="muted">{{mode==='docker-writable-lab'?'Manage only this isolated disposable Ubuntu container. The Docker host is not managed.':mode==='docker-lab'?'Inspect local container inventory in read-only mode.':mode==='restricted'?'Inspect available local data. Native administrative operations are unavailable in this environment.':currentView()==='overview'?'Current local host status and your access level.':currentView()==='firewall'?'Inspect UFW rules. Any enabled administrative change requires Safe Apply.':currentView()==='users'?'Inspect local Linux accounts and group membership.':currentView()==='services'?'Inspect systemd runtime and boot policy, selected packages and allowed operations.':'Review recent events and persistent firewall audit where available.'}}</p>
+          <p class="muted">{{mode==='docker-writable-lab'?'Manage only this disposable Ubuntu container, not the Docker host.':mode==='docker-lab'?'Inspect local container inventory; read-only.':mode==='restricted'?'Inspect local data; native administration is unavailable.':currentView()==='overview'?'Current local host status and your access level.':currentView()==='firewall'?'Inspect UFW rules; changes require Safe Apply.':currentView()==='users'?'Inspect local Linux accounts and group membership.':currentView()==='services'?'Inspect systemd runtime and boot policy, selected packages and allowed operations.':'Review recent events and available persistent firewall audit.'}}</p>
           </div>@if(currentView()!=='services'){<button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button>}</div>
 
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }

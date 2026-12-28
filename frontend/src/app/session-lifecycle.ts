@@ -219,9 +219,9 @@ export class SessionLifecycle {
     }
     // A GET started before a successful renewal may arrive late. Do not
     // regress a newer authoritative renewal or treat stale data as an extension.
-    if (Date.parse(current.serverTimeUtc) < Date.parse(before.serverTimeUtc)) return false;
-    if (Date.parse(current.expiresAtUtc) < Date.parse(before.expiresAtUtc)) {
-      this.suspend(); return false;
+    if (Date.parse(current.serverTimeUtc) < Date.parse(before.serverTimeUtc) ||
+        Date.parse(current.expiresAtUtc) < Date.parse(before.expiresAtUtc)) {
+      this.nextCheck = 0; return false; // no stale extension; recheck while keeping the valid draft
     }
     const serverRemaining = this.serverRemaining(current, requestedAt);
     const remaining = current.expiresAtUtc === before.expiresAtUtc && this.verified()

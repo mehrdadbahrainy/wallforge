@@ -27,7 +27,7 @@
         @if(pending()?.actor===actor()){<button type="button" class="button primary" (click)="confirm()" [disabled]="busy()||!verified()||remaining()===0||!available()||!validLifecycle(pending()!)">{{pending()?.operation==='delete'?'Confirm deletion':'Confirm change'}}</button>}
         <button type="button" class="button outline" (click)="rollback()" [disabled]="busy()">Roll back now</button><button type="button" class="button outline" (click)="refreshPending()" [disabled]="busy()">Check pending change</button>
       </div>
-      <details class="pending-snapshot"><summary>Review changes and exact before/after snapshots</summary><p class="text-small muted">Textual changes exclude displayed numbering only; rule order can matter. Full exact snapshots follow.</p><div class="pending-diff"><div><h4>Removed text</h4>@for(line of pendingChanges().removed;track $index){<div class="rule">{{line}}</div>}@empty{<p class="muted">None</p>}</div><div><h4>Added text</h4>@for(line of pendingChanges().added;track $index){<div class="rule">{{line}}</div>}@empty{<p class="muted">None</p>}</div></div><div class="pending-diff"><div><h4>Before (exact)</h4>@for(line of pending()?.before??[];track $index){<div class="rule">{{line}}</div>}</div><div><h4>After (exact)</h4>@for(line of pending()?.after??[];track $index){<div class="rule">{{line}}</div>}</div></div></details>
+      @defer(on immediate){<wf-firewall-snapshot-details [before]="pending()?.before??[]" [after]="pending()?.after??[]"/>} @placeholder{<p class="muted text-small">Loading exact snapshots…</p>} @error{<p role="alert">Could not load snapshots. Check pending change or roll back.</p>}
     </div>
 }@else if(editorOpen()){
       <div class="firewall-editor">

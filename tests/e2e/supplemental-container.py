@@ -23,7 +23,7 @@ def req(path,data=None,headers=None):
     except urllib.error.HTTPError as e:return e.code,e.read().decode()
 token=json.loads(req('/api/auth/csrf')[1])['token']
 headers={'Content-Type':'application/json','X-WallForge-CSRF':token}
-for i,name,pwd,expected in [('INPUT-01','bad;command','x',400),('INPUT-02','alex\n','x',400),('INPUT-03','a'*32+'$','x',400),('INPUT-04','unknown-user','x',401)]:
+for i,name,pwd,expected in [('INPUT-01','bad;command','x',400),('INPUT-02','alex\n','x',400),('INPUT-03','a'*32+'$','x',400),('INPUT-04','unknown-user','x',401),('INPUT-06','wfadmin','',400)]:
     status,body=req('/api/auth/login',json.dumps(dict(userName=name,password=pwd)).encode(),headers)
     check(i,'Reject invalid or unauthorized username',status==expected,str(status))
 status,body=req('/api/auth/login',b'{broken',headers)

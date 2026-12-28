@@ -28,6 +28,13 @@ internal sealed class SessionRegistry(TimeProvider clock)
             new(Name, role, mode, Issued, Idle, Absolute, now, Instance);
     }
 
+    // Lease state and observation time are one atomic registry observation.
+    // A concurrent renewal cannot pair an older idle deadline with a newer time.
+    internal readonly record struct Observation(Entry Lease, DateTimeOffset ServerTime)
+    {
+        internal UserSession Public(string role, string mode) => Lease.Public(role, mode, ServerTime);
+    }
+
     private bool Alive(Entry entry, DateTimeOffset now, long stamp) =>
         now >= entry.LastObserved && now < entry.Idle && now < entry.Absolute &&
         clock.GetElapsedTime(entry.Start, stamp) < AbsoluteLifetime &&
@@ -35,7 +42,8 @@ internal sealed class SessionRegistry(TimeProvider clock)
 
     private (DateTimeOffset Now, long Stamp) Current() => (clock.GetUtcNow(), clock.GetTimestamp());
 
-    internal Entry? Create(string name)
+    internal Entry? Create(string name) => CreateSnapshot(name)?.Lease;
+    internal Observation? CreateSnapshot(string name)
     {
         if (!LinuxUserNames.IsValid(name)) return null;
         lock (gate)
@@ -50,7 +58,7 @@ internal sealed class SessionRegistry(TimeProvider clock)
             var entry = new Entry(Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
                 Convert.ToHexString(RandomNumberGenerator.GetBytes(16)), name, issued, absolute,
                 issued + IdleLifetime, stamp, stamp, now);
-            return entries.TryAdd(entry.Handle, entry) ? entry : null;
+            return entries.TryAdd(entry.Handle, entry) ? new Observation(entry, now) : null;
         }
     }
 
@@ -65,16 +73,20 @@ internal sealed class SessionRegistry(TimeProvider clock)
         if (!Alive(entry, now, stamp)) { entries.Remove(handle); return null; }
         return entry;
     }
-    internal Entry? Read(ClaimsPrincipal? principal, AuthenticationProperties? ticket)
+    internal Entry? Read(ClaimsPrincipal? principal, AuthenticationProperties? ticket) =>
+        ReadSnapshot(principal, ticket)?.Lease;
+    internal Observation? ReadSnapshot(ClaimsPrincipal? principal, AuthenticationProperties? ticket)
     {
         lock (gate)
         {
             var (now, stamp) = Current();
-            return ReadLocked(principal, ticket, now, stamp);
+            return ReadLocked(principal, ticket, now, stamp) is { } entry ? new Observation(entry, now) : null;
         }
     }
 
-    internal Entry? Renew(ClaimsPrincipal? principal, AuthenticationProperties? ticket)
+    internal Entry? Renew(ClaimsPrincipal? principal, AuthenticationProperties? ticket) =>
+        RenewSnapshot(principal, ticket)?.Lease;
+    internal Observation? RenewSnapshot(ClaimsPrincipal? principal, AuthenticationProperties? ticket)
     {
         // Check and extend under one lock; a logout or expiry cannot be undone by
         // a racing renewal, nor can a delayed renewal shrink a later deadline.
@@ -83,13 +95,13 @@ internal sealed class SessionRegistry(TimeProvider clock)
             var (now, stamp) = Current();
             var entry = ReadLocked(principal, ticket, now, stamp);
             if (entry is null) return null;
-            if (clock.GetElapsedTime(entry.Renewed, stamp) < TimeSpan.FromSeconds(15)) return entry;
+            if (clock.GetElapsedTime(entry.Renewed, stamp) < TimeSpan.FromSeconds(15)) return new Observation(entry, now);
             var idle = now + IdleLifetime;
             if (idle > entry.Absolute) idle = entry.Absolute;
             if (idle < entry.Idle) idle = entry.Idle;
             var next = entry with { Idle = idle, Renewed = stamp, LastObserved = now };
             entries[entry.Handle] = next;
-            return next;
+            return new Observation(next, now);
         }
     }
 

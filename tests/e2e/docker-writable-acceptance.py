@@ -196,6 +196,7 @@ while True:
         time.sleep(1)
 assert boot==agent.docker_boot_id(), 'Agent restart must retain container boot identity'
 evidence('independent timed UFW recovery with API and agent stopped; shared boot identity verified')
+admin.call('/api/auth/me',status=401);evidence('API restart invalidates prior Docker lab session')
 admin=Client();admin.login('wf-writable-reboot-admin','admin')
 changes('create',rule(18082))
 admin.row_change('rule-disable',18082);assert snapshot()==before

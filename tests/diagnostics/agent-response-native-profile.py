@@ -120,8 +120,15 @@ def finish_counters(handle):
     record(kind='counters-collected',bytes=len(data.encode()),toolExit=process.returncode)
 
 
-def run(client,index,soak,diagnostic=False):
-    restart();before=processes(detail=True);expected={u:p['pid'] for u,p in before.items()};handle=None
+def run(client,password,registry_expected,index,soak,diagnostic=False):
+    restart()
+    # Both historical baseline and candidate get a genuine new login before
+    # identical warmups/measurement. 0.3.9+ must reject the old cookie after
+    # restart; the fixed historical ticket must still work. No thresholds,
+    # measured pairs, samples, or warmup count change.
+    client.call('/api/auth/me',status=401 if registry_expected else 200)
+    client.login('wf-memory-admin','admin',password)
+    before=processes(detail=True);expected={u:p['pid'] for u,p in before.items()};handle=None
     record(kind='start',run=index,instrumented=diagnostic,processes=before)
     try:
         if diagnostic:handle=start_counters(expected['wallforge-api'])
@@ -152,11 +159,13 @@ def main():
     DIR.mkdir(mode=0o700,exist_ok=False)
     assert pathlib.Path('/tmp/wf-bundle/SOURCE_COMMIT.txt').read_text().strip()==args.source
     assert module.system('dpkg-query','-W','-f=${Status}','nginx').stdout=='install ok installed'
-    c=module.Client();c.login('wf-memory-admin','admin');assert c.call('/api/auth/me')['role']=='admin'
+    c=module.Client();password=c.login('wf-memory-admin','admin');meta=c.call('/api/auth/me');assert meta['role']=='admin'
+    version=tuple(map(int,c.call('/api/health')['version'].split('.')));registry_expected=version>=(0,3,9)
+    assert ('absoluteExpiresAtUtc' in meta)==registry_expected
     record(kind='provenance',source=args.source,gcMode=args.mode,kernel=module.system('uname','-r').stdout.strip(),cpuCount=os.cpu_count(),memTotalKiB=numeric_fields(pathlib.Path('/proc/meminfo'),{'MemTotal'})['MemTotal'],packageVersions=module.system('dpkg-query','-W','-f=${Package}=${Version}\\n','ufw','nginx','libpam0g').stdout.splitlines())
     results=[];failures=[]
     for index,pairs,diagnostic in [(1,30,False),(2,30,False),(3,180,False),(4,180,True)]:
-        try:results.append({'run':index,'instrumented':diagnostic,'passCriteriaMet':run(c,index,pairs,diagnostic)})
+        try:results.append({'run':index,'instrumented':diagnostic,'passCriteriaMet':run(c,password,registry_expected,index,pairs,diagnostic)})
         except Exception as error:
             # Keep partial evidence and avoid leaking error bodies or secrets into artifacts.
             failures.append(index);record(kind='run-failed',run=index,errorType=type(error).__name__,reason=str(error) if isinstance(error,(RuntimeError,AssertionError)) else 'See prior stage evidence')

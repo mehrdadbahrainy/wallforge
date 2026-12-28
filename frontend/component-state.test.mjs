@@ -12,7 +12,7 @@ const source = process.env.WF_COMPONENT_SOURCE || 'src/app/app.component.ts';
 const cache = resolve('.wallforge-component-tests');
 await mkdir(cache, { recursive: true });
 const output = resolve(cache, 'component.mjs');
-const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-port-input','firewall-rule-inventory'];
+const componentFiles=['session-lifecycle','safe-apply.component','safe-apply-history.component','service-management.component','local-inventory.component','recent-activity.component','host-overview.component','host-summary.component','service-unit-view','apt-catalogue.component','package-transactions.component','service-reads','service-journal-view','firewall-rules-view','firewall-rules-table.component','firewall-rule-editor.component','firewall-snapshot-details.component','firewall-port-input','firewall-rule-inventory'];
 for(const name of componentFiles){
   let moduleSource=ts.transpileModule(await readFile('src/app/'+name+'.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022,experimentalDecorators:true}}).outputText;
   for(const dependency of componentFiles)moduleSource=moduleSource.replace("'./"+dependency+"'","'./"+dependency+".mjs'");
@@ -339,7 +339,7 @@ try {
     await app.ngOnInit(); assert.equal(app.loading(),false); assert.equal(app.session(),null); assert.match(app.error(),/trusted HTTPS/);
   });
   await test('logout token refresh failure does not restore cleared session', async () => {
-    const app=fixture(null); app.http.get=()=>throwError(()=>new Error('offline'));
+    const app=fixture(null); app.csrf='bound'; app.http.get=()=>throwError(()=>new Error('offline'));
     await app.logout(); assert.equal(app.session(),null); assert.equal(app.inventory(),null); assert.match(app.error(),/trusted HTTPS/);
   });
   await test('local idle deadline locks and authoritative rejection ends session',async()=>{
@@ -373,6 +373,92 @@ try {
     assert.equal(app.lifecycle.verified(),true);assert.equal(app.session().instance,user.instance);
     app.ngOnDestroy();
   });
+  await test('late GET started before renewal cannot erase populated same-lease draft',async()=>{
+    const app=fixture(null);const original=fixtureSession('fixture','admin','native',180000);
+    app.lifecycle.accept(original,performance.now());app.go('firewall');
+    app.inventory.set({users:[],groups:[]});
+    let resolveRead;const late=new Promise(r=>resolveRead=r);
+    app.lifecycle.start(()=>late,async()=>renewFixtureSession(original));
+    const checking=app.lifecycle.verify();
+    await app.lifecycle.renew();const extended=app.session();
+    assert.ok(Date.parse(extended.expiresAtUtc)>Date.parse(original.expiresAtUtc));
+    resolveRead({...original,serverTimeUtc:new Date().toISOString()});await checking;
+    assert.equal(app.lifecycle.verified(),true);assert.equal(app.currentView(),'firewall');
+    assert.deepEqual(app.inventory(),{users:[],groups:[]});assert.equal(app.session().expiresAtUtc,extended.expiresAtUtc);
+    app.ngOnDestroy();
+  });
+  await test('fresh login discards anonymous CSRF, locks on bad authenticated token, then reacquires for renew/logout',async()=>{
+    const app=fixture(null);app.session.set(null);const user=fixtureSession();
+    let signed=false,badToken=true,hostReads=0;const posts=[];
+    app.http.get=path=>{
+      if(path.endsWith('csrf'))return of({token:signed?(badToken?'   ':'bound'):'anonymous'});
+      if(path.endsWith('/me'))return signed?of(refreshFixtureClock(user)):throwError(()=>new HttpErrorResponse({status:401}));
+      hostReads++;return of(path.endsWith('audit')?[]:{});
+    };
+    app.http.post=(path,body,options)=>{
+      posts.push([path,options.headers['X-WallForge-CSRF']]);
+      if(path.endsWith('/login')){signed=true;return of(user);}
+      if(path.endsWith('/renew'))return of(renewFixtureSession(user));
+      signed=false;return of(null);
+    };
+    await app.ngOnInit();await app.login();
+    assert.equal(app.csrf,'');assert.equal(app.lifecycle.verified(),false);assert.equal(hostReads,0);
+    assert.deepEqual(posts,[['/api/auth/login','anonymous']]);
+    badToken=false;await app.lifecycle.verify();await new Promise(r=>setTimeout(r,0));
+    assert.equal(app.csrf,'bound');assert.equal(app.lifecycle.verified(),true);assert.ok(hostReads>0);
+    app.csrf='';await app.lifecycle.renew();
+    assert.deepEqual(posts.at(-1),['/api/auth/renew','bound']);
+    app.csrf='';await app.logout();
+    assert.deepEqual(posts.at(-1),['/api/auth/logout','bound']);
+    assert.equal(app.session(),null);assert.equal(posts.length,3);app.ngOnDestroy();
+  });
+  await test('malformed token, failed refresh or late old-identity token cannot authorize explicit requests',async()=>{
+    const app=fixture(null);app.csrf='';
+    app.http.get=()=>of({token:42});await app.ensureCsrf();assert.equal(app.csrf,'');
+    app.http.get=()=>of(null);await app.ensureCsrf();assert.equal(app.csrf,'');
+    let posts=0;app.http.get=()=>throwError(()=>new Error('offline'));app.http.post=()=>{posts++;return of(null)};
+    app.lifecycle.start(()=>Promise.resolve(fixtureSession()),()=>app.renewSession());
+    await app.lifecycle.renew();assert.equal(posts,0);assert.equal(app.lifecycle.verified(),false);
+    await app.logout();assert.equal(posts,0);assert.equal(app.csrf,'');
+    let emit;app.http.get=()=>new Observable(observer=>emit=observer);
+    const pending=app.ensureCsrf();app.lifecycle.end();emit.next({token:'old-lease'});emit.complete();await pending;
+    assert.equal(app.csrf,'');app.ngOnDestroy();
+  });
+  await test('startup verified cookie without token obtains authenticated token or stays locked',async()=>{
+    const app=fixture(null);app.session.set(null);const user=fixtureSession();let csrfCalls=0,hostReads=0;
+    app.http.get=path=>{
+      if(path.endsWith('csrf')){csrfCalls++;return csrfCalls===1?throwError(()=>new Error('offline')):of({token:'bound'});}
+      if(path.endsWith('/me'))return of(user);
+      hostReads++;return of(path.endsWith('audit')?[]:{});
+    };
+    await app.ngOnInit();assert.equal(csrfCalls,2);assert.equal(app.csrf,'bound');assert.ok(hostReads>0);app.ngOnDestroy();
+  });
+  await test('old lease token fetch cannot trigger renewal, logout or restore under new identity',async()=>{
+    for(const action of ['renewSession','logout','restoreAccess']){
+      const app=fixture(null);app.csrf='';let complete,posts=0,hostReads=0;
+      app.http.get=path=>path.endsWith('csrf')?new Observable(observer=>complete=observer):(++hostReads,of({}));
+      app.http.post=()=>{posts++;return of(null);};
+      const pending=app[action]().catch(()=>{});
+      app.lifecycle.accept(fixtureSession('replacement'),performance.now());app.csrf='new-bound';
+      complete.next({token:'old-bound'});complete.complete();await pending;
+      assert.equal(app.session().userName,'replacement');assert.equal(app.csrf,'new-bound');
+      assert.equal(posts,0);assert.equal(hostReads,0);app.ngOnDestroy();
+    }
+  });
+  await test('late successful or failed logout never clears a newer lease; an already ended 401 stays ended',async()=>{
+    for(const failure of [false,true]){
+      const app=fixture(null);app.csrf='old';let pendingPost;
+      app.http.post=()=>new Observable(observer=>pendingPost=observer);
+      const pending=app.logout();
+      app.lifecycle.accept(fixtureSession('replacement'),performance.now());app.csrf='new';
+      if(failure)pendingPost.error(new Error('old network failure'));else{pendingPost.next(null);pendingPost.complete();}
+      await pending;
+      assert.equal(app.session().userName,'replacement');assert.equal(app.csrf,'new');app.ngOnDestroy();
+    }
+    const app=fixture(null);app.csrf='bound';
+    app.http.post=()=>{app.lifecycle.end();return throwError(()=>new HttpErrorResponse({status:401}));};
+    await app.logout();assert.equal(app.session(),null);app.ngOnDestroy();
+  });
   await test('session verification locks on network failure then restores only same identity',async()=>{
     const app=fixture(null); const session=app.session(); let response=async()=>{throw new Error('offline');};
     app.lifecycle.start(()=>response()); await app.lifecycle.verify();
@@ -394,6 +480,13 @@ try {
     await app.ngOnInit(); await app.lifecycle.verify(); assert.equal(app.lifecycle.verified(),true);
     app.http.get=path=>of(path.endsWith('csrf')?{token:'fresh'}:{});
     await app.ngOnInit(); assert.equal(app.session(),null); app.ngOnDestroy();
+  });
+  await test('late successful audit response cannot repopulate an ended session',async()=>{
+    const app=fixture(null);
+    app.http.get=path=>path.endsWith('audit')?new Observable(observer=>{
+      app.lifecycle.end();observer.next([{when:'late',event:'read',actor:'old'}]);observer.complete();
+    }):of({});
+    await app.refresh();assert.equal(app.session(),null);assert.deepEqual(app.events(),[]);app.ngOnDestroy();
   });
   await test('late failed inventory read cannot overwrite session-ended message',async()=>{
     const app=fixture(null);app.http.get=()=>{app.lifecycle.end();return throwError(()=>new Error('late'));};

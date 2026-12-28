@@ -82,6 +82,8 @@ jobs:
           sudo useradd -m -u 1502 -s /bin/bash -G wallforge-viewer wf-ci-viewer
           sudo mkdir -p /usr/local/libexec
           gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o /tmp/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          gcc -O2 -Wall -Wextra -Werror -o /tmp/wallforge-status-faults src/WallForge.PamHelper/wallforge-pam-auth.c tests/e2e/pam-status-faults.c -lpam -Wl,--wrap=geteuid,--wrap=getpwnam,--wrap=getspnam,--wrap=pam_start,--wrap=pam_authenticate,--wrap=pam_acct_mgmt,--wrap=pam_end
+          python3 tests/e2e/pam-status-faults.py /tmp/wallforge-status-faults
           sudo install -o root -g root -m 0755 /tmp/wallforge-pam-auth /usr/local/libexec/wallforge-pam-auth
           sudo install -o root -g root -m 0644 ops/pam.d/wallforge /etc/pam.d/wallforge
           sudo install -o root -g root -m 0440 ops/sudoers.d/wallforge /etc/sudoers.d/wallforge

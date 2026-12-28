@@ -8,8 +8,7 @@ Client,system,wait_for,evidence,snapshot,JOURNAL=(getattr(module,n) for n in ("C
 import socket
 assert os.geteuid()==0 and os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and socket.gethostname()=='wf-native' and system('systemd-detect-virt',check=False).returncode==0 and pathlib.Path('/run/systemd/system').is_dir()
 admin=Client();viewer=Client()
-for name,role,client in [('wf-service-admin','admin',admin),('wf-service-viewer','viewer',viewer)]:
-    client.login(name,role)
+admin_password=admin.login('wf-service-admin','admin');viewer.login('wf-service-viewer','viewer')
 service='/api/host/services/'
 def action(unit,op,status=200,ack=True,csrf=True):
     return admin.call(service+'action',dict(unit=unit,action=op,acknowledged=ack),status=status,csrf=csrf)
@@ -72,6 +71,8 @@ finally:
     system('systemctl','start','wallforge-agent.service','wallforge-api.service')
 wait_for(lambda: system('curl','--cacert','/opt/wallforge/tls/localhost.crt','--fail','--silent','https://127.0.0.1:5443/api/health',check=False).returncode==0)
 evidence('independent host timer restores UFW engine with API and agent stopped')
+admin.call('/api/auth/me',status=401);viewer.call('/api/auth/me',status=401);admin.login('wf-service-admin','admin',admin_password)
+evidence('native restart invalidates both prior admin and viewer cookies')
 # Repeated inventory/log reads after package warmup; no unbounded growth or repeated background timers.
 def dirty(unit):
     pid=system('systemctl','show',unit,'--property=MainPID','--value').stdout.strip();assert int(pid)>0

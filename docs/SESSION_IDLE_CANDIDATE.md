@@ -19,8 +19,13 @@ the current local lab is authorized merely by building this draft.
 - At the indicated expiry management controls lock while the server is checked.
   Invalid/expired/revoked sessions return to sign-in. A failed verification
   never extends authority. Cross-tab messages are only hints to re-read the
-  server; same-lease renewal does not discard an operator's draft. Different
-  session/identity or role/mode clears the protected view.
+  server; same-lease renewal does not discard an operator's draft. Lease and
+  server-time metadata are captured atomically; an older shorter observation
+  is ignored without extending authority, then checked authoritatively. Different
+  session/identity or role/mode clears the protected view. Fresh sign-in and
+  recovery obtain a new authenticated CSRF token before exposing host controls;
+  missing/malformed tokens fail closed, and explicit renew/logout obtains a
+  fresh token when absent without replaying a failed request or crossing identity.
 - Login expiry does not confirm, replay or roll back a server operation
   automatically. Safe Apply's separate root-owned recovery timer still
   enforces the existing deadline, whether a session expires, the browser
@@ -46,9 +51,12 @@ The existing fixed-argument root PAM helper accepts a zero password-length
 status frame on stdin only; actual login rejects that frame and empty passwords.
 The root helper checks account status without performing password
 authentication or answering an authentication prompt, exposes only the
-active/inactive result, and does not widen sudo privileges or disclose hashes.
+active/definitively inactive/unavailable result, and does not widen sudo privileges
+or disclose hashes. NSS/PAM operational faults are unavailable, not account denial.
 Status broker unavailability fails closed (HTTP 503 and management lock), not
-a fabricated account-lock finding. Observed account lock/group removal revokes
+a fabricated account-lock finding. Explicit registry-bound CSRF logout may
+still revoke the operator's own lease when this broker is unavailable; it never
+grants host access. Observed account lock/group removal revokes
 the leases; unlocking/re-adding does not restore them.
 
 ## Qualification
@@ -57,9 +65,9 @@ Required existing strict gates are unchanged, including 300 kB initial
 frontend, authored AppComponent/API source coverage, native/managed resource
 gates, exact P0/P1 packet and Safe Apply rollback/boot acceptance, signed
 package/role/CSRF gates, and fresh local isolated Windows Docker acceptance.
-Only read-only Overview summary rendering is split farther from the eager
-bundle. Pending recovery controls and rule validation remain available in the
-eager firewall interface.
+Read-only Overview summary rendering and the optional raw pending-snapshot
+details are split farther from the eager bundle. Exact pending counts, recovery
+controls, deadlines and rule validation remain eager.
 
 The added deterministic registry/HTTP tests assert exact 20-minute idle and
 8-hour cap boundaries, non-sliding reads, CSRF, concurrent renewal, terminal
@@ -72,6 +80,9 @@ unshortened 20-minute idle deadline, two genuine PAM sessions, independent
 Safe Apply pending expiry/browser close, verified exact recovered snapshot and
 byte-for-byte UFW preimage, and no confirmation/replay. The 8-hour boundary is
 tested deterministically (not an eight-hour real-time CI wait).
-PAM real integration separately checks active account lock/expiry, renewal and
-CSRF. Qualification is pending until the exact artifact, native/Windows and
+PAM real integration separately checks active account lock/expiry, renewal,
+CSRF and unavailable broker recovery. The prior native test now demonstrates
+API 401 plus the independent root agent locked-account guard directly; existing
+reboot and performance fixtures assert invalidated cookies after API restart
+and sign in again before their unchanged measurement warmup/gates. Qualification is pending until the exact artifact, native/Windows and
 independent review evidence is available. #7/#11/#17 remain open.

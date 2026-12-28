@@ -48,10 +48,10 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
         else if (event === 'warning-cleared') this.dismissWarning();
         return;
       }
-      if (event === 'restored') { void this.refresh(); return; }
+      if (event === 'restored') { void this.restoreAccess(); return; }
       this.clearHostState();
+      this.csrf = '';
       if (event === 'ended') {
-        this.csrf = '';
         this.loginPassword.set('');
         this.error.set(lifecycle.message());
       }
@@ -62,7 +62,10 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
     return firstValueFrom(this.http.get<Session>('/api/auth/me', { withCredentials: true }).pipe(timeout({first:5000})));
   }
 
-  private renewSession(): Promise<Session> {
+  private async renewSession(): Promise<Session> {
+    const revision = this.lifecycle.revision;
+    if (!this.csrf) await this.ensureCsrf();
+    if (!this.csrf || revision !== this.lifecycle.revision) throw new Error();
     return firstValueFrom(this.http.post<Session>('/api/auth/renew', {},
       {headers: {'X-WallForge-CSRF': this.csrf}, withCredentials:true}).pipe(timeout({first:5000})));
   }
@@ -74,19 +77,31 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
   }
   private async ensureCsrf(): Promise<void> {
     const revision = this.lifecycle.revision;
+    this.csrf = '';
     try {
-      const token = await firstValueFrom(this.http.get<{token: string}>('/api/auth/csrf', { withCredentials: true }));
-      if (revision === this.lifecycle.revision) this.csrf = token.token;
+      const response = await firstValueFrom(this.http.get<{token: string}>('/api/auth/csrf', { withCredentials: true }).pipe(timeout({first:5000})));
+      if (revision !== this.lifecycle.revision) return;
+      const token = response?.token;
+      if (typeof token !== 'string' || !token.trim()) throw new Error();
+      this.csrf = token;
     } catch {
       if (revision === this.lifecycle.revision) this.error.set('Cannot connect to WallForge API over a trusted HTTPS connection.');
     }
+  }
+  private async restoreAccess(): Promise<void> {
+    const revision = this.lifecycle.revision;
+    await this.ensureCsrf();
+    if (revision !== this.lifecycle.revision) return;
+    if (!this.csrf) { this.lifecycle.suspend(); return; }
+    await this.refresh();
   }
   private async checkSession(): Promise<void> {
     try {
       const requestedAt = performance.now();
       const user = await this.readSession();
       if (!this.lifecycle.accept(user, requestedAt)) throw new Error('Invalid session metadata');
-      await this.refresh();
+      if (!this.csrf) await this.restoreAccess();
+      else await this.refresh();
     } catch {
       this.lifecycle.end();
     }
@@ -106,9 +121,8 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
       if (!this.lifecycle.accept(user, requestedAt)) throw new Error('Invalid session metadata');
       this.lifecycle.announceChange();
       this.loginPassword.set('');
-      // Antiforgery tokens are bound to authentication identity. Refresh after login.
-      await this.ensureCsrf();
-      await this.refresh();
+      // Never retain an anonymous or different-lease token after PAM login.
+      await this.restoreAccess();
     } catch (e) {
       this.loginPassword.set('');
       this.error.set(e instanceof HttpErrorResponse && e.status === 429
@@ -117,17 +131,26 @@ export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {
     } finally { this.busy.set(false); }
   }
   async logout(): Promise<void> {
+    const instance = this.session()?.instance;
+    const changed = () => !!this.session() && this.session()?.instance !== instance;
     try {
+      if (!this.csrf) await this.ensureCsrf();
+      if (this.session()?.instance !== instance) return;
+      if (!this.csrf) throw new Error();
       await firstValueFrom(this.http.post('/api/auth/logout', {},
         { headers: { 'X-WallForge-CSRF': this.csrf }, withCredentials: true }));
     } catch (e) {
+      // Never clear a newer identity because an older logout completed.
+      if (changed()) return;
       // A failed request can leave the server session valid. Do not claim sign-out.
       if (!(e instanceof HttpErrorResponse) || e.status !== 401) {
+        this.csrf = '';
         this.lifecycle.suspend();
         this.error.set('Sign out could not be confirmed. Please try again.');
         return;
       }
     }
+    if (changed()) return;
     this.lifecycle.end('');
     this.lifecycle.announceChange();
     await this.ensureCsrf();
