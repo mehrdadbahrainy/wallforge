@@ -13,7 +13,7 @@
       <span class="header-context">Host console</span>
     </div>
     <div class="header-controls">
-      <span class="environment" [attr.data-mode]="mode ?? (session() ? 'native' : 'guest')"><span class="status-dot" aria-hidden="true"></span>{{ !session() ? 'Sign-in required' : mode === 'docker-writable-lab' ? (role === 'admin' ? 'Docker lab · isolated write' : 'Docker lab · read-only') : mode === 'docker-lab' ? 'Docker lab · read-only' : mode === 'restricted' ? 'Restricted · read-only' : role === 'admin' ? 'Native host · admin' : 'Native host · read-only' }}</span>
+      @defer(on immediate){<wf-header-environment [mode]="mode" [role]="role" [signedIn]="!!session()"/>}@placeholder{<span class="environment">Host console</span>}
       @if (session(); as user) {
         <div class="account">
           <span class="account-avatar" aria-hidden="true">{{ user.userName.slice(0, 1).toUpperCase() }}</span>

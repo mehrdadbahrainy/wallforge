@@ -1,0 +1,815 @@
+{
+  "backend": "aa8377623440c2c2c7d7ddc22e07e42a1fa112df",
+  "sourceSha256": "b850c5d541cfe346d41aa5647502ccedb76ff6b66aa042a25f6b3264b89b53cb",
+  "snapshot": {
+    "snapshot": "80bc9550804acd915ce6a2bef00574301a1b77a0341b1063687c2f6022bccea4",
+    "rules": [
+      {
+        "position": 1,
+        "identity": "3012f9c9666ebf0f8edab66d4a0766d2f80d8cc2bc646e00df108f9cfee44ddf",
+        "family": "ipv4",
+        "action": "allow",
+        "protocol": "tcp",
+        "direction": "in",
+        "interface": null,
+        "inputInterface": null,
+        "outputInterface": null,
+        "source": "0.0.0.0/0",
+        "destination": "0.0.0.0/0",
+        "sourcePort": "any",
+        "destinationPort": "22",
+        "enabled": true,
+        "manageable": true,
+        "protected": true,
+        "rule": {
+          "family": 4,
+          "action": "allow",
+          "protocol": "tcp",
+          "source": "0.0.0.0/0",
+          "destination": "0.0.0.0/0",
+          "portStart": 22,
+          "portEnd": 22
+        },
+        "reason": "Management/SSH ports are protected.",
+        "raw": null,
+        "logicalPosition": 1
+      },
+      {
+        "position": 2,
+        "identity": "32766e7088688ae30d84a1c6532ab2ecfda31645d0df9b666787e8b7d5f04dbf",
+        "family": "ipv4",
+        "action": "allow",
+        "protocol": "tcp",
+        "direction": "in",
+        "interface": null,
+        "inputInterface": null,
+        "outputInterface": null,
+        "source": "0.0.0.0/0",
+        "destination": "0.0.0.0/0",
+        "sourcePort": "any",
+        "destinationPort": "18080",
+        "enabled": true,
+        "manageable": true,
+        "protected": false,
+        "rule": {
+          "family": 4,
+          "action": "allow",
+          "protocol": "tcp",
+          "source": "0.0.0.0/0",
+          "destination": "0.0.0.0/0",
+          "portStart": 18080,
+          "portEnd": 18080,
+          "logMode": "log",
+          "comment": "Rule 42 - سلام"
+        },
+        "reason": null,
+        "raw": null,
+        "logicalPosition": 2
+      },
+      {
+        "position": 3,
+        "identity": "97e26be8a6c64703578c9a9cea46eca435f72ff1ef42e873873532bc3ce0a033",
+        "family": "ipv6",
+        "action": "allow",
+        "protocol": "udp",
+        "direction": "out",
+        "interface": "eth0",
+        "inputInterface": null,
+        "outputInterface": null,
+        "source": "::/0",
+        "destination": "::/0",
+        "sourcePort": "23000",
+        "destinationPort": "18081",
+        "enabled": true,
+        "manageable": true,
+        "protected": false,
+        "rule": {
+          "family": 6,
+          "action": "allow",
+          "protocol": "udp",
+          "source": "::/0",
+          "destination": "::/0",
+          "portStart": null,
+          "portEnd": null,
+          "direction": "out",
+          "interface": "eth0",
+          "sourcePorts": [
+            [
+              23000,
+              23000
+            ]
+          ],
+          "destinationPorts": [
+            [
+              18081,
+              18081
+            ]
+          ],
+          "logMode": "none",
+          "comment": "IPv6 UDP"
+        },
+        "reason": null,
+        "raw": null,
+        "logicalPosition": 3
+      }
+    ],
+    "toggleSupported": true,
+    "ruleCapabilities": {
+      "qualifiedUfwVersion": "0.36.2-6",
+      "observedUfwVersion": "0.36.2-6",
+      "expandedAvailable": true,
+      "directionSelectors": {
+        "available": true,
+        "directions": [
+          "in",
+          "out"
+        ],
+        "outboundRequiresBothPorts": true,
+        "routeAvailable": true,
+        "interfaceAvailable": true,
+        "interfaces": [
+          {
+            "name": "eth0",
+            "index": 2
+          },
+          {
+            "name": "wf-other",
+            "index": 3
+          }
+        ]
+      },
+      "routeSelectors": {
+        "available": true,
+        "protocols": [
+          "tcp",
+          "udp"
+        ],
+        "requiresDistinctInterfaces": true,
+        "requiresBothPorts": true,
+        "requiresExplicitNetworks": true,
+        "forwardingReadOnly": true,
+        "reloadPolicyQualified": true,
+        "liveReloadQualified": true,
+        "reloadPolicyDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "configuredDefaultPolicy": "drop",
+        "families": [
+          {
+            "family": 4,
+            "forwarding": "enabled",
+            "available": true,
+            "eligibleInterfaces": [
+              {
+                "name": "eth0",
+                "index": 2
+              },
+              {
+                "name": "wf-other",
+                "index": 3
+              }
+            ]
+          },
+          {
+            "family": 6,
+            "forwarding": "enabled",
+            "available": true,
+            "eligibleInterfaces": [
+              {
+                "name": "eth0",
+                "index": 2
+              },
+              {
+                "name": "wf-other",
+                "index": 3
+              }
+            ]
+          }
+        ]
+      },
+      "portSelectors": {
+        "available": true,
+        "protocols": [
+          "tcp",
+          "udp"
+        ],
+        "maxUnitsPerSelector": 15,
+        "rangeUnits": 2,
+        "sourceOptional": true,
+        "destinationRequired": true,
+        "numericOnly": true
+      },
+      "actions": [
+        "allow",
+        "deny",
+        "reject"
+      ],
+      "direction": "in",
+      "protocols": [
+        {
+          "protocol": "tcp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "destination-single-or-range",
+          "available": true
+        },
+        {
+          "protocol": "udp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "destination-single-or-range",
+          "available": true
+        },
+        {
+          "protocol": "any",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "destination-single-tcp-udp",
+          "available": true
+        },
+        {
+          "protocol": "ipv6",
+          "families": [
+            4
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "esp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "ah",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "igmp",
+          "families": [
+            4
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "gre",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "vrrp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        }
+      ],
+      "broadPortlessProtected": [
+        "any",
+        "tcp",
+        "udp"
+      ],
+      "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol.",
+      "annotationSelectors": {
+        "available": true,
+        "logModes": [
+          "none",
+          "log",
+          "log-all"
+        ],
+        "commentMaxUtf8Bytes": 96,
+        "protocols": [
+          "tcp",
+          "udp"
+        ],
+        "directions": [
+          "in",
+          "out"
+        ],
+        "rateLimitPerMinute": 3,
+        "rateLimitBurst": 10,
+        "commentMetadataOnly": true
+      }
+    }
+  },
+  "unavailable": {
+    "snapshot": "80bc9550804acd915ce6a2bef00574301a1b77a0341b1063687c2f6022bccea4",
+    "rules": [
+      {
+        "position": 1,
+        "identity": "3012f9c9666ebf0f8edab66d4a0766d2f80d8cc2bc646e00df108f9cfee44ddf",
+        "family": "ipv4",
+        "action": "allow",
+        "protocol": "tcp",
+        "direction": "in",
+        "interface": null,
+        "inputInterface": null,
+        "outputInterface": null,
+        "source": "0.0.0.0/0",
+        "destination": "0.0.0.0/0",
+        "sourcePort": "any",
+        "destinationPort": "22",
+        "enabled": true,
+        "manageable": false,
+        "protected": true,
+        "rule": {
+          "family": 4,
+          "action": "allow",
+          "protocol": "tcp",
+          "source": "0.0.0.0/0",
+          "destination": "0.0.0.0/0",
+          "portStart": 22,
+          "portEnd": 22
+        },
+        "reason": "Annotated host reload preimage unqualified. Use local console.",
+        "raw": null,
+        "logicalPosition": 1
+      },
+      {
+        "position": 2,
+        "identity": "32766e7088688ae30d84a1c6532ab2ecfda31645d0df9b666787e8b7d5f04dbf",
+        "family": "ipv4",
+        "action": "allow",
+        "protocol": "tcp",
+        "direction": "in",
+        "interface": null,
+        "inputInterface": null,
+        "outputInterface": null,
+        "source": "0.0.0.0/0",
+        "destination": "0.0.0.0/0",
+        "sourcePort": "any",
+        "destinationPort": "18080",
+        "enabled": true,
+        "manageable": false,
+        "protected": false,
+        "rule": {
+          "family": 4,
+          "action": "allow",
+          "protocol": "tcp",
+          "source": "0.0.0.0/0",
+          "destination": "0.0.0.0/0",
+          "portStart": 18080,
+          "portEnd": 18080,
+          "logMode": "log",
+          "comment": "Rule 42 - سلام"
+        },
+        "reason": "Annotated host reload preimage unqualified. Use local console.",
+        "raw": null,
+        "logicalPosition": 2
+      },
+      {
+        "position": 3,
+        "identity": "97e26be8a6c64703578c9a9cea46eca435f72ff1ef42e873873532bc3ce0a033",
+        "family": "ipv6",
+        "action": "allow",
+        "protocol": "udp",
+        "direction": "out",
+        "interface": "eth0",
+        "inputInterface": null,
+        "outputInterface": null,
+        "source": "::/0",
+        "destination": "::/0",
+        "sourcePort": "23000",
+        "destinationPort": "18081",
+        "enabled": true,
+        "manageable": false,
+        "protected": false,
+        "rule": {
+          "family": 6,
+          "action": "allow",
+          "protocol": "udp",
+          "source": "::/0",
+          "destination": "::/0",
+          "portStart": null,
+          "portEnd": null,
+          "direction": "out",
+          "interface": "eth0",
+          "sourcePorts": [
+            [
+              23000,
+              23000
+            ]
+          ],
+          "destinationPorts": [
+            [
+              18081,
+              18081
+            ]
+          ],
+          "logMode": "none",
+          "comment": "IPv6 UDP"
+        },
+        "reason": "Annotated host reload preimage unqualified. Use local console.",
+        "raw": null,
+        "logicalPosition": 3
+      }
+    ],
+    "toggleSupported": true,
+    "ruleCapabilities": {
+      "qualifiedUfwVersion": "0.36.2-6",
+      "observedUfwVersion": "0.36.2-6",
+      "expandedAvailable": true,
+      "directionSelectors": {
+        "available": true,
+        "directions": [
+          "in",
+          "out"
+        ],
+        "outboundRequiresBothPorts": true,
+        "routeAvailable": false,
+        "interfaceAvailable": true,
+        "interfaces": [
+          {
+            "name": "eth0",
+            "index": 2
+          },
+          {
+            "name": "wf-other",
+            "index": 3
+          }
+        ]
+      },
+      "routeSelectors": {
+        "available": false,
+        "protocols": [
+          "tcp",
+          "udp"
+        ],
+        "requiresDistinctInterfaces": true,
+        "requiresBothPorts": true,
+        "requiresExplicitNetworks": true,
+        "forwardingReadOnly": true,
+        "reloadPolicyQualified": true,
+        "liveReloadQualified": false,
+        "reloadPolicyDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "configuredDefaultPolicy": "drop",
+        "families": [
+          {
+            "family": 4,
+            "forwarding": "enabled",
+            "available": false,
+            "eligibleInterfaces": [
+              {
+                "name": "eth0",
+                "index": 2
+              },
+              {
+                "name": "wf-other",
+                "index": 3
+              }
+            ]
+          },
+          {
+            "family": 6,
+            "forwarding": "enabled",
+            "available": false,
+            "eligibleInterfaces": [
+              {
+                "name": "eth0",
+                "index": 2
+              },
+              {
+                "name": "wf-other",
+                "index": 3
+              }
+            ]
+          }
+        ]
+      },
+      "portSelectors": {
+        "available": true,
+        "protocols": [
+          "tcp",
+          "udp"
+        ],
+        "maxUnitsPerSelector": 15,
+        "rangeUnits": 2,
+        "sourceOptional": true,
+        "destinationRequired": true,
+        "numericOnly": true
+      },
+      "actions": [
+        "allow",
+        "deny",
+        "reject"
+      ],
+      "direction": "in",
+      "protocols": [
+        {
+          "protocol": "tcp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "destination-single-or-range",
+          "available": true
+        },
+        {
+          "protocol": "udp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "destination-single-or-range",
+          "available": true
+        },
+        {
+          "protocol": "any",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "destination-single-tcp-udp",
+          "available": true
+        },
+        {
+          "protocol": "ipv6",
+          "families": [
+            4
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "esp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "ah",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "igmp",
+          "families": [
+            4
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "gre",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "vrrp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        }
+      ],
+      "broadPortlessProtected": [
+        "any",
+        "tcp",
+        "udp"
+      ],
+      "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol.",
+      "annotationSelectors": {
+        "available": false,
+        "logModes": [
+          "none",
+          "log",
+          "log-all"
+        ],
+        "commentMaxUtf8Bytes": 96,
+        "protocols": [
+          "tcp",
+          "udp"
+        ],
+        "directions": [
+          "in",
+          "out"
+        ],
+        "rateLimitPerMinute": 3,
+        "rateLimitBurst": 10,
+        "commentMetadataOnly": true
+      }
+    }
+  },
+  "base": {
+    "family": 4,
+    "action": "allow",
+    "protocol": "tcp",
+    "source": "0.0.0.0/0",
+    "destination": "0.0.0.0/0",
+    "portStart": 18080,
+    "portEnd": 18080
+  },
+  "annotated": {
+    "family": 4,
+    "action": "allow",
+    "protocol": "tcp",
+    "source": "0.0.0.0/0",
+    "destination": "0.0.0.0/0",
+    "portStart": 18080,
+    "portEnd": 18080,
+    "logMode": "log",
+    "comment": "Rule 42 - سلام"
+  },
+  "replacement": {
+    "family": 4,
+    "action": "allow",
+    "protocol": "tcp",
+    "source": "0.0.0.0/0",
+    "destination": "0.0.0.0/0",
+    "portStart": 18080,
+    "portEnd": 18080,
+    "logMode": "log-all",
+    "comment": "All matching"
+  },
+  "outbound": {
+    "family": 6,
+    "action": "allow",
+    "protocol": "udp",
+    "source": "::/0",
+    "destination": "::/0",
+    "portStart": null,
+    "portEnd": null,
+    "direction": "out",
+    "interface": "eth0",
+    "sourcePorts": [
+      [
+        23000,
+        23000
+      ]
+    ],
+    "destinationPorts": [
+      [
+        18081,
+        18081
+      ]
+    ],
+    "logMode": "none",
+    "comment": "IPv6 UDP"
+  },
+  "preview": {
+    "changeId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "operation": "update",
+    "before": "[ 2] 18080/tcp     ALLOW IN    Anywhere",
+    "after": {
+      "family": 4,
+      "action": "allow",
+      "protocol": "tcp",
+      "source": "0.0.0.0/0",
+      "destination": "0.0.0.0/0",
+      "portStart": 18080,
+      "portEnd": 18080,
+      "logMode": "log-all",
+      "comment": "All matching"
+    },
+    "selectedRule": {
+      "family": 4,
+      "action": "allow",
+      "protocol": "tcp",
+      "source": "0.0.0.0/0",
+      "destination": "0.0.0.0/0",
+      "portStart": 18080,
+      "portEnd": 18080,
+      "logMode": "log",
+      "comment": "Rule 42 - سلام"
+    },
+    "logicalPosition": 2,
+    "desiredTransition": {
+      "before": "active",
+      "after": "active"
+    },
+    "interfaceBindings": {},
+    "routeBindings": [],
+    "expiresIn": 120,
+    "rollbackSeconds": 90,
+    "protectedPorts": [
+      22,
+      2222,
+      5443
+    ],
+    "warning": "Per-rule logging can increase kernel log volume; native limit is 3/minute with burst 10. Verify external reachability before confirmation; out-of-band access required. Disabling a deny/reject or enabling an allow can open traffic. Disabled rules are not active until explicitly enabled. Do not edit UFW outside WallForge during a transaction."
+  },
+  "pending": {
+    "changeId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "actor": "alice",
+    "deadlineUtc": 1100,
+    "before": [
+      "[ 1] 22/tcp     ALLOW IN    Anywhere",
+      "[ 2] 18080/tcp     ALLOW IN    Anywhere",
+      "[ 3] Anywhere/udp (v6)     ALLOW IN    Anywhere (v6)"
+    ],
+    "after": [
+      "[ 1] 22/tcp     ALLOW IN    Anywhere",
+      "[ 2] 18080/tcp     ALLOW IN    Anywhere",
+      "[ 3] Anywhere/udp (v6)     ALLOW IN    Anywhere (v6)"
+    ],
+    "pending": true,
+    "protectedPorts": [
+      22,
+      2222,
+      5443
+    ],
+    "operation": "update",
+    "selectedRule": {
+      "family": 4,
+      "action": "allow",
+      "protocol": "tcp",
+      "source": "0.0.0.0/0",
+      "destination": "0.0.0.0/0",
+      "portStart": 18080,
+      "portEnd": 18080,
+      "logMode": "log",
+      "comment": "Rule 42 - سلام"
+    },
+    "resultRule": {
+      "family": 4,
+      "action": "allow",
+      "protocol": "tcp",
+      "source": "0.0.0.0/0",
+      "destination": "0.0.0.0/0",
+      "portStart": 18080,
+      "portEnd": 18080,
+      "logMode": "log-all",
+      "comment": "All matching"
+    },
+    "logicalPosition": 2,
+    "desiredTransition": {
+      "before": "active",
+      "after": "active"
+    },
+    "interfaceBindings": {},
+    "routeBindings": []
+  },
+  "clearing": {
+    "changeId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "operation": "update",
+    "before": "[ 2] 18080/tcp     ALLOW IN    Anywhere",
+    "after": {
+      "family": 4,
+      "action": "allow",
+      "protocol": "tcp",
+      "source": "0.0.0.0/0",
+      "destination": "0.0.0.0/0",
+      "portStart": 18080,
+      "portEnd": 18080
+    },
+    "selectedRule": {
+      "family": 4,
+      "action": "allow",
+      "protocol": "tcp",
+      "source": "0.0.0.0/0",
+      "destination": "0.0.0.0/0",
+      "portStart": 18080,
+      "portEnd": 18080,
+      "logMode": "log",
+      "comment": "Rule 42 - سلام"
+    },
+    "logicalPosition": 2,
+    "desiredTransition": {
+      "before": "active",
+      "after": "active"
+    },
+    "interfaceBindings": {},
+    "routeBindings": [],
+    "expiresIn": 120,
+    "rollbackSeconds": 90,
+    "protectedPorts": [
+      22,
+      2222,
+      5443
+    ],
+    "warning": "Verify external reachability before confirmation; out-of-band access required. Disabling a deny/reject or enabling an allow can open traffic. Disabled rules are not active until explicitly enabled. Do not edit UFW outside WallForge during a transaction."
+  }
+}
