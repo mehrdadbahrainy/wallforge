@@ -19,7 +19,7 @@ const browser=await chromium.launch({headless:true,...(process.env.WF_LOCAL_CHRO
 try{
  const page=await browser.newPage({viewport:{width:1440,height:820}});
  const errors=[];page.on('pageerror',e=>errors.push(e.message));await observePreviews(page);
- let cap=fixture.unqualified,rows=structuredClone(fixture.snapshot.rules),rev=1,auth=false,session,role='admin',posts=[],plan,pending,bad='';
+ let cap=fixture.unqualified,rows=structuredClone(fixture.snapshot.rules),rev=1,auth=false,session,role='admin',posts=[],plan,pending,bad='',releaseHeld;
  const fmt=p=>p.map(([a,b])=>a===b?String(a):a+':'+b).join(',');
  const rowFor=r=>({family:r.family===4?'ipv4':'ipv6',action:r.action,protocol:r.protocol,source:r.source,destination:r.destination,direction:'route',interface:null,inputInterface:r.inputInterface,outputInterface:r.outputInterface,sourcePort:fmt(r.sourcePorts),destinationPort:fmt(r.destinationPorts),enabled:true,manageable:true,protected:false,reason:null,raw:null,rule:r});
  const ordered=()=>{let index=0;return rows.map((r,i)=>{
@@ -46,8 +46,14 @@ try{
   if(path.endsWith('/users'))return reply(200,{users:[],groups:[]});if(path.endsWith('/audit'))return reply(200,[]);
   if(path.endsWith('/pending'))return reply(200,pending?.state??{pending:false});
   if(!path.includes('/changes/'))return reply(404,{});
+  if(path.endsWith('/preview')&&request.method()==='GET')return reply(405,{error:'Test read is not preview POST'});
   assert.equal(request.method(),'POST');assert.equal(request.headers()['x-wallforge-csrf'],'bound');const body=request.postDataJSON();posts.push({path,body});
   if(path.endsWith('/preview')){
+   if(bad==='transport')return route.abort('failed');
+   if(bad==='malformedJson')return route.fulfill({status:200,contentType:'application/json',body:'{'});
+   if(bad==='overflow')return route.fulfill({status:200,contentType:'application/json',body:' '.repeat(16385)});
+   if(bad==='busy')return reply(409,{error:'Another firewall request is in progress.'});
+   if(bad==='held'){await new Promise(r=>releaseHeld=r);try{return await reply(200,{notAPlan:true});}catch{return;}};
    const selected=ordered().find(r=>r.identity===body.identity)??null;
    if(body.operation!=='create'){assert.ok(selected?.manageable&&!selected.protected);assert.equal(body.snapshot,data().snapshot);assert.equal(body.index,selected.position);}
    const after=body.operation==='rule-enable'?selected.rule:body.rule;
@@ -115,6 +121,27 @@ try{
  await selectedAction('Discard disabled rule 1','rule-discard');await rollback();
  await selectedAction('Enable rule 1','rule-enable');await confirm();
  await selectedAction('Delete rule 1','delete',true);await rollback();
+ // Test-only original handler proof: real packaged Angular, exact POST,
+ // expected conflict JSON EOF, malformed/overflow/transport refusals.
+ await open();await route();await fill(fixture.create);
+ const count=()=>page.evaluate(()=>window.__wfAcceptancePreviews.count());
+ const applyCount=posts.filter(p=>p.path.endsWith('/apply')).length;
+ const beforeGet=await count();const onlyGet=await page.evaluate(async()=>{const r=await fetch('/api/host/firewall/changes/preview',{cache:'no-store'});return r.status;});assert.equal(onlyGet,405);assert.equal(await count(),beforeGet);
+ bad='busy';const busy=await preview(409);assert.equal(busy.response.error,'Another firewall request is in progress.');await modal.waitFor({state:'hidden'});await ready();await open();await route();await fill(fixture.create);
+ for(const [kind,event,classification] of [['malformedJson','eof','invalid-json'],['overflow','oversize','response-byte-limit'],['transport','fetch-rejection','fetch-rejected']]){
+  const offset=await count(),priorPosts=posts.length;bad=kind;await button('Preview change').click();await page.waitForFunction(i=>window.__wfAcceptancePreviews.settled(i),offset);const observed=await page.evaluate(i=>window.__wfAcceptancePreviews.take(i),offset);assert.equal(observed.event,event);assert.equal(observed.classification,classification);assert.equal(observed.data,null);assert.ok(observed.bytes<=16384);assert.equal(await count(),offset+1);assert.equal(posts.length,priorPosts+1);console.log('Preview observer negative '+kind+' '+observed.event+' '+observed.classification);if(kind==='transport'){await page.getByRole('heading',{name:'Session verification required'}).waitFor();assert.equal(await button('Apply with rollback').count(),0);await button('Retry session check').click();await button('Firewall').click();await ready();await open();await route();await fill(fixture.create);}else{await modal.getByRole('alert').waitFor();assert.equal(await button('Apply with rollback').count(),0);}
+ }
+ // Manual valid click must produce a fresh record; no auto retry or cached
+ // observed payload. A deliberately extra mock preview POST is detected, not
+ // replayed by observer. This mock operation is never applied.
+ // A same-app session-continuity hint cancels the real Angular subscriber.
+ bad='held';releaseHeld=undefined;const abortOffset=await count(),abortPosts=posts.length;const started=page.waitForRequest(r=>r.method()==='POST'&&r.url().endsWith('/changes/preview'));await button('Preview change').click();await started;await page.waitForFunction(i=>window.__wfAcceptancePreviews.count()===i+1,abortOffset);await new Promise((resolve,reject)=>{let n=0;const timer=setInterval(()=>{if(releaseHeld||++n>100){clearInterval(timer);releaseHeld?resolve():reject(Error('held preview not reached'));}},20);});
+ await page.evaluate(()=>{const channel=new BroadcastChannel('wallforge-session-state');channel.postMessage('changed');channel.close();});await page.waitForFunction(i=>window.__wfAcceptancePreviews.settled(i),abortOffset);const aborted=await page.evaluate(i=>window.__wfAcceptancePreviews.take(i),abortOffset);assert.equal(aborted.event,'abort');assert.equal(aborted.classification,'original-signal-abort');assert.equal(aborted.data,null);assert.equal(posts.length,abortPosts+1);releaseHeld();await button('Firewall').click();await ready();assert.equal(await button('Apply with rollback').count(),0);await open();await route();await fill(fixture.create);console.log('PASS actual Angular original signal abort, no replay or stale preview');
+ bad='';const fresh=await preview();assert.deepEqual(fresh.request.rule,fixture.create);await button('Apply with rollback').waitFor();await cancel();
+ await open();await route();await fill(fixture.create);const extraBefore=await count(),extraPosts=posts.length;
+ const duplicateAction={click:async()=>{await button('Preview change').click();await page.evaluate(async rule=>{const r=await fetch('/api/host/firewall/changes/preview',{method:'POST',headers:{'Content-Type':'application/json','X-WallForge-CSRF':'bound'},body:JSON.stringify({operation:'create',index:null,rule}),signal:AbortSignal.timeout(5000)});await r.json();},fixture.create);}};
+ await assert.rejects(observePreviewClick(page,duplicateAction),/exactly one application preview POST/);assert.equal(await count(),extraBefore+2);assert.equal(posts.length,extraPosts+2);assert.equal(posts.filter(p=>p.path.endsWith('/apply')).length,applyCount);await cancel();
+ console.log('PASS original preview reader EOF success/409, malformed/overflow/transport failure, exact fresh manual result, ignored GET and extra POST rejection; no apply or replay');
  // Unqualified inventory and missing eligible pair must not offer routed choice.
  cap=fixture.unqualified;rev++;await button('Refresh rules').click();await page.waitForFunction(()=>document.querySelector('[aria-label="Edit rule 1"]')?.disabled===true);await open();assert.deepEqual(await field('Direction').locator('option').evaluateAll(o=>o.map(x=>x.value)),['in','out']);await cancel();
  cap=fixture.only6;rev++;await button('Refresh rules').click();await page.waitForFunction(()=>document.querySelector('[aria-label="Edit rule 3"]')?.disabled===false);await open();assert.deepEqual(await field('Direction').locator('option').evaluateAll(o=>o.map(x=>x.value)),['in','out']);await field('IP version').selectOption({label:'IPv6'});await route();await page.setViewportSize({width:320,height:700});assert.ok(await modal.evaluate(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1;}));await page.keyboard.press('Escape');await modal.waitFor({state:'hidden'});

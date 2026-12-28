@@ -1,3 +1,5 @@
+import {observePreviews,observePreviewClick} from './preview-observation.mjs';
+import {observeA2,observeA2Click} from './native-a2-observation.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {isIP} from 'node:net';
@@ -22,15 +24,16 @@ const kernel=(r)=>{const v6=r.family===6,tag="'dapp_"+r.applicationProfile.repla
 };
 const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${pin}`,'--no-proxy-server']});
 try {
- const page=await browser.newPage({viewport:{width:1280,height:800}}),reads=[],mutations=[];
- page.on('request',req=>{const p=new URL(req.url());if(p.pathname.endsWith('/firewall/application-profiles'))reads.push({method:req.method(),search:p.search,body:req.postData()});if(p.pathname.startsWith('/api/host/')&&req.method()!=='GET')mutations.push(p.pathname);});
+ const page=await browser.newPage({viewport:{width:1280,height:800}}),reads=[],mutations=[];let appliedId=null;
+ await observePreviews(page);await observeA2(page);
+ page.on('request',req=>{const p=new URL(req.url());if(p.pathname.endsWith('/firewall/application-profiles'))reads.push({method:req.method(),hasQuery:!!p.search,hasBody:req.postData()!==null});if(p.pathname.startsWith('/api/host/')&&req.method()!=='GET')mutations.push(p.pathname);});
  const button=name=>page.getByRole('button',{name,exact:true}),modal=page.locator('dialog.firewall-dialog'),field=name=>modal.getByLabel(name,{exact:true});
  const ready=()=>page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
  const login=async(name,pw)=>{await page.locator('#loginName').fill(name);await page.locator('#loginPassword').fill(pw);await button('Sign in').click();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await button('Firewall').click();};
- const read=async()=>{const r=page.waitForResponse(x=>x.url().endsWith('/firewall/application-profiles'));await button('Read eligible profiles').click();const res=await r;assert.equal(res.status(),200);const c=await res.json();assert.equal(c.available,true);await modal.getByText(/Verified catalogue:/).waitFor();return c;};
- const preview=async(expected,operation)=>{const response=page.waitForResponse(r=>r.url().endsWith('/changes/preview'));await button('Preview change').click();const res=await response;assert.equal(res.status(),200);const p=await res.json();assert.equal(p.operation,operation);assert.deepEqual(p.after,expected);assert.ok(p.protectedPorts.includes(22)&&p.protectedPorts.includes(5443)&&!p.protectedPorts.includes(18080));return p;};
- const apply=async(p)=>{const a=button(p.operation==='delete'?'Delete with rollback':'Apply with rollback');await a.waitFor();assert.equal(await a.isEnabled(),false);await modal.getByLabel(/understand the risks/).check();const response=page.waitForResponse(r=>r.url().endsWith('/changes/apply'));await a.click();const res=await response;assert.equal(res.status(),200);const pending=await res.json();assert.equal(pending.changeId,p.changeId);assert.deepEqual(pending.resultRule,p.after);assert.deepEqual(pending.selectedRule,p.selectedRule);await page.getByText(/Confirmation pending/).waitFor();assert.equal(await button(p.operation==='delete'?'Confirm deletion':'Confirm change').isEnabled(),false);return pending;};
- const resolveChange=async(keep,del=false)=>{const op=keep?'confirm':'rollback',response=page.waitForResponse(r=>r.url().endsWith('/changes/'+op));if(keep){await modal.getByLabel(/verified external connectivity/).check();await button(del?'Confirm deletion':'Confirm change').click();}else await button('Roll back now').click();const res=await response;assert.equal(res.status(),200);assert.equal((await res.json()).pending,false);await ready();};
+ const read=async()=>{const c=(await observeA2Click(page,'catalogue',button('Read eligible profiles'))).response;assert.equal(c.available,true);await modal.getByText(/Verified catalogue:/).waitFor();return c;};
+ const preview=async(expected,operation)=>{const p=(await observePreviewClick(page,button('Preview change'))).response;assert.equal(p.operation,operation);assert.deepEqual(p.after,expected);assert.ok(p.protectedPorts.includes(22)&&p.protectedPorts.includes(5443)&&!p.protectedPorts.includes(18080));return p;};
+ const apply=async(p)=>{const a=button(p.operation==='delete'?'Delete with rollback':'Apply with rollback');await a.waitFor();assert.equal(await a.isEnabled(),false);await modal.getByLabel(/understand the risks/).check();const observed=await observeA2Click(page,'apply',a);assert.equal(observed.request.changeId,p.changeId);const pending=observed.response;assert.equal(pending.changeId,p.changeId);assert.equal(appliedId,null);appliedId=p.changeId;assert.deepEqual(pending.resultRule,p.after);assert.deepEqual(pending.selectedRule,p.selectedRule);await page.getByText(/Confirmation pending/).waitFor();assert.equal(await button(p.operation==='delete'?'Confirm deletion':'Confirm change').isEnabled(),false);return pending;};
+ const resolveChange=async(keep,del=false)=>{const op=keep?'confirm':'rollback';if(keep)await modal.getByLabel(/verified external connectivity/).check();const observed=await observeA2Click(page,op,button(keep?(del?'Confirm deletion':'Confirm change'):'Roll back now'));assert.equal(observed.request.changeId,appliedId);assert.equal(observed.response.pending,false);appliedId=null;await ready();};
  await page.goto(url.href);await login('wf-a2-browser-admin',password);await ready();
  for(const [family,proto] of [[4,'tcp'],[6,'udp']]){
   assert.equal(packet(family,proto),false);await button('Add rule').click();await field('Source IP/CIDR').waitFor();
@@ -54,6 +57,6 @@ try {
   assert.equal(hashes(),start);assert.deepEqual(live(),chains);vm('test','!','-e',journal);vm('test','!','-e',disabled);
  }
  const beforeReads=reads.length;await button('Sign out').click();await login('wf-a2-browser-viewer',viewer);await page.getByRole('heading',{name:/UFW rules/}).waitFor();assert.equal(await button('Add rule').count(),0);assert.equal(reads.length,beforeReads);
- assert.ok(reads.length>=12&&reads.every(r=>r.method==='GET'&&r.search===''&&r.body===null));assert.ok(mutations.every(p=>/^\/api\/host\/firewall\/changes\/(preview|apply|confirm|rollback)$/.test(p)));assert.equal(hashes(),start);assert.deepEqual(live(),chains);
+ assert.equal(reads.length,12);assert.ok(reads.every(r=>r.method==='GET'&&r.hasQuery===false&&r.hasBody===false));assert.deepEqual(mutations,Array.from({length:2},()=>['confirm','rollback','confirm','rollback','confirm','confirm'].flatMap(op=>['preview','apply',op])).flat().map(op=>'/api/host/firewall/changes/'+op));assert.equal(appliedId,null);assert.equal(hashes(),start);assert.deepEqual(live(),chains);
  console.log('PASS actual installed native A2 profile rule browser: IPv4 TCP/IPv6 UDP exact profile digests, native tags/selector/packet/adjacent, update and durable rollback, desired enable/disable, exact deletion/baseline, viewer role, no profile definition writes.');
 }finally{await browser.close();}

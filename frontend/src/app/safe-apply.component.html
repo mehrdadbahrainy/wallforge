@@ -52,8 +52,6 @@
 }
 </dialog>
 }@else{<p class="notice">Firewall Safe Apply is unavailable in this read-only environment.</p>}
-@if(!pending()?.pending){
-  @defer (on immediate){<wf-firewall-rules-table [data]="rows()" [raw]="rules()" [status]="firewallState()" [loading]="rowsLoading()" [error]="rowsError()" [readOnly]="readOnly()" [locked]="locked()" [editorActive]="editorOpen()" (refresh)="refreshRules()" (add)="openAdd($event)" (action)="openRow($event)"/>}
-  @placeholder {<p class="state-message" role="status">Loading structured rule interface…</p>}
-  @error {<p class="alert" role="alert">Rule interface unavailable. Refresh to retry.</p>}
-}
+@defer (on immediate){<wf-firewall-workspace [showRules]="!pending()?.pending" [agentBusy]="busy()||rowsLoading()" [data]="rows()" [raw]="rules()" [status]="firewallState()" [loading]="rowsLoading()" [error]="rowsError()" [readOnly]="readOnly()" [locked]="locked()" [editorActive]="editorOpen()" (refresh)="refreshRules()" (add)="openAdd($event)" (action)="openRow($event)"/>}
+@placeholder {<p class="state-message" role="status">Loading firewall…</p>}
+@error {<p class="alert" role="alert">Firewall view unavailable. Refresh.</p>}

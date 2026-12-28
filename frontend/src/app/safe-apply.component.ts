@@ -5,7 +5,7 @@ import { firstValueFrom } from 'rxjs';
 import {FirewallReviewPresentationComponent} from './firewall-review-presentation.component';
 import {FirewallEditorPresentationComponent} from './firewall-editor-presentation.component';
 import {FirewallPreviewDetailsComponent} from './firewall-preview-details.component';
-import { FirewallRulesTableComponent } from './firewall-rules-table.component';
+import { FirewallWorkspaceComponent } from './firewall-workspace.component';
 import { FirewallSnapshotDetailsComponent } from './firewall-snapshot-details.component';
 import { FirewallRule, RuleSnapshot, RuleRow, RowOperation, rowActionAllowed, ruleNumber, isLifecycle, validLifecycle, sameRule, LifecycleReview, editableRule, samePortSelectors, sameScope, bindingKey, sameRouteNetworks, sameAnnotations, hasAnnotations, ProfileBinding, ProfileProof, hasProfile, sameProfile, profileReview, profileProofMatches, profileInventoryBlocked, exactProtected, sensitiveRule } from './firewall-rules-view';
 export type { FirewallRule } from './firewall-rules-view';
@@ -26,7 +26,7 @@ function exactJournal(a:LifecycleReview,result:FirewallRule|null|undefined,b:Lif
  return validLifecycle(b)&&bindingKey(a)===bindingKey(b)&&(!(profileReview(a)||hasProfile(result)||profileReview(b))||exactProtected(a.protectedPorts,b.protectedPorts))&&a.operation===b.operation&&a.logicalPosition===b.logicalPosition&&(a.selectedRule?sameRule(a.selectedRule,b.selectedRule):b.selectedRule===null)&&(result?sameRule(result,b.resultRule):b.resultRule===null);
 }
 const rowOps:Operation[]=['update','delete','rule-enable','rule-disable','rule-discard'];
-@Component({selector:'wf-safe-apply',standalone:true,imports:[FormsModule,FirewallRulesTableComponent,FirewallSnapshotDetailsComponent,FirewallPreviewDetailsComponent,FirewallEditorPresentationComponent,FirewallReviewPresentationComponent],templateUrl:'./safe-apply.component.html',styleUrl:'./safe-apply.component.css'})
+@Component({selector:'wf-safe-apply',standalone:true,imports:[FormsModule,FirewallWorkspaceComponent,FirewallSnapshotDetailsComponent,FirewallPreviewDetailsComponent,FirewallEditorPresentationComponent,FirewallReviewPresentationComponent],templateUrl:'./safe-apply.component.html',styleUrl:'./safe-apply.component.css'})
 export class SafeApplyComponent implements OnInit, OnDestroy, OnChanges, AfterViewChecked {
   readonly rules = input.required<string[]>();readonly firewallState=input('active');readonly firewallAvailable=input(true);readonly firewallError=input<string|null>(null);
   readonly token=input.required<string>();readonly actor=input.required<string>();readonly deploymentMode=input('native');readonly readOnly=input(false);readonly changed=output<void>();
