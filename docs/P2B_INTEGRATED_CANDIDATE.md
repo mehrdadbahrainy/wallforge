@@ -3,18 +3,7 @@
 **NOT a qualified release, not installed, not production-ready.** This draft
 combines three exact preexisting review branches in a separate cloud checkout:
 
-- #87 0.3.9 P2A/session candidate: `783235635ddb453d732d28019966ffede154d966`.
-  Its strict native resource comparator is still genuine 0/3 red on the
-  candidate (+17,060 / +16,912 / +16,888 KiB private growth vs strict
-  <16,384 KiB). The file-descriptor lifetime/role-allocation improvements
-  are valid but insufficient. The exact resource correction must be independently qualified, and any later
-  qualified successor incorporated, before finalizing this candidate. No
-  threshold, request count, warmup, sample, GC policy or resource gate relaxed.
-  This provisional integration also incorporates the exact latest #87 successor
-  `13fc8baf79ca2c588c0fd45638343cb9db02c395` (tree `4bc13cb4`), which merges
-  #85 measured bound-role correction `2535809ed0f3772b066ddee8b2a455031725c279`.
-  The corrected source still requires exact strict native qualification before
-  the 0.3.10 phase can be finalized.
+- #87 0.3.9 P2A/session candidate: original `783235635ddb453d732d28019966ffede154d966` strict native comparator was genuine 0/3 red (+17,060 / +16,912 / +16,888 KiB private growth vs strict <16,384 KiB). It was superseded by `13fc8baf79ca2c588c0fd45638343cb9db02c395`, incorporating measured bound-role correction #85 `2535809ed0f3772b066ddee8b2a455031725c279`. Its native/idle/strict passed but coverage catch remained red. Exact #87 successor `fd8affe645b6506efce0133e8db62ac5e112ab9d` passed strict native 3/3 and coverage; actual functional native P2A/warning/Continue passed but genuine pending expiry gate timed out awaiting exclusive CDP /auth/me 401 event, so the exact full gate did not pass. This draft now incorporates exact reviewed test-only successor `7e7b8a0a5e967ae085a6ab8e46c255eac9b1235d` (tree `41e463ab6e728e533ab2dc3bf994c66670a673ee`): actual browser-monotonic visible sign-in timing, independent CA-pinned read-only old-cookie401, exact one POST and pending/timer byte proof. No product timeout, sample, GC, strict threshold, native or coverage gate is relaxed. Full 7e7 native/strict qualification remains ongoing and must complete before combined 0.3.10 native qualification.
 - #88 UI-only P2B: `412c283992ee6c6b21b32f48178821c058db14e3`, immutable
   merge base f5eef4dc, exact cloud UI standalone 70/70, 16/16 synthetic
   Chromium and 112/112 authored AppComponent ranges, 299,966 initial bytes
