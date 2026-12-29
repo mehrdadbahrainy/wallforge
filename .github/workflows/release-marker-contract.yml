@@ -1,0 +1,35 @@
+name: Release marker mocked contract
+on:
+  pull_request:
+    branches: ['ci/release-contract-base']
+    paths:
+      - 'ops/release/release_marker.py'
+      - 'tests/release/test_release_marker.py'
+      - '.github/workflows/release-marker-contract.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  mocked-only:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run mocked release marker contract without GitHub token or mutations
+        run: python3 -m unittest discover -s tests/release -p test_release_marker.py -v
+
+      - name: Read-only genuine escaped log capture (no output of raw bytes)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import importlib.util
+          spec=importlib.util.spec_from_file_location('marker','ops/release/release_marker.py')
+          m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+          log=m.fetch_job_logs(162558910818)
+          assert '\x1b' in log
+          assert 'mount: /sys/fs/cgroup: cannot remount cgroup read-write, is write-protected.' in log
+          assert 'exited  32' in log
+          print('PASS genuine exact escaped cgroup job log captured without displaying bytes')
+          PY
