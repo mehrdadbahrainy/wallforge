@@ -33,6 +33,19 @@ def system(*args,check=True,**kw):
 def evidence(label):print('PASS '+label,flush=True)
 
 
+def udp_fixture_ready(process,label):
+    # The same single five-second readiness gate; if it fails, preserve
+    # only bounded already-readable child diagnostics, without retrying.
+    import select
+    ready,_,_=select.select([process.stdout],[],[],5)
+    line=process.stdout.readline().strip() if ready else ''
+    if ready and line=='ready':return
+    stderr=''
+    if process.stderr is not None and select.select([process.stderr],[],[],0)[0]:
+        stderr=os.read(process.stderr.fileno(),1024).decode('utf-8','replace')
+    raise AssertionError((label,'UDP fixture not ready',bool(ready),process.poll(),line[:128],stderr))
+
+
 def expected_ufw_version():
     # Independent test oracle: exact signed distribution package identities,
     # never select an expectation from the API or installed agent's allowlist.
@@ -620,7 +633,7 @@ def single_profile_rule_acceptance(admin,baseline,admin_password):
         if proto=='tcp':assert probe(f,port)==expected,(f,proto,port,expected)
         else:
             addr='198.18.0.1' if f==4 else '2001:db8:31::1'
-            result=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(socket.AF_INET if f==4 else socket.AF_INET6),addr,str(port),check=False)
+            result=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(int(socket.AF_INET if f==4 else socket.AF_INET6)),addr,str(port),check=False)
             if result.returncode:assert 'TimeoutError' in result.stderr or 'ConnectionRefusedError' in result.stderr,(result.returncode,result.stderr)
             assert (result.returncode==0)==expected,(f,proto,port,expected,result.stderr)
     try:
@@ -628,8 +641,8 @@ def single_profile_rule_acceptance(admin,baseline,admin_password):
         edited,count=re.subn(rb'(?m)^[ \t]*services[ \t]*:[^\r\n]*',b'services: files',original_nss);assert count==1;nss.write_bytes(edited)
         for f,addr in ((4,'198.18.0.1'),(6,'2001:db8:31::1')):
             for port in (18080,18081):
-                server=subprocess.Popen(['python3','-u','-c',udp_server,str(socket.AF_INET if f==4 else socket.AF_INET6),addr,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(server)
-                ready,_,_=select.select([server.stdout],[],[],5);assert ready and server.stdout.readline().strip()=='ready'
+                server=subprocess.Popen(['python3','-u','-c',udp_server,str(int(socket.AF_INET if f==4 else socket.AF_INET6)),addr,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(server)
+                udp_fixture_ready(server,'A2 UDP fixture readiness')
         caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']['applicationProfileSelectors']
         print(json.dumps(dict(profileRuleDiscovery=caps,stockLive=observe_route_stock_live())),flush=True)
         assert caps['available'] and caps['catalogSha256']==admin.call(route)['catalogSha256'],caps
@@ -906,13 +919,12 @@ while True:
     try:
         for f,af,ip in peers:
             for port in (18080,18081):
-                proc=subprocess.Popen(['python3','-u','-c',server,str(af),ip,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                proc=subprocess.Popen(['python3','-u','-c',server,str(int(af)),ip,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                 servers.append(proc)
-                ready,_,_=select.select([proc.stdout],[],[],5)
-                assert ready and proc.stdout.readline().strip()=='ready','UDP fixture failed to become ready within 5 seconds'
+                udp_fixture_ready(proc,'P0 UDP fixture readiness')
         def udp(f,port=18080):
             af,ip=next((af,ip) for x,af,ip in peers if x==f)
-            return system('ip','netns','exec','wf-peer','python3','-c',client,str(af),ip,str(port),check=False).returncode==0
+            return system('ip','netns','exec','wf-peer','python3','-c',client,str(int(af)),ip,str(port),check=False).returncode==0
         for f,af,ip in peers:
             assert not udp(f) and not probe(f)
             r=dict(rule(family=f),protocol='any')
@@ -1021,7 +1033,7 @@ assert s.recv(64)==b'wf-typed-ports'
         if proto=='tcp':
             url=f'http://{host if f==4 else "["+host+"]"}:{dst}/'
             args=['curl','--noproxy','*','--max-time','2','--interface',peer,'--local-port',str(src),'-fsS',url]
-        else:args=['python3','-c',udp_client,str(af),peer,str(src),host,str(dst)]
+        else:args=['python3','-c',udp_client,str(int(af)),peer,str(src),host,str(dst)]
         result=system('ip','netns','exec','wf-peer',*args,check=False)
         # Bind/interface errors are fixture failures, not firewall denial.
         if result.returncode:
@@ -1049,10 +1061,9 @@ assert s.recv(64)==b'wf-typed-ports'
     try:
         for f,af,host,peer in peers:
             for port in (18080,18081,18082):
-                proc=subprocess.Popen(['python3','-u','-c',udp_server,str(af),host,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                proc=subprocess.Popen(['python3','-u','-c',udp_server,str(int(af)),host,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                 servers.append(proc)
-                ready,_,_=select.select([proc.stdout],[],[],5)
-                assert ready and proc.stdout.readline().strip()=='ready','UDP typed fixture not ready'
+                udp_fixture_ready(proc,'typed UDP fixture readiness')
         for f,af,host,peer in peers:
             for proto in ('tcp','udp'):
                 r=typed(f,proto)
@@ -1155,7 +1166,7 @@ assert s.recv(64)==b'wf-direction'
         if proto=='tcp':
             url=f'http://{target if f==4 else "["+target+"]"}:{dst}/'
             args=['curl','--noproxy','*','--max-time','2','--interface',local,'--local-port',str(src),'-fsS',url]
-        else:args=['python3','-c',udp_client,str(af),local,str(src),target,str(dst)]
+        else:args=['python3','-c',udp_client,str(int(af)),local,str(src),target,str(dst)]
         result=system(*prefix,*args,check=False)
         if result.returncode:
             assert not any(token in result.stderr.lower() for token in ('bind failed','failed to bind','could not bind','address already in use')),(f,proto,src,dst,result.returncode,result.stderr)
@@ -1220,13 +1231,11 @@ assert s.recv(64)==b'wf-direction'
                 proc=subprocess.Popen(['ip','netns','exec','wf-peer','python3','-m','http.server',str(port),'--bind',peer],
                                       stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
                 servers.append(proc)
-                udp=subprocess.Popen(['ip','netns','exec','wf-peer','python3','-u','-c',udp_server,str(af),peer,str(port)],
+                udp=subprocess.Popen(['ip','netns','exec','wf-peer','python3','-u','-c',udp_server,str(int(af)),peer,str(port)],
                                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-                servers.append(udp);ready,_,_=select.select([udp.stdout],[],[],5)
-                assert ready and udp.stdout.readline().strip()=='ready','peer UDP fixture readiness'
-            udp=subprocess.Popen(['python3','-u','-c',udp_server,str(af),host,'18080'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-            servers.append(udp);ready,_,_=select.select([udp.stdout],[],[],5)
-            assert ready and udp.stdout.readline().strip()=='ready','host UDP fixture readiness'
+                servers.append(udp);udp_fixture_ready(udp,'peer UDP fixture readiness')
+            udp=subprocess.Popen(['python3','-u','-c',udp_server,str(int(af)),host,'18080'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            servers.append(udp);udp_fixture_ready(udp,'host UDP fixture readiness')
         time.sleep(1)
         for f,af,host,peer in peers:
             for proto in ('tcp','udp'):
@@ -1405,7 +1414,7 @@ assert s.recv(64)==b'wf-route'
         if proto=='tcp':
             url=f'http://{destination if f==4 else "["+destination+"]"}:{dst}/'
             args=['curl','--noproxy','*','--max-time','2','--interface',source,'--local-port',str(src),'-fsS',url]
-        else:args=['python3','-c',udp_client,str(af),source,str(src),destination,str(dst)]
+        else:args=['python3','-c',udp_client,str(int(af)),source,str(src),destination,str(dst)]
         result=system('ip','netns','exec',srcns,*args,check=False)
         if result.returncode:
             assert not any(token in result.stderr.lower() for token in ('bind failed','failed to bind','could not bind','address already in use')),(f,proto,src,dst,result.returncode,result.stderr)
@@ -1461,10 +1470,9 @@ assert s.recv(64)==b'wf-route'
             for port in (18200,18201,18202):
                 proc=subprocess.Popen(['ip','netns','exec',dstns,'python3','-m','http.server',str(port),'--bind',destination],
                                       stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True);servers.append(proc)
-                udp=subprocess.Popen(['ip','netns','exec',dstns,'python3','-u','-c',udp_server,str(af),destination,str(port)],
+                udp=subprocess.Popen(['ip','netns','exec',dstns,'python3','-u','-c',udp_server,str(int(af)),destination,str(port)],
                                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(udp)
-                ready,_,_=select.select([udp.stdout],[],[],5)
-                assert ready and udp.stdout.readline().strip()=='ready','routed UDP fixture readiness'
+                udp_fixture_ready(udp,'routed UDP fixture readiness')
         assert [system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]==default_routes
         time.sleep(1)
         caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
@@ -1891,10 +1899,9 @@ while True:
     try:
         assert snapshot()==baseline and not JOURNAL.exists() and not DISABLED.exists()
         for af,host in ((socket.AF_INET,'198.18.0.1'),(socket.AF_INET6,'2001:db8:31::1')):
-            proc=subprocess.Popen(['python3','-u','-c',udp_server,str(af),host],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            proc=subprocess.Popen(['python3','-u','-c',udp_server,str(int(af)),host],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             servers.append(proc)
-            ready,_,_=select.select([proc.stdout],[],[],5)
-            assert ready and proc.stdout.readline().strip()=='ready'
+            udp_fixture_ready(proc,'P2C UDP fixture readiness')
         # TCP listeners are owned by the earlier established peer() fixture.
         ready_tmp=browser_gate/'ready.tmp';ready_tmp.write_text('READY\n');ready_tmp.replace(ready_file)
         wait_for(done_file.is_file,600) # coordination only; 90s rollback and session clocks unchanged
@@ -2044,14 +2051,13 @@ assert s.recvfrom(1024)[0]==b'annotation-fixture'
                 port=18080
                 def packet():
                     if proto=='tcp':return probe(f,port)
-                    x=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(af),host,str(port),check=False)
+                    x=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(int(af)),host,str(port),check=False)
                     assert x.returncode==0 or ('TimeoutError' in x.stderr or 'ConnectionRefusedError' in x.stderr),x.stderr
                     return x.returncode==0
                 if proto=='udp':
-                    proc=subprocess.Popen(['python3','-u','-c',udp_server,str(af),host,str(port)],
+                    proc=subprocess.Popen(['python3','-u','-c',udp_server,str(int(af)),host,str(port)],
                                           stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(proc)
-                    ready,_,_=select.select([proc.stdout],[],[],5)
-                    assert ready and proc.stdout.readline().strip()=='ready'
+                    udp_fixture_ready(proc,'native probe UDP fixture readiness')
                 assert not packet()
                 r=dict(rule(port,f),protocol=proto,logMode='log',comment='Rule 42 - سلام')
                 cid=begin(admin,r);assert packet() and log_packets(f,'input')>0
