@@ -1,0 +1,69 @@
+# Install or upgrade WallForge v0.3.14
+
+The supported native target is Ubuntu 24.04 LTS x86_64 with systemd. The self-contained package needs sudo and network access to the configured authenticated Ubuntu repositories during installation; it does not require the .NET SDK or Node.js. WallForge binds to loopback HTTPS. Do not expose it directly on the Internet. This release has not undergone an independent security audit. Start on a recoverable virtual machine, with backups and independent console access; the existence of a release is not operational-production approval.
+
+## Download and verify before installation
+
+Only use the official [v0.3.14 release](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14) when it is actually public. Download all five assets into a fresh directory, verify the checksums, and compare the embedded source commit and version with the release's CI-GATES.json. **Do not run the installer if any check fails.**
+
+```bash
+mkdir -p ~/wallforge-v0.3.14 && cd ~/wallforge-v0.3.14
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.3.14/wallforge-v0.3.14-linux-x64.tar.gz
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.3.14/SHA256SUMS.txt
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.3.14/INSTALL-v0.3.14.en.md
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.3.14/INSTALL-v0.3.14.fa.md
+curl -fLO https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.3.14/CI-GATES.json
+sha256sum --check SHA256SUMS.txt
+mkdir bundle && tar -xzf wallforge-v0.3.14-linux-x64.tar.gz -C bundle
+cat bundle/SOURCE_COMMIT.txt bundle/VERSION.txt
+```
+
+Ensure the version is `0.3.14` and the source SHA exactly matches the release's main commit. Before upgrading, take a host snapshot/backup and verify recovery access. Ensure any prior pending firewall change has been resolved (`sudo test ! -e /var/lib/wallforge-agent/pending.json`). The installer refuses a pending changeset; don't remove the journal to force the upgrade. It does not enable UFW or create a login account, and the native upgrade preserves existing trust/account configuration. Native upgrades from v0.1.0 and v0.2.0 were exercised in a disposable Ubuntu VM. There is no guaranteed automated cross-version downgrade.
+
+```bash
+sudo bash bundle/install-ubuntu.sh
+```
+
+`install-ubuntu.sh` is for native Ubuntu. `install.sh` is a separate disposable read-only Docker lab path, and the root-capable writable Docker experiment is separately guarded, not supported as an ordinary production Docker deployment. Do not use the latter to work around native prerequisites. Hosted writable/validation Docker startup can be blocked by cgroup restrictions before the application starts; see CI-GATES.json for exact results.
+
+## Access securely
+
+Use an existing authorized human Linux account. Only add the appropriate account to `wallforge-admin` (administrative controls) or `wallforge-viewer` (read-only access). Never give root or broad sudo solely to use the panel.
+
+```bash
+sudo usermod -aG wallforge-admin YOUR_EXISTING_LOCAL_USER
+sudo systemctl is-active wallforge-api.service wallforge-agent.service wallforge-recovery.timer
+sudo systemctl is-enabled wallforge-boot-recovery.service
+curl --fail --cacert /opt/wallforge/tls/localhost.crt https://127.0.0.1:5443/api/health
+```
+
+From a trusted workstation, use an existing SSH account:
+
+```bash
+ssh -N -L 127.0.0.1:5443:127.0.0.1:5443 USER@SERVER
+```
+
+Open `https://localhost:5443/`. Verify the certificate fingerprint through a separate trusted channel (`openssl x509 -in /opt/wallforge/tls/localhost.crt -noout -dates -fingerprint -sha256`). The initial certificate is valid for 90 days; a reinstall does not renew it automatically. Never disable TLS verification. The server uses Linux PAM, not a second password database. Sessions expire after 20 minutes of real inactivity with an 8-hour absolute cap; passive polling does not extend the session. A warning/Continue is available before idle expiry, but neither a session nor browser close replaces independent firewall recovery.
+
+## Safe Apply and supported UFW scope
+
+1. Establish independent console/recovery access and keep other firewall managers idle while a change is pending. Typed rule editing requires qualified active UFW. Engine enable/disable is a distinct Safe Apply action; existing disabled desired rules or unqualified protection can block the switch. No reset or arbitrary global default change.
+2. Select the desired row or create a supported rule. Version-qualified host protocol and numeric TCP/UDP selectors require explicit family and networks; the available protocol and selector combinations are bounded. Host IN/OUT interface selectors bind actual existing interfaces. Routed/FORWARD requires an already correctly forwarding pair, stock reload configuration and protected management selectors. WallForge does not enable forwarding or change routes/sysctls/NAT/bridges. Native per-rule logging and bounded comments apply only to qualified host TCP/UDP; log/log-all obey vendor rate limiting. A2 application rules require a trusted native singleton host-IN profile and one explicit destination port. Active profile rules cannot coexist with active annotations or routed rules in this managed phase; incompatible disabled desired rules stay read-only. Unsupported and opaque rules are preserved, not reinterpreted.
+3. Review the exact normalized rule, action, selector/bindings and target. Apply only after explicitly acknowledging recovery access. Verify intended connectivity from a separate intended connection, then confirm **before the 90-second deadline** only if safe. Otherwise choose Roll back now or allow independent recovery. Another admin can roll back; only the initiating authorized actor can confirm. Do not replay an interrupted mutation: reopen pending status, review the actual stored journal and use rollback if uncertain.
+4. Agent restart and independent systemd recovery retain the durable preimage; reboot attempts restoration before UFW loads. If external unsupported drift prevents proof, the journal remains for local console remediation. Do not delete it or force an unqualified reload. No guarantee for disk/kernel failure or arbitrary external changes.
+
+A1 installed application catalogue is read-only. D1 shows configured values and scoped managed status, **not effective policy**. P5A0 is a backend-only read-only static stock framework provenance endpoint for the qualified package; it does not provide a new panel or ICMP/SCTP writes. Application definitions, routing/NAT configuration, expanded ordering/LIMIT and arbitrary commands are not supported.
+
+## Services and packages
+
+Overview and Services show scoped host statistics and bounded inventory. Selected nginx controls are permitted only when management protection qualifies; SSH start/enable only; use Firewall Safe Apply for UFW. Other listed units are inventory-only. Selected service journals are admin-only and bounded; they may contain sensitive system output. Package discovery and reviewed single/selected/all-eligible signed APT plans require an authorized admin and explicit confirmation. Review exact requested/dependency changes and exclusions. Critical system, SSH, networking, package-manager and management packages remain protected; not all installed updates are eligible. No automatic repo refresh, arbitrary package-source/command, removal, downgrade, reinstall, unrestricted system-wide upgrades or automatic retry. APT maintainer scripts may change configuration/listeners and a failed or interrupted job may leave partial changes. Keep an independent backup and inspect local dpkg/APT state; there is no universal package rollback. Resolve broken dpkg state through separately authorized local maintenance.
+
+## Local recovery and diagnostics
+
+```bash
+sudo systemctl status wallforge-agent.service wallforge-recovery.timer wallforge-api.service --no-pager
+sudo journalctl -u wallforge-agent.service -u wallforge-recovery.service -u wallforge-boot-recovery.service --no-pager -n 100
+sudo ufw status numbered
+```
+
+If the UI is unavailable and an existing unconfirmed firewall change must be reverted, an already authorized administrator at the local console may invoke `sudo /usr/bin/python3 -I /usr/local/libexec/wallforge-agent.py --recover-now`. This operates on the root-owned pending snapshot only. If recovery reports failure, preserve `/var/lib/wallforge-agent/pending.json` and inspect the journal; do not delete the file. Activity displays the latest bounded durable firewall audit summaries; complete root-owned logs remain local. Verify actual service, firewall and network status after recovery. Keep independent backup/console access and do not assume production safety from testing alone.

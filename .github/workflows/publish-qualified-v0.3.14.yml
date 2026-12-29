@@ -1,0 +1,27 @@
+name: Verify and stage qualified WallForge v0.3.14
+on:
+  push:
+    branches: [publication/v0.3.14]
+    paths:
+      - '.github/workflows/publish-qualified-v0.3.14.yml'
+      - 'release-publication/v0.3.14/**'
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: wallforge-v0.3.14-publication
+  cancel-in-progress: false
+jobs:
+  verify-stage:
+    if: github.repository == 'mehrdadbahrainy/wallforge' && github.ref == 'refs/heads/publication/v0.3.14' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact main native-qualified artifact and reconcile approved existing draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 release-publication/v0.3.14/reconcile.py

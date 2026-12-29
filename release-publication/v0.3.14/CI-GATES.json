@@ -1,0 +1,520 @@
+{
+  "status": "PRIVATE_RELEASE_STAGING_NOT_PUBLISHED",
+  "version": "0.3.14",
+  "candidate": {
+    "pullRequest": 110,
+    "headSha": "64c5ac53b72616d688baaaa002e806236a4b720c",
+    "treeSha": "dfcc21f198aa6398ef9733844736638ccad62dd6",
+    "parents": [
+      "9cec9aed87c4f7d9129039be3e5f9867ebb7d830",
+      "32bce5cece123792960481600ad698e11e5962d2"
+    ],
+    "runs": [
+      {
+        "id": 52418704111,
+        "jobs": [
+          {
+            "id": 162148842535,
+            "name": "api-managed-heap",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162148843003,
+            "name": "production-browser-memory",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162148843083,
+            "name": "agent-unit",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "name": "Safe Apply regressions"
+      },
+      {
+        "id": 52418704376,
+        "jobs": [
+          {
+            "id": 162148843593,
+            "name": "api-platform-coverage",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162148843780,
+            "name": "frontend-coverage",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162148843831,
+            "name": "frontend-browser",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162148844087,
+            "name": "api-coverage",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162149691386,
+            "name": "combined-api-coverage",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "name": "Stable readiness coverage"
+      },
+      {
+        "id": 52418704212,
+        "jobs": [
+          {
+            "id": 162174348756,
+            "name": "ubuntu-reboot",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "name": "Ubuntu reboot and UFW persistence"
+      },
+      {
+        "id": 52418704528,
+        "jobs": [
+          {
+            "id": 162148844045,
+            "name": "package-engine",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "name": "Signed APT transaction engine acceptance"
+      },
+      {
+        "id": 52418704168,
+        "jobs": [
+          {
+            "id": 162148843004,
+            "name": "angular",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162148843576,
+            "name": "linux-integration",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162148847619,
+            "name": "api",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162149800166,
+            "name": "Build disposable Docker preview bundle (Linux x64)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162150307185,
+            "name": "artifact-validation",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "name": "wallforge-ci"
+      },
+      {
+        "id": 52418704178,
+        "jobs": [
+          {
+            "id": 162148843168,
+            "name": "network",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162148843234,
+            "name": "audit",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "name": "Stable readiness"
+      },
+      {
+        "id": 52418704161,
+        "jobs": [
+          {
+            "id": 162148843650,
+            "name": "package",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162149386835,
+            "name": "validate",
+            "status": "completed",
+            "conclusion": "failure",
+            "limitation": "Hosted cgroup remount write-protected BEFORE application execution; not a product test pass."
+          },
+          {
+            "id": 162149386875,
+            "name": "native-ubuntu",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162149386886,
+            "name": "native-package-transactions",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162149386928,
+            "name": "writable-docker",
+            "status": "completed",
+            "conclusion": "failure",
+            "limitation": "Hosted cgroup remount write-protected BEFORE application execution; not a product test pass."
+          }
+        ],
+        "name": "Stable candidate artifact validation (no publication)"
+      },
+      {
+        "id": 52418704229,
+        "jobs": [
+          {
+            "id": 162148843766,
+            "name": "pooled-response-candidate native independent samples",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162148844237,
+            "name": "accepted-baseline-38 native independent samples",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "name": "Agent response allocation native comparison (no publication)"
+      }
+    ],
+    "rebootRecovery": {
+      "initialJobId": 162148842407,
+      "initialFailure": "Snapcraft HTTP 408 installing Multipass before VM",
+      "singleAuthorizedRecoveryJobId": 162174348756,
+      "result": "success",
+      "sourceUnchanged": true
+    },
+    "artifactMetadata": {
+      "candidateZip": {
+        "id": 18102141325,
+        "sha256": "c77cdb152042ff3048636937a68ca57527e105df80165c125f281a670e24ef14",
+        "embeddedSourceAndTarSha256": "pending independent artifact check"
+      },
+      "nativeEvidenceZip": {
+        "id": 18104099439,
+        "sha256": "966bb767aa4c889a6f91b9469181741f02c21d4c53ce56ba032dd53ed23dd544"
+      },
+      "rebootEvidenceZip": {
+        "id": 18103404561,
+        "sha256": "d447bda0c5c0e3ccbcc19df900f4672932e45b714c6b4de21a1adf74b43fea32"
+      }
+    },
+    "strict": {
+      "candidateJob": 162148843766,
+      "baselineJob": 162148844237,
+      "baselineSource": "206caa9915580b950bff89d134f72b4c2f3197fc",
+      "noninstrumented": {
+        "apiPrivateThresholdKiB": 16384,
+        "candidateApiGrowthKiB": [
+          15912,
+          15568,
+          15416
+        ],
+        "candidateAgentGrowthKiB": [
+          16,
+          48,
+          60
+        ],
+        "candidateP95Ms": [
+          1914.3858,
+          1867.281,
+          1931.4265
+        ],
+        "baselineApiGrowthKiB": [
+          15748,
+          15904,
+          16048
+        ],
+        "baselineAgentGrowthKiB": [
+          52,
+          72,
+          64
+        ],
+        "baselineP95Ms": [
+          1143.3844,
+          1087.4007,
+          1119.0786
+        ],
+        "result": "3/3 both arms pass"
+      },
+      "instrumentedDiagnosticOnly": {
+        "candidateApiGrowthKiB": 17156,
+        "candidatePassCriteriaMet": false,
+        "baselineApiGrowthKiB": 16484,
+        "baselinePassCriteriaMet": false,
+        "notStrictGate": true
+      },
+      "artifacts": {
+        "candidate": {
+          "id": 18100849547,
+          "sha256": "516899277a0cbd5d2eeafaa129287e5221eebdb626a3ec1733a2a38fef4fe0e7"
+        },
+        "baseline": {
+          "id": 18101208374,
+          "sha256": "eecca066c6cde4de1f92872f6d66ceafc99d036c5992dc82e41ead2e9709d0f3"
+        }
+      }
+    },
+    "actualNative": [
+      "P5A0 static 102 immutable rows, pinned paired file faults and two fixed dpkg children, no-store/RBAC/query, no kernel/framework write, pending journal/postimage unchanged, locked actor",
+      "A1 db-nss/qualified/untrusted/pending no-write; D1 active/pending/inactive no-write",
+      "A2 all selected native family/protocol packet/kernel/tag/digest, mixed-mode and sticky recovery",
+      "P0/P1/P2A/B/C actual packet/browser and route/log counters",
+      "True 20-minute idle, Continue over dialog, authoritative old-cookie401, independent timer, reboot/SSH",
+      "Native signed APT, protected service authorization, interrupted/partial recovery, memory/latency"
+    ]
+  },
+  "main": {
+    "sourceSha": "19e6a80caa4ef56a1f2f1df7f77e14ec412585e6",
+    "treeSha": "dfcc21f198aa6398ef9733844736638ccad62dd6",
+    "mergeParents": [
+      "2f5a1720da3324ed9cafbae557238a77975b9a53",
+      "64c5ac53b72616d688baaaa002e806236a4b720c"
+    ],
+    "runs": [
+      {
+        "id": 52435131394,
+        "name": "Stable readiness",
+        "status": "completed",
+        "event": "push",
+        "jobs": [
+          {
+            "id": 162204191848,
+            "name": "audit",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204192205,
+            "name": "network",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "conclusion": "success"
+      },
+      {
+        "id": 52435131240,
+        "name": "Safe Apply regressions",
+        "status": "completed",
+        "event": "push",
+        "jobs": [
+          {
+            "id": 162204192172,
+            "name": "production-browser-memory",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204192583,
+            "name": "api-managed-heap",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204192615,
+            "name": "agent-unit",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "conclusion": "success"
+      },
+      {
+        "id": 52435131261,
+        "name": "Stable candidate artifact validation (no publication)",
+        "status": "completed",
+        "event": "push",
+        "jobs": [
+          {
+            "id": 162204192187,
+            "name": "package",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204666225,
+            "name": "writable-docker",
+            "status": "completed",
+            "conclusion": "failure",
+            "limitation": "Hosted cgroup remount write-protected BEFORE application execution; not a product test pass."
+          },
+          {
+            "id": 162204666273,
+            "name": "native-package-transactions",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204666296,
+            "name": "native-ubuntu",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204666323,
+            "name": "validate",
+            "status": "completed",
+            "conclusion": "failure",
+            "limitation": "Hosted cgroup remount write-protected BEFORE application execution; not a product test pass."
+          }
+        ],
+        "conclusion": "failure"
+      },
+      {
+        "id": 52435131266,
+        "name": "Ubuntu reboot and UFW persistence",
+        "status": "completed",
+        "event": "push",
+        "jobs": [
+          {
+            "id": 162204192122,
+            "name": "ubuntu-reboot",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "conclusion": "success"
+      },
+      {
+        "id": 52435131253,
+        "name": "wallforge-ci",
+        "status": "completed",
+        "event": "push",
+        "jobs": [
+          {
+            "id": 162204192521,
+            "name": "api",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204192975,
+            "name": "angular",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204193016,
+            "name": "linux-integration",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204905606,
+            "name": "Build disposable Docker preview bundle (Linux x64)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162205423480,
+            "name": "artifact-validation",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "conclusion": "success"
+      },
+      {
+        "id": 52435131278,
+        "name": "Stable readiness coverage",
+        "status": "completed",
+        "event": "push",
+        "jobs": [
+          {
+            "id": 162204192178,
+            "name": "api-platform-coverage",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204192484,
+            "name": "api-coverage",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204192519,
+            "name": "frontend-browser",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162204192560,
+            "name": "frontend-coverage",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 162205115317,
+            "name": "combined-api-coverage",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "conclusion": "success"
+      }
+    ],
+    "packageTarSha256": "cb24b8e3fc802c3b069559e00523fcc7326d63791f314a98efcec7e400c47d07",
+    "artifactId": 18107044432,
+    "nativeEvidenceId": 18111407971,
+    "status": "exact main native qualification passed, package/native checksum identical; two pre-application cgroup startup failures disclosed; publication not performed",
+    "packageZipSha256": "96a5e3df9584b845eb2c867fdc3cdc73704740f07482b61a77332730f66143c7",
+    "packageTarBytes": 49196457,
+    "embeddedSourceCommit": "19e6a80caa4ef56a1f2f1df7f77e14ec412585e6",
+    "embeddedVersion": "0.3.14",
+    "nativeEvidenceZipSha256": "7a7ac8facbd57cbdc868fffac9c49b3279d11cad1bf55d77ef10265b1d2e4f9e",
+    "nativeValidatedTarSha256": "cb24b8e3fc802c3b069559e00523fcc7326d63791f314a98efcec7e400c47d07",
+    "actualNative": [
+      "P5A0 static 102 immutable rows, pinned paired file faults and two fixed dpkg children, no-store/RBAC/query, no kernel/framework write, pending journal/postimage unchanged, locked actor",
+      "A1 db-nss/qualified/untrusted/pending no-write; D1 active/pending/inactive no-write",
+      "A2 all selected native family/protocol packet/kernel/tag/digest, mixed-mode and sticky recovery",
+      "P0/P1/P2A/B/C actual packet/browser and route/log counters",
+      "True 20-minute idle, Continue over dialog, authoritative old-cookie401, independent timer, reboot/SSH",
+      "Native signed APT, protected service authorization, interrupted/partial recovery, memory/latency"
+    ]
+  },
+  "windows": {
+    "status": "independent isolated exact candidate initial readiness passed; local targeted idle result remains pending because Windows offline; not claimed complete"
+  },
+  "release": {
+    "status": "unpublished",
+    "assetSet": [
+      "wallforge-v0.3.14-linux-x64.tar.gz",
+      "SHA256SUMS.txt",
+      "INSTALL-v0.3.14.en.md",
+      "INSTALL-v0.3.14.fa.md",
+      "CI-GATES.json"
+    ],
+    "independentSecurityAudit": "not complete",
+    "productionDeployment": "not authorized"
+  }
+}
