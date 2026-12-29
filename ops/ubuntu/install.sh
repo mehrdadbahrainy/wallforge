@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-[[ $(id -u) == 0 && $(uname -m) == x86_64 ]] || { echo 'Requires root on Ubuntu 24.04 x86_64'; exit 1; }
+[[ $(id -u) == 0 && $(uname -m) == x86_64 ]] || { echo 'Requires root on Ubuntu 22.04 or 24.04 LTS x86_64'; exit 1; }
 . /etc/os-release
-[[ $ID == ubuntu && $VERSION_ID == 24.04 && $(cat /proc/1/comm) == systemd && ! -f /.dockerenv ]] || { echo 'Requires native Ubuntu 24.04 with systemd'; exit 1; }
+[[ ${ID:-} == ubuntu && $(cat /proc/1/comm) == systemd && ! -f /.dockerenv ]] || { echo 'Requires native Ubuntu 22.04 or 24.04 LTS with systemd'; exit 1; }
+# Fixed native runtime dependency pairs; unsupported releases fail before any mutation.
+case ${VERSION_ID:-} in
+  22.04) runtime_packages=(libicu70 libssl3) ;;
+  24.04) runtime_packages=(libicu74 libssl3t64) ;;
+  *) echo 'Requires Ubuntu 22.04 or 24.04 LTS'; exit 1 ;;
+esac
 [[ $# == 0 ]] || { echo 'No arguments accepted'; exit 1; }
 cd "$(dirname "$(realpath "$0")")"
 test -x api/WallForge.Api
@@ -32,7 +38,7 @@ if [[ -d /var/lib/wallforge-agent ]]; then
 fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends ca-certificates sudo ufw libpam0g libpam-modules libpam-runtime openssl libicu74 libssl3t64 zlib1g libgssapi-krb5-2 python3 python3-apt iproute2
+apt-get install -y --no-install-recommends ca-certificates sudo ufw libpam0g libpam-modules libpam-runtime openssl "${runtime_packages[@]}" zlib1g libgssapi-krb5-2 python3 python3-apt iproute2
 visudo -cf sudoers-wallforge
 groupadd --system --force wallforge-admin
 groupadd --system --force wallforge-viewer

@@ -3,6 +3,8 @@ import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {isIP} from 'node:net';
 import {observePreviews,observePreviewClick} from './preview-observation.mjs';
+const expectedUfwVersion=process.env.WF_EXPECT_UFW_VERSION??'0.36.2-6';
+assert.ok(['0.36.2-6','0.36.1-4ubuntu0.1'].includes(expectedUfwVersion),'Exact qualified guest UFW version required');
 const url=new URL(process.env.WF_NATIVE_URL??'https://invalid.invalid');
 const ip=process.env.WF_NATIVE_GUEST_IP??'';
 const privateIp=isIP(ip)===4 && (/^10\./.test(ip)||/^192\.168\./.test(ip)||/^172\.(1[6-9]|2[0-9]|3[01])\./.test(ip));
@@ -69,10 +71,12 @@ try {
  // The combined next candidate must set WF_EXPECT_P0=1 so absence cannot silently skip.
  if(process.env.WF_EXPECT_P0==='1')assert.equal(discovered.ruleCapabilities?.expandedAvailable,true,'Expected exact P0 qualified backend');
  if(discovered.ruleCapabilities?.expandedAvailable===true){
-   assert.equal(discovered.ruleCapabilities.observedUfwVersion,'0.36.2-6');
+   assert.equal(discovered.ruleCapabilities.observedUfwVersion,expectedUfwVersion);
+   assert.equal(discovered.ruleCapabilities.protocols.find(p=>p.protocol==='vrrp')?.available,expectedUfwVersion==='0.36.2-6');
    for(const protocol of ['any','gre']){
      const dialog=page.getByRole('dialog',{name:'Add rule',exact:true});
      await page.getByRole('button',{name:'Add rule',exact:true}).click();
+     assert.equal(await dialog.getByLabel('Protocol',{exact:true}).locator('option[value="vrrp"]').count(),expectedUfwVersion==='0.36.2-6'?1:0);
      await dialog.getByLabel('Protocol',{exact:true}).selectOption(protocol);
      await dialog.getByLabel('Source IP/CIDR').fill('192.0.2.0/24');
      await dialog.getByLabel('Destination IP/CIDR').fill('198.51.100.0/24');
@@ -100,7 +104,7 @@ try {
  // P1 native acceptance is mandatory only for the paired #71 backend candidate.
  if(process.env.WF_EXPECT_P1==='1')assert.equal(discovered.ruleCapabilities?.portSelectors?.available,true,'Expected exact P1 bounded port selectors');
  if(discovered.ruleCapabilities?.portSelectors?.available===true){
-   assert.equal(discovered.ruleCapabilities.observedUfwVersion,'0.36.2-6');
+   assert.equal(discovered.ruleCapabilities.observedUfwVersion,expectedUfwVersion);
    const dialog=page.getByRole('dialog',{name:'Add rule',exact:true});
    await page.getByRole('button',{name:'Add rule',exact:true}).click();
    await dialog.getByLabel('Protocol',{exact:true}).selectOption('tcp');

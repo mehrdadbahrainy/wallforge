@@ -14,6 +14,7 @@ from unittest import mock
 
 gettext.install('ufw')
 from ufw.parser import UFWCommandRule
+from ufw.common import UFWError
 import ufw.backend_iptables as ufw_backend
 
 
@@ -22,13 +23,25 @@ def validate(agent_path='/usr/local/libexec/wallforge-agent.py'):
     a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)
     version=subprocess.run(['/usr/bin/dpkg-query','-W','-f=${Version}','ufw'],
                            capture_output=True,text=True,check=True).stdout.strip()
-    assert version==a.QUALIFIED_UFW_VERSION,(version,a.QUALIFIED_UFW_VERSION)
+    native_spec=importlib.util.spec_from_file_location('native',pathlib.Path(__file__).with_name('safe-apply-native.py'))
+    native=importlib.util.module_from_spec(native_spec);native_spec.loader.exec_module(native)
+    assert version==native.expected_ufw_version()
+    assert tuple(a.PORT_PROTOCOLS)==('tcp','udp','any')
+    portless=('ipv6','esp','ah','igmp','gre','vrrp')
+    assert tuple(a.PORTLESS_PROTOCOLS)==portless
+    protocols=a.PORT_PROTOCOLS+(portless if version=='0.36.2-6' else portless[:-1])
+    if version=='0.36.1-4ubuntu0.1':
+        for src,dst in (('198.18.0.2/32','198.18.0.1/32'),('2001:db8:31::2/128','2001:db8:31::1/128')):
+            try:UFWCommandRule('allow').parse(['allow','in','proto','vrrp','from',src,'to',dst])
+            except UFWError as exc:assert exc.value=="Unsupported protocol 'vrrp'",str(exc)
+            else:raise AssertionError('Jammy vendor parser unexpectedly accepts VRRP; re-audit')
+        print('PASS exact Jammy vendor parser rejects VRRP for both families (offline only)',flush=True)
     count=0
     for family in (4,6):
         wildcard='0.0.0.0/0' if family==4 else '::/0'
         src='198.18.0.2/32' if family==4 else '2001:db8:31::2/128'
         dst='198.18.0.1/32' if family==4 else '2001:db8:31::1/128'
-        for proto in a.PORT_PROTOCOLS+a.PORTLESS_PROTOCOLS:
+        for proto in protocols:
             if family==6 and proto in a.IPV4_ONLY_PROTOCOLS:continue
             ports=([None,'18082','18082:18084'] if proto in ('tcp','udp') else
                    [None,'18082'] if proto=='any' else [None])
@@ -94,7 +107,7 @@ def validate(agent_path='/usr/local/libexec/wallforge-agent.py'):
         src='198.18.0.2/32' if family==4 else '2001:db8:31::2/128'
         dst='198.18.0.1/32' if family==4 else '2001:db8:31::1/128'
         for direction,iface in (('in','eth0'),('out',None),('out','eth0')):
-            for proto in a.PORT_PROTOCOLS+a.PORTLESS_PROTOCOLS:
+            for proto in protocols:
                 if family==6 and proto in a.IPV4_ONLY_PROTOCOLS:continue
                 choices=([([],[]),([],[[18080,18080]]),([[23000,23000]],[[18080,18080]]),
                           ([[23000,23002],[23005,23005]],[[18080,18080],[18082,18084]])]

@@ -7,12 +7,15 @@ import {execFileSync} from 'node:child_process';
 import {request as httpsRequest} from 'node:https';
 import {checkServerIdentity as tlsCheckServerIdentity} from 'node:tls';
 import {X509Certificate,createHash} from 'node:crypto';
+const expectedUfwVersion=process.env.WF_EXPECT_UFW_VERSION??'0.36.2-6';
+assert.ok(['0.36.2-6','0.36.1-4ubuntu0.1'].includes(expectedUfwVersion),'Exact qualified guest UFW version required');
 const url=new URL(process.env.WF_NATIVE_URL??'https://invalid.invalid'),ip=process.env.WF_NATIVE_GUEST_IP??'',pin=process.env.WF_NATIVE_SPKI,password=process.env.WF_NATIVE_PASSWORD,phase=process.env.WF_A1_PHASE;
 // Future combined gate only. Root fixture owns the trusted synthetic profile
 // files, NSS phase and temporary scoped relay. Browser performs read-only GETs.
 assert.ok(process.env.GITHUB_ACTIONS==='true'&&process.env.WF_EXPECT_A1==='1'&&isIP(ip)===4&&(/^10\./.test(ip)||/^192\.168\./.test(ip)||/^172\.(1[6-9]|2[0-9]|3[01])\./.test(ip))&&url.protocol==='https:'&&url.hostname==='127.0.0.1'&&url.port==='15443','Disposable native A1 GitHub Actions guest only.');
 assert.match(pin??'',/^[A-Za-z0-9+/]{43}=$/);assert.ok(password?.length>=24);assert.ok(['db-nss','qualified','untrusted','pending'].includes(phase));
 const vm=(...args)=>execFileSync('sudo',['multipass','exec','wf-native','--','sudo',...args],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']});
+assert.equal(vm('dpkg-query','-W','-f=${Version}','ufw').trim(),expectedUfwVersion);
 const journal='/var/lib/wallforge-agent/pending.json';
 const hashes=()=>vm('sha256sum','/etc/nsswitch.conf','/etc/services','/etc/ufw/user.rules','/etc/ufw/user6.rules','/etc/ufw/ufw.conf','/etc/default/ufw','/etc/ufw/sysctl.conf','/etc/ufw/applications.d/wf-a1-safe',...(phase==='pending'?[journal]:[]));
 const live=()=>[vm('iptables','-S'),vm('ip6tables','-S')];
@@ -189,7 +192,7 @@ try {
  const panel=page.locator('.profile-catalogue'),region=page.getByRole('region',{name:'Installed application profiles, scroll horizontally if needed'}),button=name=>panel.getByRole('button',{name,exact:true});
  await panel.waitFor();assert.equal(reads.length,0);if(phase==='pending')assert.equal(await page.locator('wf-firewall-rules-table').count(),0);
  const data=await actualCatalogue(0,()=>button('Browse installed profiles').click());
- assert.equal(data.readOnly,true);assert.equal(data.manageable,false);assert.equal(data.observedUfwVersion,'0.36.2-6');assert.ok(data.items.every(r=>!r.manageable&&r.activeRuleStatus==='not-inspected'));
+ assert.equal(data.readOnly,true);assert.equal(data.manageable,false);assert.equal(data.observedUfwVersion,expectedUfwVersion);assert.ok(data.items.every(r=>!r.manageable&&r.activeRuleStatus==='not-inspected'));
  if(phase==='db-nss'||phase==='untrusted'){
   assert.equal(data.available,false);assert.equal(data.catalogSha256,null);assert.ok(data.items.every(r=>!r.available));await panel.getByText('Catalogue unavailable for verification',{exact:true}).waitFor();
   if(phase==='db-nss'){assert.ok(data.issues.includes('service-nss-unqualified'));await panel.getByText(/only services: files is supported/).waitFor();}

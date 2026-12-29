@@ -10,6 +10,10 @@ permissions:
 jobs:
   ubuntu-reboot:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04"]
     timeout-minutes: 45
     steps:
       - name: Boot isolated Ubuntu guest
@@ -30,8 +34,9 @@ jobs:
             sudo snap logs multipass.multipassd -n=100
             exit 1
           fi
-          sudo multipass launch 24.04 --name wf-reboot --cpus 2 --memory 2G --disk 8G
+          sudo multipass launch ${{ matrix.ubuntu }} --name wf-reboot --cpus 2 --memory 2G --disk 8G
           sudo multipass exec wf-reboot -- cloud-init status --wait
+          sudo multipass exec wf-reboot -- bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "${{ matrix.ubuntu }}"
       - name: Configure guest firewall and verify persistence through actual reboot
         run: |
           set -euxo pipefail
@@ -48,7 +53,8 @@ jobs:
           grep -F 'Status: active' before.txt
           grep -F '(v6)' before.txt
           m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
-          sudo multipass restart wf-reboot
+          # Schedule exactly one actual guest reboot; avoid losing the SSH exit status while acknowledging the request.
+          m sudo systemd-run --on-active=5s --unit=wf-ci-reboot /usr/bin/systemctl reboot
           sleep 30
           ready=0
           for i in $(seq 1 30); do
@@ -71,7 +77,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: reboot-evidence
+          name: reboot-evidence-${{ matrix.ubuntu }}
           path: |
             before.txt
             after.txt

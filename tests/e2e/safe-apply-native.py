@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import secrets
+import shlex
 import ssl
 import socket
 import statistics
@@ -30,6 +31,23 @@ def system(*args,check=True,**kw):
 
 
 def evidence(label):print('PASS '+label,flush=True)
+
+
+def expected_ufw_version():
+    # Independent test oracle: exact signed distribution package identities,
+    # never select an expectation from the API or installed agent's allowlist.
+    release={}
+    for line in pathlib.Path('/etc/os-release').read_text().splitlines():
+        key,sep,value=line.partition('=')
+        if sep and key in ('ID','VERSION_ID'):
+            assert key not in release
+            words=shlex.split(value);assert len(words)==1
+            release[key]=words[0]
+    assert release.get('ID')=='ubuntu'
+    expected={'22.04':'0.36.1-4ubuntu0.1','24.04':'0.36.2-6'}[release['VERSION_ID']]
+    observed=system('/usr/bin/dpkg-query','-W','-f=${Status}\n${Version}\n${Architecture}\n','ufw').stdout.splitlines()
+    assert observed==['install ok installed',expected,'all'],(release,observed)
+    return expected
 
 
 def snapshot():return [hashlib.sha256(p.read_bytes()).hexdigest() for p in RULEFILES]
@@ -226,7 +244,7 @@ def status_details_acceptance(admin,viewer,baseline):
     Client().call(route,status=401);viewer.call(route,status=403)
     admin.call(route+'?report=raw&chain=INPUT',status=400)
     details=admin.call(route)
-    assert details['readOnly'] and not details['manageable'] and details['observedUfwVersion']=='0.36.2-6'
+    assert details['readOnly'] and not details['manageable'] and details['observedUfwVersion']==expected_ufw_version()
     assert details['configurationStatus']=='known' and details['observedManagedStatus']=='active' and details['agreement']=='matches',details
     assert details['effectivePolicy']=='not-inspected' and details['issues']==[]
     assert details['configuration']==dict(enabled=True,ipv6=True,logging='low',incoming='deny',outgoing='allow',routed='deny',application='skip',manageBuiltins=False),details
@@ -256,7 +274,7 @@ def framework_provenance_acceptance(admin,viewer,baseline):
     with admin.opener.open(BASE+route,timeout=20) as response:
         assert response.status==200 and response.headers.get('Cache-Control')=='no-store'
         raw=response.read(32769);assert len(raw)<32768;result=json.loads(raw)
-    assert result['available'] and result['readOnly'] and not result['manageable'] and result['scope']=='native-host' and result['observedUfwVersion']=='0.36.2-6'
+    assert result['available'] and result['readOnly'] and not result['manageable'] and result['scope']=='native-host' and result['observedUfwVersion']==expected_ufw_version()
     assert result['effectiveState']=='not-inspected' and result['capabilities']==dict(frameworkWrite=False,icmpWrite=False,sctpWrite=False) and result['issues']==[]
     assert [f['status'] for f in result['files']]==['verified-stock']*4 and [len(f['rows']) for f in result['files']]==[24,65,7,6]
     rows=[r for f in result['files'] for r in f['rows']];assert len({r['stockId'] for r in rows})==102
@@ -342,7 +360,7 @@ def application_profiles_acceptance(admin,viewer,baseline):
         assert count==1
         return raw
     initial=admin.call(route)
-    assert initial['readOnly'] and not initial['manageable'] and initial['observedUfwVersion']=='0.36.2-6'
+    assert initial['readOnly'] and not initial['manageable'] and initial['observedUfwVersion']==expected_ufw_version()
     viewer.call(route,status=403);Client().call(route,status=401)
     admin.call(route+'?name=all&path=/etc/shadow',status=400)
     files={
@@ -832,8 +850,23 @@ def single_profile_rule_acceptance(admin,baseline,admin_password):
 def expanded_protocol_acceptance(admin,baseline):
     # Only disposable isolated native fixture. No framework/profile/global policy changes.
     caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
-    assert caps['expandedAvailable'] and caps['observedUfwVersion']=='0.36.2-6'
-    assert next(x for x in caps['protocols'] if x['protocol']=='ipv6')['families']==[4]
+    expected_version=expected_ufw_version()
+    assert caps['expandedAvailable'] and caps['observedUfwVersion']==expected_version
+    assert caps['qualifiedUfwVersion']==expected_version
+    portless=('ipv6','esp','ah','igmp','gre','vrrp')
+    supported=portless if expected_version=='0.36.2-6' else portless[:-1]
+    assert caps['protocols']==[
+        dict(protocol=proto,families=[4,6],selector='destination-single-or-range',available=True)
+        for proto in ('tcp','udp')]+[
+        dict(protocol='any',families=[4,6],selector='destination-single-tcp-udp',available=True)]+[
+        dict(protocol=proto,families=[4] if proto in ('ipv6','igmp') else [4,6],
+             selector='portless',available=proto in supported) for proto in portless]
+    if expected_version=='0.36.1-4ubuntu0.1':
+        before=status_details_native_state()
+        for family in (4,6):
+            admin.preview(dict(rule(family=family),protocol='vrrp',portStart=None,portEnd=None),status=409)
+        assert status_details_native_state()==before and snapshot()==baseline and not JOURNAL.exists() and not DISABLED.exists()
+        evidence('Jammy VRRP unavailable on both families and actual previews rejected before any file, live chain, module or pending change')
     for proto in ('any','tcp','udp'):
         admin.preview(dict(rule(),protocol=proto,portStart=None,portEnd=None),status=409)
     for r in (dict(rule(),protocol='any',portEnd=18082),dict(rule(22),protocol='any'),
@@ -908,7 +941,7 @@ while True:
         for proc in servers:proc.terminate();proc.wait(timeout=10)
     # Every portless native protocol across its supported address families.
     # Inspect actual kernel chains, not fabricated packet effects for tunnel/control protocols.
-    for proto in ('ipv6','esp','ah','igmp','gre','vrrp'):
+    for proto in supported:
         for family in ((4,) if proto in ('ipv6','igmp') else (4,6)):
             r=dict(rule(family=family),protocol=proto,portStart=None,portEnd=None)
             cid=begin(admin,r);kernel(r,proto,True)
@@ -2446,4 +2479,5 @@ def performance():
 if __name__=='__main__':
     ap=argparse.ArgumentParser();ap.add_argument('stage',choices=['apply','post-reboot','performance']);stage=ap.parse_args().stage
     assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and os.geteuid()==0 and socket.gethostname()=='wf-native' and system('systemd-detect-virt',check=False).returncode==0, 'Disposable CI Multipass guest only.'
+    evidence('exact installed distro UFW dpkg identity '+expected_ufw_version())
     {'apply':setup_and_validate,'post-reboot':post_reboot,'performance':performance}[stage]()

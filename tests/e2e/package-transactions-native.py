@@ -25,6 +25,7 @@ if docker:
     assert pathlib.Path('/etc/wallforge/docker-writable-lab').read_text()==f'wallforge-docker-writable-v1 {host}\n'
 else:
     assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and host=='wf-native'
+if not docker:evidence('exact installed distro UFW dpkg identity '+native.expected_ufw_version())
 assert not JOURNAL.exists()
 def verify_ssh_protection(client, post_restart=False):
     runtime=pathlib.Path('/run/sshd')
