@@ -8,8 +8,7 @@ Client,system,wait_for,evidence,snapshot,JOURNAL=(getattr(module,n) for n in ("C
 import socket
 assert os.geteuid()==0 and os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and socket.gethostname()=='wf-native' and system('systemd-detect-virt',check=False).returncode==0 and pathlib.Path('/run/systemd/system').is_dir()
 admin=Client();viewer=Client()
-for name,role,client in [('wf-service-admin','admin',admin),('wf-service-viewer','viewer',viewer)]:
-    client.login(name,role)
+admin_password=admin.login('wf-service-admin','admin');viewer.login('wf-service-viewer','viewer')
 service='/api/host/services/'
 def action(unit,op,status=200,ack=True,csrf=True):
     return admin.call(service+'action',dict(unit=unit,action=op,acknowledged=ack),status=status,csrf=csrf)
@@ -28,10 +27,18 @@ for unit,op in [('wallforge-api.service','stop'),('ssh.service','stop'),('ssh.se
 action('nginx','install',409,ack=False);action('nginx','install',400,csrf=False)
 admin.call(service+'logs?unit=wallforge-agent.service',status=409)
 evidence('service inventory, package candidates, role/CSRF, protected services and injection rejection')
-assert package('nginx')['candidate']!='(none)'
+assert package('nginx')['metadataState']=='ready' and package('nginx')['candidate']!='(none)'
 if package('nginx')['installed']=='(none)':
     assert action('nginx','install')['accepted']
-    wait_for(lambda: package('nginx')['installed']!='(none)' and 'activating' not in package('nginx')['job'],timeout=300)
+    def install_finished():
+        row=package('nginx')
+        if row.get('metadataState')=='retryable':
+            assert row['installed']==row['candidate']=='unknown',row
+            evidence('transient APT metadata race explicitly reported; continue bounded install verification')
+            return False
+        assert row.get('metadataState')=='ready',row
+        return row['installed']!='(none)' and not any(state in row['job'] for state in ('active','activating','deactivating','reloading'))
+    wait_for(install_finished,timeout=300)
     assert 'success' in package('nginx')['job'],package('nginx')
 assert system('dpkg-query','-W','-f=${Status}','nginx').stdout=='install ok installed'
 assert action('nginx.service','stop')['accepted'];assert state('nginx.service')['active']=='inactive'
@@ -51,6 +58,17 @@ action('nginx.service','start',409)
 assert not admin.call(prefix+'rollback',dict(changeId=c))['pending'];assert status()=='Status: active';assert snapshot()==pre and pathlib.Path('/etc/ufw/ufw.conf').read_bytes()==conf
 # Confirm a disabled state then enable through independent pending rollback; restore final baseline.
 p=admin.call(prefix+'preview',dict(operation='disable',index=None,rule=None));admin.call(prefix+'apply',dict(changeId=p['changeId']));admin.call(prefix+'confirm',dict(changeId=p['changeId']));assert status()=='Status: inactive'
+# D1 observes the already-existing confirmed inactive interval. No additional
+# policy writes, restart, or change to the original enable/rollback gate.
+assert not JOURNAL.exists()
+conf_disabled=pathlib.Path('/etc/ufw/ufw.conf').read_bytes();inactive_files=snapshot();inactive_state=module.status_details_native_state()
+status_details=admin.call('/api/host/firewall/status-details')
+assert status_details['configurationStatus']=='known' and status_details['configuration']['enabled'] is False
+assert status_details['observedManagedStatus']=='inactive' and status_details['agreement']=='matches' and status_details['effectivePolicy']=='not-inspected' and status_details['issues']==[]
+assert snapshot()==inactive_files and pathlib.Path('/etc/ufw/ufw.conf').read_bytes()==conf_disabled and module.status_details_native_state()==inactive_state and not JOURNAL.exists()
+evidence('actual D1 read-only configured disabled and reported inactive agree; existing inactive preimage unchanged')
+# Source-scoped private relay only, without adding/deleting an inactive UFW rule.
+module.status_details_browser_gate('inactive',admin)
 p=admin.call(prefix+'preview',dict(operation='enable',index=None,rule=None));admin.call(prefix+'apply',dict(changeId=p['changeId']));assert status()=='Status: active';admin.call(prefix+'confirm',dict(changeId=p['changeId']));assert snapshot()==pre
 assert not JOURNAL.exists()
 evidence('UFW enable/disable via durable preview, apply, confirm and exact rollback')
@@ -64,6 +82,8 @@ finally:
     system('systemctl','start','wallforge-agent.service','wallforge-api.service')
 wait_for(lambda: system('curl','--cacert','/opt/wallforge/tls/localhost.crt','--fail','--silent','https://127.0.0.1:5443/api/health',check=False).returncode==0)
 evidence('independent host timer restores UFW engine with API and agent stopped')
+admin.call('/api/auth/me',status=401);viewer.call('/api/auth/me',status=401);admin.login('wf-service-admin','admin',admin_password)
+evidence('native restart invalidates both prior admin and viewer cookies')
 # Repeated inventory/log reads after package warmup; no unbounded growth or repeated background timers.
 def dirty(unit):
     pid=system('systemctl','show',unit,'--property=MainPID','--value').stdout.strip();assert int(pid)>0

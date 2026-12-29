@@ -16,13 +16,23 @@ This page retains the actual v0.1 read-only model. v0.2 adds a separate root-own
 5. UFW inspector: another fixed, no-shell subprocess `sudo -n /usr/bin/timeout --signal=TERM --kill-after=1s 6s /usr/sbin/ufw status numbered`, controlled by exact argument-matched sudoers policy. The role cannot run any other sudo command. The command accepts no browser-provided arguments.
 6. Journald: receives structured audit event names/actors, not passwords. Bounded UI audit buffer is ephemeral.
 
+## Unpublished 0.3.9 session-only successor (#81)
+The [session candidate](SESSION_IDLE_CANDIDATE.md) adds server-authoritative
+bounded idle renewal with an unchanged 8-hour cap and no background extension.
+The fixed argument-exact PAM helper checks active account/lock status on
+protected requests without exposing hashes or adding sudo privileges. Observed
+account lock or unauthorized role revokes the active lease; unavailable status
+fails closed without falsely asserting lock. No browser-stored credentials,
+refresh-token flow or public/production qualification is introduced. The
+historical fixed-expiry notes below describe prior versions, not this draft.
+
 ## Historical v0.1 authentication/session invariants
 
 - No independently stored passwords. PAM is authoritative on login.
 - Root and service account sign-in denied regardless of password.
 - Missing Linux group = no session, even if PAM accepts the account.
 - Revalidate local group membership for **every** authenticated API operation.
-- Cookie: Secure, HttpOnly, SameSite=Strict, session expiry after 20 minutes, no sliding renewal.
+- Cookie: Secure, HttpOnly, SameSite=Strict, absolute session expiry 20 minutes after login, no sliding renewal or refresh token. The client shows remaining time and warns during the last two minutes. Authenticated status checks every 15 seconds (and on relevant browser wake) do not extend the session. Expiry or an authenticated API returning 401 immediately clears protected client state and returns to login; an unavailable verification connection locks management until reverified; 403 means permission denied, not expiry. Cross-tab changes trigger verification without sharing credentials. A completed server operation is not undone by login expiry; unconfirmed firewall changes recover independently, and no mutation is retried automatically.
 - All present POST routes (login and logout) require explicit antiforgery header.
 - Login limited to five attempts per minute per remote IP. Avoid changing reverse-proxy forwarded-header trust without review.
 - No host-state mutation endpoints. Role 'admin' in this release only expands read-only audit visibility.
@@ -67,3 +77,16 @@ The UI audit queue is intentionally memory-only. Journal persistence is a host p
 Only explicit local admins may invoke systemd inventory, selected journal, and lifecycle operations through the same UID-checked private socket. The root agent accepts fixed commands and a small service/package allowlist; nginx stop/restart/disable refuses configuration referencing the managed HTTPS port. SSH control is limited to start/enable; no generic root shell, package removal or arbitrary package names. Fixed package install tasks run under a dedicated root systemd template, using the host's configured APT signature trust, independent package lock and audit. Install can start services and change dependencies; no automatic APT rollback. UFW state toggles use the same persistent pending journal and independent recovery as rule changes, including `ufw.conf` preimage. Sensitive journal message patterns are heuristically masked, not a guarantee of complete redaction. Restrict panel to trusted administration paths, verify access out-of-band and do not claim independent security review.
 Read-only inventory/journal operations do not hold the firewall recovery lock; a slow host read cannot block the independent rollback timer.
 Native boot enable/disable uses a separate fixed root-owned oneshot helper limited to nginx enable/disable and SSH enable. Its writable paths are the systemd unit link directory and existing SysV rc directories; the firewall agent itself remains ProtectSystem=full.
+
+## Docker lab inventory (development candidate, #10)
+The explicit Docker lab mode uses only fixed unprivileged bounded local inventory reads. It never invokes the native mutation socket; service actions, journal access, persistent firewall audit and Safe Apply fail closed. Native installer guards remain unchanged. Docker mode is not production or host-management qualification. See [Docker lab limits](DOCKER_LAB_READONLY.md).
+
+## Unreleased local APT catalogue (#19)
+The admin-only catalogue executes only fixed unprivileged reads against configured local APT/dpkg metadata; no APT refresh, package download/install, network search, new sudo rule, root fallback or host socket. The literal query, cursor, results, index metadata, child process resource/CPU/time/output and concurrent/rate bounds are enforced. Missing, changed or invalid cache is reported without fabricating records. Candidate service relationships are not inferred. Existing native root-agent package allowlist and Docker read-only constraints remain unchanged. See [limits and help](APT_CATALOGUE.md).
+
+### Candidate SSH socket-only verification (#40)
+
+The root agent provisions only the fixed `/run/sshd` runtime directory when OpenSSH is installed. It opens the trusted root-owned, non-group/world-writable `/run` directory and child via directory descriptors with no symlink following; only a newly created child gets mode 0755, existing safe directories remain unchanged. Other paths, untrusted permissions/ownership, invalid configuration or incomplete effective SSH-port validation must fail closed. The actual `sshd -T` configured-port read and `ss` listener union continue unchanged, with 22/5443 and Docker 5444 protection. No SSH service start, host or unit permission changes, shell, or broader write scope. Actual socket-only stop/restart and malformed config/unsafe path rejection gates are in the disposable package acceptance.
+
+### Unpublished package-transaction candidate
+See [reviewed APT transaction constraints](APT_TRANSACTIONS.md). Package scripts can have irreversible effects; the candidate blocks protected dependency changes/removals/held versions, revalidates exact signed content under actual APT locks and reports partial/interrupted work without claiming rollback. Independent production qualification remains required.

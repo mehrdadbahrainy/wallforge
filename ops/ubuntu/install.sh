@@ -11,6 +11,8 @@ test -f api/wwwroot/index.html
 test -f wallforge-api.service
 test -f wallforge-pam-auth
 test -f wallforge-agent.py
+test -f wallforge-apt-transactions.py
+test -f wallforge-package@.service
 test -f wallforge-agent.service
 test -f wallforge-install-package
 test -f wallforge-install@.service
@@ -20,15 +22,17 @@ test -f wallforge-recovery.service
 test -f wallforge-recovery.timer
 test -f wallforge-boot-recovery.service
 if [[ -d /var/lib/wallforge-agent ]]; then
+  [[ ! -e /var/lib/wallforge-agent/package-active.json ]] || { echo "A reviewed package transaction is queued or running; inspect its status before upgrading." >&2; exit 1; }
   exec 9>/var/lib/wallforge-agent/package.lock
   if ! flock -xn 9; then
     echo "A package operation is running; retry after completion." >&2
     exit 1
   fi
+  [[ ! -e /var/lib/wallforge-agent/package-active.json ]] || { echo 'A reviewed package transaction was queued; retry upgrade after it resolves.' >&2; exit 1; }
 fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends ca-certificates sudo ufw libpam0g libpam-modules libpam-runtime openssl libicu74 libssl3t64 zlib1g libgssapi-krb5-2 python3 iproute2
+apt-get install -y --no-install-recommends ca-certificates sudo ufw libpam0g libpam-modules libpam-runtime openssl libicu74 libssl3t64 zlib1g libgssapi-krb5-2 python3 python3-apt iproute2
 visudo -cf sudoers-wallforge
 groupadd --system --force wallforge-admin
 groupadd --system --force wallforge-viewer
@@ -71,9 +75,10 @@ chmod 0640 /opt/wallforge/tls/localhost.key
 chmod 0644 /opt/wallforge/tls/localhost.crt
 install -d -o root -g root -m 0700 /var/lib/wallforge-agent
 install -o root -g root -m 0755 wallforge-agent.py /usr/local/libexec/wallforge-agent.py
+install -o root -g root -m 0755 wallforge-apt-transactions.py /usr/local/libexec/wallforge-apt-transactions.py
 install -o root -g root -m 0755 wallforge-install-package /usr/local/libexec/wallforge-install-package
 install -o root -g root -m 0755 wallforge-boot-policy /usr/local/libexec/wallforge-boot-policy
-for unit in wallforge-boot-policy@.service wallforge-install@.service wallforge-agent.service wallforge-recovery.service wallforge-recovery.timer wallforge-boot-recovery.service; do
+for unit in wallforge-package@.service wallforge-boot-policy@.service wallforge-install@.service wallforge-agent.service wallforge-recovery.service wallforge-recovery.timer wallforge-boot-recovery.service; do
   install -o root -g root -m 0644 "$unit" "/etc/systemd/system/$unit"
 done
 install -o root -g root -m 0644 wallforge-api.service /etc/systemd/system/wallforge-api.service

@@ -54,6 +54,35 @@ Our guiding rule is **security before feature count**. Each version has an expli
 - UFW activation/deactivation requires recoverable safeguards; refuse changes if the management path cannot be protected.
 - **DoD:** native Ubuntu VM acceptance, authorization, adversarial input, audit, package/service state verification, lifecycle and resource/memory regression checks.
 
+### Local v0.3.1 candidate (unreleased, separate from published 0.3.0)
+- Candidate scope: approved visual system [#16](https://github.com/mehrdadbahrainy/wallforge/issues/16), better installed-service filtering/sorting [#20](https://github.com/mehrdadbahrainy/wallforge/issues/20), separate read-only dynamic local APT catalogue [#19](https://github.com/mehrdadbahrainy/wallforge/issues/19), selected APT metadata race handling [#25](https://github.com/mehrdadbahrainy/wallforge/issues/25), and experimental host-attested isolated writable lab [#21](https://github.com/mehrdadbahrainy/wallforge/issues/21).
+- Honor existing native selected-package install allowlist and Docker read-only security unless a separately isolated lab capability is qualified. Independent audit #7, representative pre-production #11 and memory stability #17 remain open.
+- Version/packaging uses 0.3.1 local candidate; qualification separate and incomplete; no public 0.3.1 release is asserted. Preserve v0.4.0 user management and later milestone sequence. See [catalogue candidate help](APT_CATALOGUE.md).
+
+### Local v0.3.2 integrated candidate — verified package transactions (unpublished)
+
+- P0: installed updates/eligibility and single/selected/all-eligible previews ([#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)); catalogue installation via exact signed-source plan, explicit confirmation, revalidation, job/status/audit ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31)). No arbitrary command/source, uncontrolled upgrade, unsafe removal, or implicit rollback.
+- Broader package/service maintenance requirements and staged P0/P1/P2 acceptance are recorded in [Epic #34](https://github.com/mehrdadbahrainy/wallforge/issues/34). Do not delay the current narrowly scoped candidate by declaring the entire epic complete.
+- Integrated UI/backend source and metadata 0.3.2; exact local/native/writable lab acceptance and production qualification remain distinct gates. Accepted local 0.3.1 remains unchanged. [User guide](PACKAGE_TRANSACTIONS_CANDIDATE.md).
+
+### Local v0.3.3 experimental stabilization (unpublished)
+- Scope #41 actual transient read coordination in Services and #17 measured #37 allocation-path candidate based on #39 same-VM paired evidence. Preserve current package/service capabilities, role and safety limits, no mutation replay.
+- Exact #43 0.3.3 passed installed Windows and current native/comparative qualification locally; maintain as historical baseline. The next 0.3.4 passed separately authorized fresh local acceptance; [qualification checklist](LOCAL_CANDIDATE_0.3.3.md). No new module features or public release, no change to 0.4.0 roadmap.
+
+### Local v0.3.4 integrated usability candidate (locally accepted, unpublished)
+- [#45](https://github.com/mehrdadbahrainy/wallforge/issues/45) visible selected-service journal, readable local time, bounded safe read and accessibility.
+- [#46](https://github.com/mehrdadbahrainy/wallforge/issues/46) authoritative structured firewall rule UX and compact safe pending review, coordinated server contracts #47/#48, separate qualification. Owner 50-rule workflow feedback; do not guess rule identity/family or fake a toggle.
+
+- Session identity/expiry and authenticated Overview host OS/resources, preserve explicit boundaries. Independently validate all new functionality and existing rollback/package/role/resource gates. Actual local 0.3.4 accepted; previous local-only 0.3.3 removed after verification/owner direction; independent operational gates remain open. No public release.
+
+### Local v0.3.5 individual rule lifecycle (locally verified, unpublished)
+- #48 native-qualified backend with explicit per-rule disable, re-enable, discard desired state and exact dual rollback/boot recovery; integrated UI and actual isolated Windows/native/resource gates passed locally; owner-approved 0.3.4 test rules unchanged during verification. Full [UFW capability inventory #60](https://github.com/mehrdadbahrainy/wallforge/issues/60) and further protocol/parameter scope separate; no claim complete UFW coverage.
+- #63 owner action dialogs: coherent accessible modal for every existing Firewall and Service/package action form, preview and explicit review/confirm; persistent authoritative pending banner/job status on close/navigation. Read-only modules stay read-only; future CRUD follows the documented visual governance.
+- #46 exclusive editor affordance: clarify why other rows are disabled while Add/Edit is open; offer jump/cancel, preserve one draft and protected-rule guard. Make destructive deletion review and confirmation explicitly distinguishable from ordinary edit, retaining independent Safe Apply timer and rollback.
+
+### Local v0.3.6 UFW P0 protocols (locally verified, unpublished)
+- #60 capability matrix / #61 P0 exact qualified UFW version: TCP/UDP explicit single/range, Any single port represents TCP+UDP, selected native portless protocol/family, exact typed server capability contract. #65 backend actual native tested qualified package version; #68 UI exact integration, mandatory live P0 native browser and actual isolated Windows. No Any range/list, broad selectors protected, no invented support. P1 explicit source/destination selector sets and subsequent P2 staged separately. Owner-approved local 0.3.5 remained unchanged during fresh actual 0.3.6 acceptance and retired only after authorized verified replacement.
+
 ### v0.4.0 — Linux account administration
 **Added**
 - Create/lock/unlock non-system accounts, manage supplementary groups, inspect shells/home directories and UID/GID.
@@ -143,3 +172,23 @@ A version is not complete merely because its UI exists.
 | **1.2.0** | مدیریت چند سرور با ارتباط رمزگذاری‌شده و احراز هویت‌شده |
 
 **قانون انتشار:** هر نسخه باید فهرست دقیق قابلیت‌های جدید، تغییرات، اصلاح خطاها، موارد امنیتی و محدودیت‌های شناخته‌شده داشته باشد. تا زمانی که تست‌ها و معیارهای پذیرش کامل نشده‌اند، آن نسخه منتشرشده محسوب نمی‌شود.
+
+- [#21](https://github.com/mehrdadbahrainy/wallforge/issues/21): capability parity across supported environments with separate Docker, VM and bare-metal evidence; fresh isolated Docker candidate, not released. [Acceptance contract](DOCKER_LAB_WRITABLE.md).
+
+### Local v0.3.7 P1 explicit numeric selectors (unpublished; combined locally and natively verified)
+- Pair #71 native-qualified backend and #74 Chromium-tested UI; exact source/destination single/list/range selectors for explicit TCP/UDP only (max15 units each), no source-only or Any multiport. Preserve typed Safe Apply and recovery; mandatory P0/P1 native browser, exact isolated local Windows and prior regression gates. P2 remains separate.
+
+### Local v0.3.8 P2A typed host direction/existing interface (unpublished; combined locally and natively verified)
+- Pair exact #77 reviewed native-tested backend and #82 Chromium-tested UI; incoming/outgoing host scope, actual existing interface ifindex bound, explicit outgoing TCP/UDP both selectors protect local source and remote destination; preserve old inbound and all exact dual recovery. P2B route/FORWARD separate; no topology/default policy changes. Mandatory P0/P1/P2A native browser and fresh actual isolated Windows packet/recovery passed; exact 21/24 CI with only disclosed hosted cgroup prerequisites and historical baseline comparator red, candidate strict 3/3. [Exact evidence and limits](LOCAL_CANDIDATE_0.3.8.md). P2B route/FORWARD, ICMP/SCTP #80, and session-idle improvement #81 remain separate and not included. Independent #7/#11/#17 remain open.
+
+### Provisional combined A1 0.3.12 scope (#94)
+
+Exact reviewed A1 backend #95 and UI #98 are provisionally combined after P2C. Native installed read-only catalogue only: trusted bounded definitions and explicit numeric expansion, unavailable/opaque/protected/duplicate/source flags and admin role. Mandatory actual installed browser and native backend no-write qualification, all previous gates preserved. A2 profile rule mutation and other later phases remain separate. Combined native, strict resource and Windows acceptance pending.
+
+### Provisional combined P2C 0.3.11 scope (#89)
+
+Reviewed backend #90 and typed UI #93 are provisionally combined only after the prior P2A/session and P2B candidate sequence, with the latest exact session resource correction. Native bounded host TCP/UDP per-rule logging and comment metadata only. Mandatory real installed browser combined with exact native backend packet/counter/rollback gate; prior route browser+peer, unshortened 20-minute session scenario, strict resource and other native gates unchanged. Combined qualification and fresh Windows acceptance pending; no production/publication. No P3 routing/sysctl/NAT or LIMIT work.
+
+### Provisional combined P2B 0.3.10 scope (#78)
+
+- Separate cloud-only integrated candidate pairs reviewed #83 backend/#88 UI with #87 P2A/session source, preserving all security/resource gates. The 0.3.9 strict resource failure still requires an independently qualified successor before finalization. Mandatory installed route browser alongside exact disposable backend routed peer fixture and native packet/kernel/rollback/boot, prior P0/P1/P2A/session and Windows gates. No product global forwarding/routing/NAT changes, main merge, publication or installation. [Scope and gates](P2B_INTEGRATED_CANDIDATE.md).

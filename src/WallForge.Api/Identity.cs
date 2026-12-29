@@ -34,9 +34,16 @@ public static class CsrfGuard
 /// An unprivileged .NET client for one fixed, argument-exact privileged PAM helper.
 /// Secrets travel over the child's standard input, never command-line arguments.
 /// </summary>
-public sealed class PamAuthenticator
+internal enum AccountStatus { Active, Inactive, Unavailable }
+internal interface IAccountStatusVerifier
+{
+    Task<AccountStatus> CheckAsync(string username, CancellationToken cancellationToken);
+}
+
+public sealed class PamAuthenticator : IAccountStatusVerifier
 {
     private const int MaximumPasswordBytes = 1024;
+    private readonly SemaphoreSlim statusSlots = new(16, 16);
 
     internal static void CleanupProcess(Action kill)
     {
@@ -56,8 +63,27 @@ public sealed class PamAuthenticator
 
     internal static async Task<bool> AuthenticateCoreAsync(string username, string password, CancellationToken cancellationToken, Func<Process, bool> start)
     {
-        if (!OperatingSystem.IsLinux() || !LinuxUserNames.IsValid(username) ||
-            string.IsNullOrEmpty(password) || password.Contains('\0')) return false;
+        // Zero-length password is reserved for the account-status protocol, never login.
+        if (string.IsNullOrEmpty(password) || password.Contains('\0')) return false;
+        return await CallHelperAsync(username, password, cancellationToken, start) == AccountStatus.Active;
+    }
+
+    async Task<AccountStatus> IAccountStatusVerifier.CheckAsync(string username, CancellationToken cancellationToken)
+    {
+        // Bound child-process concurrency; unavailable is fail-closed but not
+        // evidence of an actually locked Linux account.
+        try
+        {
+            if (!await statusSlots.WaitAsync(TimeSpan.FromSeconds(1), cancellationToken)) return AccountStatus.Unavailable;
+            try { return await CallHelperAsync(username, "", cancellationToken, process => process.Start()); }
+            finally { statusSlots.Release(); }
+        }
+        catch (OperationCanceledException) { return AccountStatus.Unavailable; }
+    }
+
+    private static async Task<AccountStatus> CallHelperAsync(string username, string password, CancellationToken cancellationToken, Func<Process, bool> start)
+    {
+        if (!OperatingSystem.IsLinux() || !LinuxUserNames.IsValid(username)) return AccountStatus.Unavailable;
 
         var nameBytes = Encoding.UTF8.GetBytes(username);
         var passwordBytes = Encoding.UTF8.GetBytes(password);
@@ -65,7 +91,7 @@ public sealed class PamAuthenticator
         byte[]? payload = null;
         try
         {
-            if (nameBytes.Length > 32 || passwordBytes.Length > MaximumPasswordBytes) return false;
+            if (nameBytes.Length > 32 || passwordBytes.Length > MaximumPasswordBytes) return AccountStatus.Unavailable;
             payload = new byte[4 + nameBytes.Length + passwordBytes.Length];
             BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(0, 2), (ushort)nameBytes.Length);
             BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(2, 2), (ushort)passwordBytes.Length);
@@ -88,16 +114,28 @@ public sealed class PamAuthenticator
             process.StartInfo.ArgumentList.Add("-n");
             process.StartInfo.ArgumentList.Add("/usr/local/libexec/wallforge-pam-auth");
             process.StartInfo.Environment["LC_ALL"] = "C";
-            if (!start(process)) return false;
+            if (!start(process)) return AccountStatus.Unavailable;
             try
             {
-                await process.StandardInput.BaseStream.WriteAsync(payload, timeout.Token);
-                await process.StandardInput.BaseStream.FlushAsync(timeout.Token);
-                process.StandardInput.Close();
-                var answer = new byte[1];
-                var count = await process.StandardOutput.BaseStream.ReadAsync(answer, timeout.Token);
+                // Accessing a redirected stream transfers its lifetime to the caller;
+                // Process.Dispose alone does not close an accessed synchronous reader.
+                // Explicit disposal keeps descriptors bounded without waiting for GC.
+                using var input = process.StandardInput;
+                using var output = process.StandardOutput;
+                await input.BaseStream.WriteAsync(payload, timeout.Token);
+                await input.BaseStream.FlushAsync(timeout.Token);
+                input.Close(); // exact EOF is part of the helper protocol
+                var answer = new byte[2];
+                var count = 0;
+                while (count < answer.Length)
+                {
+                    var n = await output.BaseStream.ReadAsync(answer.AsMemory(count), timeout.Token);
+                    if (n == 0) break;
+                    count += n;
+                }
                 await process.WaitForExitAsync(timeout.Token);
-                return !timeout.IsCancellationRequested && count == 1 && answer[0] == (byte)'1' && process.ExitCode == 0;
+                if (timeout.IsCancellationRequested || count != 1 || process.ExitCode != 0) return AccountStatus.Unavailable;
+                return answer[0] == (byte)'1' ? AccountStatus.Active : answer[0] == (byte)'0' ? AccountStatus.Inactive : AccountStatus.Unavailable;
             }
             finally
             {
@@ -109,7 +147,7 @@ public sealed class PamAuthenticator
         }
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException or OperationCanceledException)
         {
-            return false; // Fail closed when privilege broker is unavailable.
+            return AccountStatus.Unavailable; // Fail closed when privilege broker is unavailable.
         }
         finally
         {

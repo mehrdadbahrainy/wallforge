@@ -21,6 +21,8 @@ jobs:
         run: dotnet build src/WallForge.Api/WallForge.Api.csproj -c Release -warnaserror
       - name: Run safe, dependency-free smoke tests
         run: dotnet run -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj
+      - name: Agent response ownership, malformed/large/cancelled and allocation regression
+        run: dotnet run --no-build -c Release --project tests/WallForge.SmokeTests/WallForge.SmokeTests.csproj -- --agent-response-only
       - name: Verify systemd service syntax
         run: systemd-analyze verify ops/systemd/wallforge-api.service
       - name: Smoke-test HTTP routing and auth denial
@@ -35,6 +37,8 @@ jobs:
             sleep 1
           done
           grep -q '"status":"ok"' /tmp/wf-health.json
+          test "$(python3 ops/check-version.py)" = "0.3.14"
+          python3 -c 'import json; d=json.load(open("/tmp/wf-health.json")); assert d["version"]=="0.3.14" and d["channel"]=="local-candidate"'
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:5098/api/auth/csrf)" = "403"
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:5098/api/host/users)" = "401"
           test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5098/api/auth/login -H 'Content-Type: application/json' --data '{"userName":"root","password":"x"}')" = "400"
@@ -78,6 +82,8 @@ jobs:
           sudo useradd -m -u 1502 -s /bin/bash -G wallforge-viewer wf-ci-viewer
           sudo mkdir -p /usr/local/libexec
           gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o /tmp/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          gcc -O2 -Wall -Wextra -Werror -o /tmp/wallforge-status-faults src/WallForge.PamHelper/wallforge-pam-auth.c tests/e2e/pam-status-faults.c -lpam -Wl,--wrap=geteuid,--wrap=getpwnam,--wrap=getspnam,--wrap=pam_start,--wrap=pam_authenticate,--wrap=pam_acct_mgmt,--wrap=pam_end
+          python3 tests/e2e/pam-status-faults.py /tmp/wallforge-status-faults
           sudo install -o root -g root -m 0755 /tmp/wallforge-pam-auth /usr/local/libexec/wallforge-pam-auth
           sudo install -o root -g root -m 0644 ops/pam.d/wallforge /etc/pam.d/wallforge
           sudo install -o root -g root -m 0440 ops/sudoers.d/wallforge /etc/sudoers.d/wallforge
@@ -144,6 +150,8 @@ jobs:
           bash -n preview/install.sh
           test -x preview/api/WallForge.Api
           test -f preview/api/wwwroot/index.html
+          cp VERSION preview/VERSION.txt
+          printf "%s\n" "$GITHUB_SHA" > preview/SOURCE_COMMIT.txt
           tar -czf wallforge-local-preview-linux-x64.tar.gz -C preview .
           sha256sum wallforge-local-preview-linux-x64.tar.gz > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

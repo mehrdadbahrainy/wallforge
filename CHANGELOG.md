@@ -1,5 +1,100 @@
 # Changelog
 
+## [Proposed consolidated v0.3.14 — unpublished, exact final qualification pending]
+
+- Includes all previously integrated service/package/overview and firewall P0/P1/P2A/P2B/P2C/A1/D1/A2 work, server-authoritative idle session and recovery controls. Native A2/preceding combined exact #108 passed its full hosted installed acceptance and both strict comparison arms.
+- P5A0 adds only fixed admin read-only stock UFW framework provenance, 102 immutable package-derived typed rows when qualified. No new UI, effective-policy inspection, framework/ICMP/SCTP writes, routing/NAT/sysctl configuration or rule-order expansion.
+- Exact final merged source must pass all prior mandatory native/browser/resource/security/coverage gates plus installed P5A0 provenance, RBAC/no-write and pending-state proof. No public release or production qualification yet. [Consolidated scope and gates](docs/RELEASE_CANDIDATE_v0.3.14.md).
+
+## [Development — provisional unpublished experimental 0.3.14 A2 integration]
+
+- Narrow native singleton destination application rule: exact trusted A1 profile name/source/definition/catalogue digests, one TCP/UDP port, explicit same-family networks, host IN any interface, typed action and exact native tag/tuple/order/recovery. No definition writes, application update/default/add-new, raw command or expanded selectors.
+- A2 and active P2C annotations / P2B routed rule modes mutually exclusive in this phase. Opposite inactive desired records preserved read-only; unsafe mixed preview, direct external persisted/live-only drift and old afterimage confirmation fail closed with durable preimage and sticky journal until exact console remediation. Existing ordinary host guards, prior modes and recovery gates preserved. A2 UI requires exact current typed review presentation before confirm; auth/guards/rollback remain eager.
+- Mandatory actual installed A2 browser and backend packet/selector/desired/file/live rollback, cross profile/annotation and route incompatibility, sticky recovery, old cookie rejection and fresh PAM on API restart, all earlier native and true20-minute session/strict/resource/coverage/300kB gates unchanged. Provisional source-only, predecessor/combined native and Windows qualification pending. [Scope and gates](docs/UFW_A2_INTEGRATED_CANDIDATE.md).
+
+## [Development — provisional unpublished experimental 0.3.13 D1 integration]
+
+- D1 bounded typed read-only UFW status details: trusted configured enable/IPv6/logging/default policies/built-in management and separate UFW-reported managed chain presence; effective policy not inspected. Admin fixed no-query GET, no arbitrary command, raw output, profile/rule/default or other settings writes. UI stale snapshot, cooldown, cancellation and pending config-only.
+- Mandatory actual installed D1 native backend + browser active/inactive/pending phases, exact config/rule/live/module/journal preimages; inactive private source-scoped relay without UFW write, pending relay before independent rollback journal. All earlier phase/session/recovery/packet/strict-resource/300kB/coverage gates unchanged.
+- Provisional source-only candidate; predecessor exact qualifications and combined native/Windows pending, no release/deploy/install or production. [Scope and gates](docs/UFW_D1_INTEGRATED_CANDIDATE.md).
+
+## [Development — provisional unpublished experimental 0.3.12 A1 integration]
+
+- Combine reviewed A1 read-only backend #95 and UI #98 with preceding exact #96 P2C candidate and latest reviewed session gate. Admin only, fixed no-query GET, bounded trusted installed profile definition/source verification and explicit numeric ports; no A2/profile/rule writes, own source edits, NSS changes or default changes. UI lazy on-demand, verifies deployment-specific protection including writable Docker5444, fails closed contradictory trust metadata, cancels stale reads. Mandatory actual installed A1 browser under controlled native fixture, qualified and unqualified/malformed and pending journal no-write proof, admin/viewer roles; previous P0/P1/P2A/B/C, session genuine 20-minute, route/annotation peer packet, strict resource and other native gates unchanged. Combined native/Windows qualification pending; no public/production claim. [Scope and gates](docs/UFW_A1_INTEGRATED_CANDIDATE.md).
+
+## [Development — provisional unpublished experimental 0.3.11 P2C integration]
+
+- Combine exact reviewed P2C backend #90 and UI #93, latest session correction, and prior P2A/P2B candidate. Only bounded native host TCP/UDP per-rule log/none/log-all and validated NFC comment metadata; explicit canonical review, storage-proof marker before annotated dispatch, recovery-only on inconsistent or lost journal proof without replay. Stock active UFW and exact persisted/live owned host/logging chain proof, independent rollback, sticky recovery for comment-only external drift. Full prior native route, session, resource, browser and rollback gates retained; mandatory installed P2C native browser under the actual disposable peer fixture added. Exact combined native/strict-resource/Windows qualification pending; no public/production claim. [Scope and gates](docs/P2C_INTEGRATED_CANDIDATE.md).
+
+## [Development — provisional unpublished experimental 0.3.10 P2B integration]
+
+- Combine reviewed backend #83 and UI #88 for typed routed/FORWARD selectors, exact existing forwarding-enabled ingress/egress pair and ifindices, explicit non-overlapping IPv4/IPv6 networks, both bounded TCP/UDP management-safe selectors, strict stock reload policy and ordered live FORWARD pre/postimages, independent exact durable and live rollback, direct live-only drift refusal, and explicit modal lifecycle. No app sysctl/default route/bridge/NAT modifications. Existing 0.3.8 P2A and #81 session/CSRF/revocation changes retained. Mandatory actual native browser + packet tests exercise the same disposable peer topology alongside all previous gates. **Not qualified**: latest 0.3.9 exact resource correction and reviewed native idle-test successor incorporated; preceding exact full native qualification ongoing and combined strict/native/Windows acceptance still mandatory. No release, current Windows replacement or production action. [Scope and gates](docs/P2B_INTEGRATED_CANDIDATE.md).
+
+## [Development — unpublished experimental 0.3.9 P2A and session candidate]
+
+- Session improvement #81: server-authoritative 20-minute idle renewal, explicit Continue above an open action dialog, 8-hour absolute cap, bounded trusted input, no passive extension, account lock/revocation, CSRF, cross-tab authoritative verification and independent rollback. Includes accepted 0.3.8 P2A; combined qualification pending. [Scope and gates](docs/SESSION_IDLE_CANDIDATE.md).
+
+## [Locally and natively verified — unpublished experimental 0.3.8 P2A host direction and interface]
+
+- Integrated typed host inbound/outbound and exact existing interface (#75). Qualify UFW version and actual ifindex through inventory/preview/apply/confirm, typed selectors and exact generated user-input/user-output body/kernel. Outbound explicit TCP/UDP with both bounded source/destination selectors excluding all protected ports on both sides; broad/unknown/route unsupported, old inbound any-interface canonical, exact dual recovery. Mandatory installed native P0/P1/P2A browser, bounded read-only GET after rendered pending (no POST replay), original strict resource/role/package/reboot gates. Actual native P0/P1/P2A browser, IPv4/IPv6 packet/kernel, independent timer/reboot, and fresh isolated Windows 12 real packet rollback workflows, signed package/service and scope-specific UI tests passed. Exact CI 21/24: two hosted cgroup startup failures before the product and historical baseline comparator red; candidate independent strict 3/3 passed. Prior 0.3.7 remained unchanged until verified replacement, then only its exclusive local lab resources were retired as authorized. Session improvement #81 and P2B are separate. No production/public claim. [Exact acceptance and limits](docs/LOCAL_CANDIDATE_0.3.8.md).
+
+## [Locally and natively verified — unpublished experimental 0.3.7 P1 selectors]
+
+- Integrated explicit TCP/UDP numeric source and destination port interval sets (#70): source optional, destination required, max15 units each (single=1, range=2); strict canonical typed rows, modal preview and lifecycle, management protection, version discovery, no Any multiport or source-only mutation. Mandatory native P0/P1 browser qualification, previous safe recovery and signed package gates retained. Prior locally accepted 0.3.6 stays unchanged during independent qualification. No public/production claim. [Scope and gates](docs/LOCAL_CANDIDATE_0.3.7.md).
+
+## [Locally verified, unreleased — experimental local 0.3.6 P0 protocols]
+
+- Integrated version-gated explicit native protocol model #61/#65/#68: TCP/UDP single/range, Any single destination port (TCP+UDP only), selected portless protocol/family compatibility, exact preview and read-only broad/unknown rules. Reject unsafe Any range/list before compiler, preserve modal and dual state recovery. Mandatory actual native UI P0 gate and original resource/security/host acceptance. P1/P2 separate; no full UFW CLI or public/production claim. Actual isolated Windows P0 full launcher and real Chromium packet/kernel/modal/rollback and prior feature tests passed; original native actual backend passed, test-only CDP installed-browser rerun pending. No runtime redeploy solely test-only; no production/publication.
+
+## [Locally verified, unreleased — experimental 0.3.5 rule lifecycle]
+
+- Integrated explicit individual durable rule disable/enable/discard (#48): review active/disabled/absent transition, exact verified desired logical ordering, snapshot-bound identity and dual-preimage independent recovery. Explicit protected/drift/overlap/unsupported states and blocked global switch, preserve all original role/CSRF/recovery gates. Clear exclusive editor state near row controls and conspicuous contextual destructive deletion review (owner #46 feedback); existing exact 90-second independent confirmation remains. Owner #63 consistent immediately visible accessible action dialogs for Firewall and Services/package forms and exact confirmation, persistent pending/job state on close/re-entry. Separate fresh exact Windows and native Ubuntu qualify locally; old diagnostic artifact retained as separate evidence, Activity read-only contention fixed with bounded retry (#67). No public release or production qualification.
+
+## [Locally accepted, unreleased — experimental 0.3.4 integrated usability]
+
+- Integrated user-requested structured firewall rule UX and typed backend, selected-service journal modal, session lifecycle and scoped host Overview (see individual issue evidence). Version metadata synchronized to 0.3.4. Individual rule durable toggle remains separate unless qualified; preserve exact Safe Apply and protected operations. Actual fresh Windows lab qualified locally: 104 typed CRUD transactions and exact preimage/kernel restoration, visible pending controls and verified timeout reconciliation, actual journal and container OS/resources, fixed session/cross-tab, signed packages. Prior 0.3.3 lab retired only after verified replacement; no unrelated project or public release changes. Independent production qualification remains incomplete. [Exact evidence](docs/LOCAL_CANDIDATE_0.3.4.md).
+
+## [Development — selected journal UX, unpublished]
+
+### Fixed
+- [#45](https://github.com/mehrdadbahrainy/wallforge/issues/45): selected Logs opens an immediately visible accessible native modal with correct service title, bounded 50 entries, human-readable local time and timezone, local text filter, explicit loading/empty/error/retry, wrap, keyboard focus/Escape/close and cancelled stale reads. Existing role/mode and selected-unit authorization remain unchanged; current local 0.3.3 artifact not modified.
+
+## [Locally accepted, unreleased — experimental 0.3.3 stabilization]
+
+### Fixed
+- [#41](https://github.com/mehrdadbahrainy/wallforge/issues/41) scoped UI development: serialize service inventory/journal and package job/update GETs in Services, at most two deferred retries only for exact broker-busy 409, cancel queued/in-flight reads and timers on navigation, preserve selection on retry; do not replay POST preview/confirmation/service mutations. Exact actual fresh installed Windows five genuine 409/409/200 automatic GET recovery scenarios passed, no manual Refresh or mutation replay. Prior 0.3.2 remains unchanged.
+
+- Candidate-only response allocation reduction in the fixed agent broker, based on native sampled allocation profiling (#17): bounded cleared pooled buffer, independently owned JSON response, unchanged request/response/time/concurrency/authorization/recovery limits. Exact current candidate full native and 3/3 strict independent 30-pair +180 soak pass; prior baseline diagnostic 0/3 strict red, two hosted cgroup prerequisites remain red. #17 remains open; no GC policy change. [Evidence and tests](docs/AGENT_RESPONSE_ALLOCATION.md).
+
+## [Historical accepted local 0.3.2 candidate — unpublished]
+
+### Fixed
+- Candidate-only SSH socket activation regression [#40](https://github.com/mehrdadbahrainy/wallforge/issues/40): if OpenSSH is installed but its daemon has not started, securely establish its fixed root-owned runtime directory under `/run` before validating the real `sshd -T` configuration. Preserve effective listener and management-port protection, fail closed for malformed configuration, untrusted ownership/mode or symlinks. No service start, privileges or firewall bypass; real socket-only stop/restart acceptance required.
+
+### Added
+- Installed package updates with current/candidate, eligibility, blocked reasons, bounded search/page, single/selected/all-eligible preview; catalogue package installation preview ([#31](https://github.com/mehrdadbahrainy/wallforge/issues/31), [#32](https://github.com/mehrdadbahrainy/wallforge/issues/32)).
+- Shared exact package change/dependency/origin/size plan, explicit confirmation, expiry/conflict and actor-bound server job status; no unconditional package mutation, safe-cancel or rollback guarantee. Integrated bounded signed-source API/worker with actor-bound expiring plans, exact dependency revalidation under locks, package result verification, and explicit failure/interruption state; real exact installer/qualification gates remain separate. Version metadata synchronized to 0.3.2, no public release. See [help](docs/PACKAGE_TRANSACTIONS_CANDIDATE.md) and [epic #34](https://github.com/mehrdadbahrainy/wallforge/issues/34).
+
+### Security / limitations
+- Generalized transaction policy denies unsafe/protected, held, pinned, removal or untrusted changes and serializes with the host operations. Preserve a separately named, explicitly consented selected initial install for absent UFW/OpenSSH with signed new-only dependency restrictions, not a bypass for upgrades. No universal APT rollback.
+
+## [Historical local 0.3.1 candidate — owner accepted, unpublished]
+
+### Added
+- Experimental opt-in host-attested writable isolated Docker lab ([#21](https://github.com/mehrdadbahrainy/wallforge/issues/21)), separate from default read-only Docker; same allowlist, role/CSRF/recovery protections and no host configuration changes. Qualification incomplete.
+- Candidate-only separate admin APT catalogue ([#19](https://github.com/mehrdadbahrainy/wallforge/issues/19)): bounded literal package-name search/page, local description and installed/candidate state, observed index mtimes, evidenced installed-package unit files (candidate relationship unknown without verified Contents), explicit changed/unavailable/empty states, no network/privilege/new installation permission. Existing native operations and Docker read-only mode preserved. [Help](docs/APT_CATALOGUE.md).
+- Installed service units: combined case-insensitive name, runtime, exact load/boot policy filters; deterministic accessible column sorting, result count and reset without changing service authorization or inventing inactive state ([#20](https://github.com/mehrdadbahrainy/wallforge/issues/20)). See [guide](docs/SERVICE_INVENTORY_FILTERS.md).
+
+### Changed
+- Candidate version metadata 0.3.1 synchronized across API, frontend, health channel, UI, archive and VERSION.txt. No tag/publication.
+- Candidate-only visual-system overlay: semantic design tokens, shared dark forms and table patterns, compact shell, outer-right main scroll, sticky service search/header, and explicit loading/unavailable/empty/read-only states. See [UI design system](docs/UI_DESIGN_SYSTEM.md) and [#16](https://github.com/mehrdadbahrainy/wallforge/issues/16). No authentication or backend permission changes.
+
+### Fixed
+- Candidate-only selected APT metadata race during package installation: single cache-write-disabled policy lookup with one bounded retry of the observed exit-100 synchronization race, explicit unknown/retryable/unavailable metadata without losing service/job status or enabling installation. ([#25](https://github.com/mehrdadbahrainy/wallforge/issues/25))
+- Keep the desktop header and side navigation stationary while the main pane scrolls; retain keyboard and mobile access, and sticky headings in wide local account/group tables. Browser regression covers both roles. ([#12](https://github.com/mehrdadbahrainy/wallforge/issues/12))
+- Show real local service/package inventory in the isolated Docker lab, distinguish unavailable, empty and filtered states, and clearly identify the read-only mode. Host service/package mutations, journals and Safe Apply remain unavailable in the default read-only lab; only the separate attested experimental writable lab can request existing allowlisted operations. Native installer and mutation safeguards remain unchanged. ([#10](https://github.com/mehrdadbahrainy/wallforge/issues/10))
+
+
 ## [0.3.0] — Ubuntu service administration
 
 ### Added
@@ -120,3 +215,6 @@ On each actual release:
 3. Add migration and operational recovery instructions when needed.
 4. Link relevant PRs/issues and the release tag.
 5. Do not mark a milestone complete unless its defined acceptance tests pass.
+
+### Unpublished candidate — issue #21
+- Opt-in fresh isolated Docker lab implementation with the same Safe Apply and selected service controls; actual Docker acceptance remains required.

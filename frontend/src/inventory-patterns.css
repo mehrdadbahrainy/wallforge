@@ -1,0 +1,71 @@
+/* Optional, reusable inventory patterns. Loaded only with the noncritical
+   inventory presentation; core design tokens and controls remain global. */
+.filter-toolbar{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+.filter-summary{color:var(--muted);font-size:.85rem}
+.filter-control svg{flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.journal{display:grid;gap:8px}
+.journal-entry{background:var(--field);padding:11px 13px;border:1px solid var(--border);border-radius:var(--r-sm);min-width:0}
+.journal{margin-top:12px}
+.journal-entry time{display:block;color:var(--subtle);font:.78rem var(--mono);margin-bottom:5px;overflow-wrap:anywhere}
+.journal-entry pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);font:.84rem/1.5 var(--mono)}
+.package-details{margin:16px 0;border:1px solid var(--border);border-radius:var(--r-sm);padding:12px}
+.package-details summary{cursor:pointer;color:var(--text);font-weight:700}
+.package-details summary .text-small{font-weight:500;float:right}
+.package-details[open] summary{margin-bottom:8px}
+.service-inventory{min-width:0}
+.filter-toolbar{align-items:flex-end;flex-wrap:wrap;margin:16px 0 12px}
+.filter-toolbar h3{margin:0}
+.unit-filter-toolbar{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;gap:8px;align-items:stretch}
+.unit-filter-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.unit-filter-actions{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.unit-filter-fields{display:grid;grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr));gap:8px}
+.unit-filter-fields .filter-field{width:100%}
+.unit-filter-fields select{padding-inline:8px}
+.sort-heading{display:flex;justify-content:space-between;align-items:center;gap:5px;width:100%;min-height:26px;padding:2px 0;border:0;background:transparent;color:inherit;text-align:left;cursor:pointer;font:inherit}
+.sort-heading:hover{color:var(--text)}
+.sort-heading [aria-hidden=true]{color:var(--subtle)}
+th[aria-sort] .sort-heading [aria-hidden=true]{color:var(--accent)}
+.state-pill[data-state=transitioning]{color:var(--warn);background:var(--warn-bg);border-color:#936d46}
+.filter-field{display:grid;gap:4px;width:min(100%,350px);min-width:0}
+.filter-control{position:relative;display:flex;align-items:center;min-width:0;gap:8px}
+.filter-control svg{position:absolute;left:12px;top:13px;width:18px;height:18px;color:var(--subtle);pointer-events:none}
+.filter-control input{padding-left:39px;flex:1}
+.filter-control input::-webkit-search-cancel-button{display:none}
+@media(min-width:1101px){
+ .service-inventory .filter-toolbar{position:sticky;top:0;z-index:2;background:var(--panel);height:var(--inventory-toolbar);margin-bottom:0;padding:6px 0;flex-wrap:nowrap}
+ .service-inventory .sticky-table th{top:var(--inventory-toolbar)}
+}
+@media(max-width:900px){.unit-filter-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.unit-filter-fields .filter-field:is(:first-child,:last-child){grid-column:1/-1}}
+@media(max-width:700px){.filter-toolbar{align-items:stretch}.filter-field{width:100%}.package-details summary .text-small{float:none;display:block;padding-left:16px}}
+
+/* Selected journal is a native modal top-layer panel, not below the units table. */
+.journal-dialog{box-sizing:border-box;width:min(760px,calc(100vw - 24px));max-width:100%;max-height:min(82dvh,760px);margin:auto;padding:0;overflow:hidden;background:var(--panel);color:var(--text);border:1px solid var(--control);border-radius:var(--r-md);box-shadow:0 12px 40px rgb(0 0 0 / .45)}
+.journal-dialog:not([open]){display:none}
+.journal-dialog[open]{display:flex;flex-direction:column}
+.journal-dialog::backdrop{background:rgb(0 0 0 / .55)}
+.journal-dialog-header{display:flex;flex:0 0 auto;align-items:flex-start;justify-content:space-between;gap:12px;padding:20px;border-bottom:1px solid var(--border)}
+.journal-dialog-header h2{margin-bottom:8px;font-size:1.15rem;overflow-wrap:anywhere}
+.journal-dialog-header p{margin:0}
+.journal-dialog-body{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:20px}
+.journal-dialog-tools{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.journal-dialog-tools .filter-field{flex:1;min-width:min(180px,100%)}
+.journal-dialog-tools input{width:100%;min-width:0}
+.journal-dialog-body .journal{margin-top:0}
+@media (max-width:600px){.journal-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}.journal-dialog-header,.journal-dialog-body{padding:12px}.journal-dialog-header .button{flex:none}.journal-dialog-header h2{font-size:1rem}.journal-dialog-tools{gap:8px}}
+
+/* Service and package actions share the journal's top-layer presentation;
+   body scrolls independently and the review controls never fall below a long table. */
+.service-action-dialog{box-sizing:border-box;width:min(760px,calc(100vw - 24px));max-width:100%;max-height:min(90dvh,900px);margin:auto;padding:0;overflow:hidden;background:var(--panel);color:var(--text);border:1px solid var(--control);border-radius:var(--r-md);box-shadow:0 12px 40px rgb(0 0 0 / .45)}
+.service-action-dialog:not([open]){display:none}
+.service-action-dialog[open]{display:flex;flex-direction:column}
+.service-action-dialog::backdrop{background:rgb(0 0 0 / .55)}
+.service-action-header{flex:0 0 auto;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:16px;border-bottom:1px solid var(--border)}
+.service-action-header h2{margin:0;font-size:1.15rem;overflow-wrap:anywhere}
+.service-action-header p{margin:4px 0 0;overflow-wrap:anywhere}
+.service-action-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px}
+.service-action-footer{flex:0 0 auto;padding:12px 16px;border-top:1px solid var(--border);background:var(--panel);max-height:42dvh;overflow-y:auto;overscroll-behavior:contain}
+.service-action-footer .action-row{margin-top:8px;flex-wrap:wrap}
+.service-action-footer .checkline{margin:0;align-items:flex-start}
+.package-plan-dialog{width:min(1040px,calc(100vw - 24px))}
+.package-plan-dialog .sticky-table th{top:0}
+@media(max-width:600px){.service-action-dialog,.package-plan-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}.service-action-header,.service-action-body,.service-action-footer{padding:10px}.service-action-header h2{font-size:1rem}.service-action-header .button{flex:none}.service-action-footer .action-row{gap:6px}}

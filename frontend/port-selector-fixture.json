@@ -1,0 +1,466 @@
+{
+  "sourceCommit": "e2aa3e5bfe2749dd9f22de788eef616cdb195f2e",
+  "sourceBlob": "5c91cfc688ee129f2e0c067058acf06e1b3c2ca7",
+  "qualified": {
+    "qualifiedUfwVersion": "0.36.2-6",
+    "observedUfwVersion": "0.36.2-6",
+    "expandedAvailable": true,
+    "portSelectors": {
+      "available": true,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "maxUnitsPerSelector": 15,
+      "rangeUnits": 2,
+      "sourceOptional": true,
+      "destinationRequired": true,
+      "numericOnly": true
+    },
+    "actions": [
+      "allow",
+      "deny",
+      "reject"
+    ],
+    "direction": "in",
+    "protocols": [
+      {
+        "protocol": "tcp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "udp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "any",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-tcp-udp",
+        "available": true
+      },
+      {
+        "protocol": "ipv6",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "esp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "ah",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "igmp",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "gre",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "vrrp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      }
+    ],
+    "broadPortlessProtected": [
+      "any",
+      "tcp",
+      "udp"
+    ],
+    "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+  },
+  "mismatch": {
+    "qualifiedUfwVersion": "0.36.2-6",
+    "observedUfwVersion": "0.36.2-5",
+    "expandedAvailable": false,
+    "portSelectors": {
+      "available": false,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "maxUnitsPerSelector": 15,
+      "rangeUnits": 2,
+      "sourceOptional": true,
+      "destinationRequired": true,
+      "numericOnly": true
+    },
+    "actions": [
+      "allow",
+      "deny",
+      "reject"
+    ],
+    "direction": "in",
+    "protocols": [
+      {
+        "protocol": "tcp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "udp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "any",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-tcp-udp",
+        "available": false
+      },
+      {
+        "protocol": "ipv6",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "esp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "ah",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "igmp",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "gre",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "vrrp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      }
+    ],
+    "broadPortlessProtected": [
+      "any",
+      "tcp",
+      "udp"
+    ],
+    "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+  },
+  "raw": [
+    "[1] 22/tcp ALLOW IN Anywhere",
+    "[2] 18080,19000:19002/tcp ALLOW IN 1001:1002,3000/tcp",
+    "[3] Anywhere/udp ALLOW IN 4000/udp",
+    "[4] 60000-60014/udp (v6) ALLOW IN Anywhere (v6)",
+    "[5] unverified rule",
+    "[6] 20000/tcp ALLOW IN Anywhere"
+  ],
+  "authoritativeRows": [
+    {
+      "position": 1,
+      "identity": "4b872375d3137103e21acb8554a761f71f536f79b317d92d6c7c480aa862486d",
+      "family": "ipv4",
+      "action": "allow",
+      "protocol": "tcp",
+      "source": "0.0.0.0/0",
+      "destination": "0.0.0.0/0",
+      "sourcePort": "any",
+      "destinationPort": "22",
+      "enabled": true,
+      "manageable": true,
+      "protected": true,
+      "rule": {
+        "family": 4,
+        "action": "allow",
+        "protocol": "tcp",
+        "source": "0.0.0.0/0",
+        "destination": "0.0.0.0/0",
+        "portStart": 22,
+        "portEnd": 22
+      },
+      "reason": "Management/SSH ports are protected.",
+      "raw": null
+    },
+    {
+      "position": 2,
+      "identity": "47572a8f6923c87fd60501f3c1dbf8eabf9ee155f916f98fddf2c1a09eacd94c",
+      "family": "ipv4",
+      "action": "allow",
+      "protocol": "tcp",
+      "source": "0.0.0.0/0",
+      "destination": "0.0.0.0/0",
+      "sourcePort": "1001:1002,3000",
+      "destinationPort": "18080,19000:19002",
+      "enabled": true,
+      "manageable": true,
+      "protected": false,
+      "rule": {
+        "family": 4,
+        "action": "allow",
+        "protocol": "tcp",
+        "source": "0.0.0.0/0",
+        "destination": "0.0.0.0/0",
+        "portStart": null,
+        "portEnd": null,
+        "sourcePorts": [
+          [
+            1001,
+            1002
+          ],
+          [
+            3000,
+            3000
+          ]
+        ],
+        "destinationPorts": [
+          [
+            18080,
+            18080
+          ],
+          [
+            19000,
+            19002
+          ]
+        ]
+      },
+      "reason": null,
+      "raw": null
+    },
+    {
+      "position": 3,
+      "identity": "530cf33c2c000f03bd8d27900827a2f9c79b517b436f0afc174c0e2709b0898e",
+      "family": "ipv4",
+      "action": "allow",
+      "protocol": "udp",
+      "source": "0.0.0.0/0",
+      "destination": "0.0.0.0/0",
+      "sourcePort": "4000",
+      "destinationPort": "any",
+      "enabled": true,
+      "manageable": true,
+      "protected": true,
+      "rule": {
+        "family": 4,
+        "action": "allow",
+        "protocol": "udp",
+        "source": "0.0.0.0/0",
+        "destination": "0.0.0.0/0",
+        "portStart": null,
+        "portEnd": null,
+        "sourcePorts": [
+          [
+            4000,
+            4000
+          ]
+        ],
+        "destinationPorts": []
+      },
+      "reason": "Management/SSH ports are protected.",
+      "raw": null
+    },
+    {
+      "position": 4,
+      "identity": "bdb2e3f5101ea46e34ef64f4ff94323d892d8146017fc7934b1a7023aa316c07",
+      "family": "ipv6",
+      "action": "allow",
+      "protocol": "udp",
+      "source": "::/0",
+      "destination": "::/0",
+      "sourcePort": "any",
+      "destinationPort": "60000,60001,60002,60003,60004,60005,60006,60007,60008,60009,60010,60011,60012,60013,60014",
+      "enabled": true,
+      "manageable": true,
+      "protected": false,
+      "rule": {
+        "family": 6,
+        "action": "allow",
+        "protocol": "udp",
+        "source": "::/0",
+        "destination": "::/0",
+        "portStart": null,
+        "portEnd": null,
+        "sourcePorts": [],
+        "destinationPorts": [
+          [
+            60000,
+            60000
+          ],
+          [
+            60001,
+            60001
+          ],
+          [
+            60002,
+            60002
+          ],
+          [
+            60003,
+            60003
+          ],
+          [
+            60004,
+            60004
+          ],
+          [
+            60005,
+            60005
+          ],
+          [
+            60006,
+            60006
+          ],
+          [
+            60007,
+            60007
+          ],
+          [
+            60008,
+            60008
+          ],
+          [
+            60009,
+            60009
+          ],
+          [
+            60010,
+            60010
+          ],
+          [
+            60011,
+            60011
+          ],
+          [
+            60012,
+            60012
+          ],
+          [
+            60013,
+            60013
+          ],
+          [
+            60014,
+            60014
+          ]
+        ]
+      },
+      "reason": null,
+      "raw": null
+    },
+    {
+      "position": 5,
+      "identity": "e27db38da9e28522289bf6acd1e91747bd2ba307bc8c9fc7031bded584c87e46",
+      "family": "unknown",
+      "action": null,
+      "protocol": null,
+      "source": null,
+      "destination": null,
+      "sourcePort": null,
+      "destinationPort": null,
+      "enabled": true,
+      "manageable": false,
+      "protected": true,
+      "rule": null,
+      "reason": "Unsupported or unverified UFW rule; use local console.",
+      "raw": "[5] unverified rule"
+    },
+    {
+      "position": 6,
+      "identity": "e70288f82e03885d7065c70b7b2dc2a791add5b6afce9b54a0ebad594eb059c6",
+      "family": "ipv4",
+      "action": "allow",
+      "protocol": "tcp",
+      "source": "0.0.0.0/0",
+      "destination": "0.0.0.0/0",
+      "sourcePort": "any",
+      "destinationPort": "20000",
+      "enabled": true,
+      "manageable": true,
+      "protected": false,
+      "rule": {
+        "family": 4,
+        "action": "allow",
+        "protocol": "tcp",
+        "source": "0.0.0.0/0",
+        "destination": "0.0.0.0/0",
+        "portStart": 20000,
+        "portEnd": 20000
+      },
+      "reason": null,
+      "raw": null
+    }
+  ]
+}

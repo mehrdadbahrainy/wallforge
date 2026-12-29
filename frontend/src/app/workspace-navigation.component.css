@@ -1,0 +1,12 @@
+.nav-heading{color:var(--subtle);font-size:.72rem;letter-spacing:.085em;font-weight:700;text-transform:uppercase;margin:0 12px 12px}
+.sidebar button{display:flex;align-items:center;width:100%;min-height:44px;padding:9px 10px;gap:11px;margin-bottom:5px;border:1px solid transparent;border-left:3px solid transparent;border-radius:var(--r-sm);background:transparent;color:var(--muted);text-align:left;cursor:pointer;font-size:.92rem;font-weight:550}
+.nav-icon{width:20px;height:20px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.sidebar button:hover,.sidebar button.selected{background:var(--raised);color:var(--text)}
+.sidebar button.selected{border-color:var(--border);border-left-color:var(--brand-orange);font-weight:700}
+.sidebar button.selected .nav-icon{color:var(--accent)}
+.nav-note{margin:32px 12px 0;color:var(--subtle);font-size:.78rem;border-top:1px solid var(--border);padding-top:16px}
+@media(max-width:700px){
+ .sidebar button{flex:1 0 60px;flex-direction:column;justify-content:center;gap:4px;padding:6px 8px;margin:0;min-height:54px;text-align:center;border:1px solid transparent;white-space:nowrap;font-size:.75rem}
+ .sidebar button .nav-icon{width:18px;height:18px}
+ .sidebar button.selected{border-color:var(--border);border-bottom:3px solid var(--brand-orange)}
+}

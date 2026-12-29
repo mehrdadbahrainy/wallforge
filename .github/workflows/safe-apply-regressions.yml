@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests/agent -v
-      - run: python3 -m py_compile ops/agent/wallforge-agent.py tests/e2e/safe-apply-native.py
+      - run: python3 -m py_compile ops/agent/wallforge-agent.py ops/agent/wallforge-apt-transactions.py tests/e2e/safe-apply-native.py
       - run: bash -n ops/ubuntu/install.sh
   api-managed-heap:
     runs-on: ubuntu-24.04

@@ -1,15 +1,22 @@
-<div class="app-shell">
+@let mode = session()?.mode;
+@let role = session()?.role;
+<div class="app-shell" [class.authenticated]="!!session()">
+    <dialog #sessionWarning class="login session-dialog" aria-labelledby="session-warning-title" (cancel)="$event.preventDefault()">
+      <h2 id="session-warning-title">Your session ends soon.</h2>
+      <p role="status">{{ lifecycle.status() }}. Unconfirmed firewall changes recover independently.</p>
+      <p>{{ lifecycle.absoluteWarning()?'Maximum session duration reached soon. Finish work, then sign in again.':'Continue to keep working.' }}</p>
+      <button type="button" class="button primary" [disabled]="lifecycle.renewing()" (click)="lifecycle.absoluteWarning()?dismissWarning():lifecycle.renew()">{{ lifecycle.absoluteWarning()?'Finish work':'Continue session' }}</button>
+    </dialog>
   <header class="topbar" [class.authenticated]="!!session()">
     <div class="header-brand">
       <img class="brand-logo" src="/brand/wallforge-horizontal-light.svg" alt="WallForge" width="182" height="71">
       <span class="header-context">Host console</span>
     </div>
     <div class="header-controls">
-      <span class="environment"><span class="status-dot" aria-hidden="true"></span>{{ session()?.role === 'admin' ? 'Safe Apply' : 'Read-only' }}</span>
+      @defer(on immediate){<wf-header-environment [mode]="mode" [role]="role" [signedIn]="!!session()"/>}@placeholder{<span class="environment">Host console</span>}
       @if (session(); as user) {
         <div class="account">
-          <span class="account-avatar" aria-hidden="true">{{ user.userName.slice(0, 1).toUpperCase() }}</span>
-          <div class="account-details"><strong class="account-name" [title]="user.userName">{{ user.userName }}</strong><span class="account-role">{{ user.role === 'admin' ? 'Administrator' : 'Viewer' }}</span></div>
+          @defer(on immediate){<wf-account-presentation [name]="user.userName" [role]="user.role" [warning]="lifecycle.warning()" [expires]="user.expiresAtUtc" [status]="lifecycle.status()"/>}@placeholder{<span class="account-role">Signed in</span>}@error{<span class="account-role">Account display unavailable</span>}
           <button type="button" class="button ghost sign-out" (click)="logout()">Sign out</button>
         </div>
       } @else {
@@ -17,80 +24,71 @@
       }
     </div>
   </header>
-  @if (loading()) { <main class="center"><p>Loading WallForge…</p></main> }
+  @if (loading()) { <main class="center"><p class="loading-panel" role="status">Loading WallForge…</p></main> }
   @else if (!session()) {
     <main class="center">
       <form class="login" (ngSubmit)="login()">
         <img class="login-logo" src="/brand/wallforge-horizontal-light.svg" alt="WallForge" width="1330" height="520"><h1>Secure sign in</h1>
-        <p class="muted">Use your Ubuntu account. WallForge access requires an authorized Linux group.</p>
+        <p class="muted">Sign in with an Ubuntu account in an authorized WallForge group.</p>
         <label for="loginName">Ubuntu username</label>
         <input id="loginName" name="username" autocomplete="username" required [ngModel]="loginName()" (ngModelChange)="loginName.set($event)">
         <label for="loginPassword">Password</label>
         <input id="loginPassword" type="password" name="password" autocomplete="current-password" required [ngModel]="loginPassword()" (ngModelChange)="loginPassword.set($event)">
         <button class="button primary" type="submit" [disabled]="busy()"> {{ busy() ? 'Verifying…' : 'Sign in' }}</button>
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
-        <p class="hint">Root sign-in is disabled. HTTPS is required.</p>
+        <p class="hint">v0.3.14 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
       </form>
+    </main>
+  } @else if (!lifecycle.verified() || !csrf) {
+    <main class="center">
+      <section class="login" aria-labelledby="session-locked-heading">
+        <h1 id="session-locked-heading">Session verification required</h1>
+        <p role="status">{{ lifecycle.message() || 'Request token unavailable.' }}</p>
+        <button type="button" class="button primary" (click)="lifecycle.verify()" [disabled]="lifecycle.checking()">{{ lifecycle.checking() ? 'Checking…' : 'Retry session check' }}</button>
+        @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
+      </section>
     </main>
   } @else {
     <div class="workspace">
-      <nav class="sidebar" aria-label="Main navigation">
-        <button aria-label="Overview" [attr.aria-current]="currentView()==='overview' ? 'page' : null" [class.selected]="currentView()==='overview'" (click)="go('overview')">▣ <span>Overview</span></button>
-        <button aria-label="Firewall" [attr.aria-current]="currentView()==='firewall' ? 'page' : null" [class.selected]="currentView()==='firewall'" (click)="go('firewall')">⛨ <span>Firewall</span></button>
-        <button aria-label="Local users" [attr.aria-current]="currentView()==='users' ? 'page' : null" [class.selected]="currentView()==='users'" (click)="go('users')">♙ <span>Local users</span></button>
-        @if (session()?.role === 'admin') {
-          <button aria-label="Services" [attr.aria-current]="currentView()==='services' ? 'page' : null" [class.selected]="currentView()==='services'" (click)="go('services')">⚙ <span>Services</span></button>
-          <button aria-label="Activity" [attr.aria-current]="currentView()==='activity' ? 'page' : null" [class.selected]="currentView()==='activity'" (click)="go('activity')">☷ <span>Activity</span></button>
-        }
-        <p class="nav-note">v0.3.0 — Services</p>
-      </nav>
-      <main class="content">
-        <div class="page-heading"><div><span class="eyebrow">LOCAL UBUNTU HOST</span>
-          <h1>{{ currentView()==='overview' ? 'Overview' : currentView()==='firewall' ? 'Firewall' : currentView()==='users' ? 'Local users' : currentView()==='services' ? 'Services' : 'Activity' }}</h1>
-          <p class="muted">Observe your host securely. Firewall changes require administrative Safe Apply.</p>
-          </div><button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button></div>
+      @defer(on immediate){<nav wfWorkspaceNavigation class="sidebar" aria-label="Main navigation" [currentView]="currentView()" [role]="role" (navigate)="go($event)"></nav>}
+      @placeholder{<nav class="sidebar" aria-label="Main navigation"><p role="status">Loading navigation…</p></nav>}
+      @error{<nav class="sidebar" aria-label="Main navigation"><p role="alert">Navigation unavailable. Refresh to retry.</p></nav>}
+      <main #mainContent class="content" tabindex="0" aria-labelledby="page-title">
+        <div class="content-inner">
+        <div class="page-heading">@defer(on immediate){<div wfPageHeading [currentView]="currentView()" [mode]="mode"></div>}@placeholder{<div><h1 id="page-title">Loading workspace</h1></div>}@error{<div><h1 id="page-title">Workspace</h1><p role="alert">Page information unavailable.</p></div>}@if(currentView()!=='services'){<button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button>}</div>
+
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
         @if (currentView()==='overview') {
-          <div class="metrics">
-            <article class="tile"><small>UFW status</small><h2>{{ firewall()?.status ?? 'unknown' }}</h2><p>Firewall engine</p></article>
-            <article class="tile"><small>UFW rules</small><h2>{{ firewall()?.rules?.length ?? '—' }}</h2><p>Numbered rules</p></article>
-            <article class="tile"><small>Local users</small><h2>{{ inventory()?.users?.length ?? '—' }}</h2><p>Including system accounts</p></article>
-            <article class="tile"><small>Account role</small><h2>{{ session()?.role }}</h2><p>Linux group access</p></article>
-          </div>
-          <div class="notice"><strong>{{session()?.role==='admin'?'Firewall Safe Apply':'Read-only mode'}}</strong><p>Firewall changes require administrator approval and timed rollback. Linux users, groups, SSH keys and sudo permissions are read-only.</p></div>
+          @defer (on immediate) {<wf-host-summary [firewallStatus]="firewall()?.status??'unknown'" [ruleCount]="firewall()?.rules?.length??'—'" [userCount]="inventory()?.users?.length??'—'" [role]="session()!.role" [mode]="session()!.mode" />}
+          @placeholder {<p class="state-message" role="status">Loading system information…</p>}
+          @error {<p class="alert" role="alert">System information interface could not be loaded. Refresh to retry.</p>}
         }
         @if (currentView()==='firewall') {
-          <section class="panel"><h2>UFW rules <span class="chip">{{ firewall()?.status ?? 'unknown' }}</span></h2>
-            @if (!firewall()?.available) { <p class="alert">{{ firewall()?.error ?? 'UFW inspection unavailable.' }}</p> }
-            @else if (firewall()?.rules?.length === 0) { <p class="muted">No numbered UFW rules found.</p> }
-            @else { <div class="rule-list">@for (rule of firewall()?.rules ?? []; track $index) { <div class="rule">{{ rule }}</div> }</div> }
-          </section>
-          @if(session()?.role==='admin' && firewall()?.available){<wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [token]="csrf" [actor]="session()!.userName" (changed)="refresh()" />}
+          <wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [firewallAvailable]="firewall()?.available??false" [firewallError]="firewall()?.error??null" [readOnly]="role!=='admin'||mode==='docker-lab'||mode==='restricted'" [token]="csrf" [actor]="session()!.userName" [deploymentMode]="mode??'native'" (changed)="refresh()" />
         }
         @if (currentView()==='users') {
-          <section class="panel"><h2>Local Linux accounts</h2><div class="table-wrap"><table>
-            <thead><tr><th>User</th><th>UID</th><th>GID</th><th>Home</th><th>Shell</th><th>Type</th></tr></thead>
-            <tbody>@for (user of inventory()?.users ?? []; track user.uid) {
-              <tr><td><strong>{{ user.userName }}</strong></td><td>{{ user.uid }}</td><td>{{ user.gid }}</td><td>{{ user.home }}</td><td>{{ user.shell }}</td><td>{{ user.systemAccount ? 'System' : 'Human' }}</td></tr>
-            }</tbody></table></div></section>
-          <section class="panel"><h2>Local groups</h2><div class="table-wrap"><table>
-            <thead><tr><th>Group</th><th>GID</th><th>Explicit members</th></tr></thead>
-            <tbody>@for (group of inventory()?.groups ?? []; track group.gid) {
-              <tr><td><strong>{{ group.name }}</strong></td><td>{{ group.gid }}</td><td>{{ group.members.join(', ') || '—' }}</td></tr>
-            }</tbody></table></div></section>
+          @defer (on immediate) {<wf-local-inventory [inventory]="inventory()" />}
+          @placeholder {<p class="state-message" role="status">Loading local account interface…</p>}
+          @error {<p class="alert" role="alert">Account interface could not be loaded. Refresh the page to retry.</p>}
         }
-        @if(currentView()==='services' && session()?.role==='admin'){<wf-service-management [token]="csrf" />}
-        @if (currentView()==='activity' && session()?.role==='admin') {
-          <section class="panel"><h2>Recent events <span class="chip">Memory only</span></h2>
-            <p class="muted">These entries reset when the API restarts. For full events, review the server's journal.</p>
-            <div class="table-wrap"><table><thead><tr><th>Time (UTC)</th><th>Action</th><th>Actor</th></tr></thead>
-            <tbody>@for (event of events(); track $index) {
-              <tr><td>{{ event.when }}</td><td>{{ event.event }}</td><td>{{ event.actor }}</td></tr>
-            }</tbody></table></div>
-          </section>
-          <wf-safe-apply-history />
+        @if(currentView()==='services' && role==='admin'){
+          @defer (on immediate) {<wf-service-management [token]="csrf" [deploymentMode]="mode??'native'" />}
+          @placeholder {<p class="state-message" role="status">Loading service interface…</p>}
+          @error {<p class="alert" role="alert">Service interface could not be loaded. Refresh the page before retrying.</p>}
         }
-        <footer>WallForge · Open source · Safety-first server management</footer>
+        @if (currentView()==='activity' && role==='admin') {
+          @defer (on immediate) {<wf-recent-activity [events]="events()" />}
+          @placeholder {<p class="state-message" role="status">Loading recent event interface…</p>}
+          @error {<p class="alert" role="alert">Recent event interface could not be loaded. Refresh the page to retry.</p>}
+          @if(mode==='docker-lab'||mode==='restricted'){<p class="notice">Persistent firewall audit unavailable in this read-only environment.</p>}
+          @else {
+            @defer (on immediate) {<wf-safe-apply-history />}
+            @placeholder {<p class="state-message" role="status">Loading persistent firewall audit…</p>}
+            @error {<p class="alert" role="alert">Firewall audit interface could not be loaded. Refresh the page to retry.</p>}
+          }
+        }
+        <footer>WallForge v0.3.14 — local candidate · Open source · Safety-first server management</footer>
+        </div>
       </main>
     </div>
   }

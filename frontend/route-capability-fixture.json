@@ -1,0 +1,1596 @@
+{
+  "backend": "b70c174828d26d69be3753064387ea93bded2051",
+  "sourceSha256": "c1f3db3e5fc03f1cc22de9199367cba339f60b1745f5e77eaa876992d4145b96",
+  "qualified": {
+    "qualifiedUfwVersion": "0.36.2-6",
+    "observedUfwVersion": "0.36.2-6",
+    "expandedAvailable": true,
+    "directionSelectors": {
+      "available": true,
+      "directions": [
+        "in",
+        "out"
+      ],
+      "outboundRequiresBothPorts": true,
+      "routeAvailable": true,
+      "interfaceAvailable": true,
+      "interfaces": [
+        {
+          "name": "eth0",
+          "index": 2
+        },
+        {
+          "name": "wf-alt",
+          "index": 15
+        },
+        {
+          "name": "wf-in",
+          "index": 7
+        },
+        {
+          "name": "wf-out",
+          "index": 11
+        }
+      ]
+    },
+    "routeSelectors": {
+      "available": true,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "requiresDistinctInterfaces": true,
+      "requiresBothPorts": true,
+      "requiresExplicitNetworks": true,
+      "forwardingReadOnly": true,
+      "reloadPolicyQualified": true,
+      "liveReloadQualified": true,
+      "reloadPolicyDigest": "f0035e7ca8e6d0ef58afe8815a1c7cedb2188c0684ce79044e936d9652e4310c",
+      "configuredDefaultPolicy": "drop",
+      "families": [
+        {
+          "family": 4,
+          "forwarding": "enabled",
+          "available": true,
+          "eligibleInterfaces": [
+            {
+              "name": "wf-alt",
+              "index": 15
+            },
+            {
+              "name": "wf-in",
+              "index": 7
+            },
+            {
+              "name": "wf-out",
+              "index": 11
+            }
+          ]
+        },
+        {
+          "family": 6,
+          "forwarding": "enabled",
+          "available": true,
+          "eligibleInterfaces": [
+            {
+              "name": "wf-alt",
+              "index": 15
+            },
+            {
+              "name": "wf-in",
+              "index": 7
+            }
+          ]
+        }
+      ]
+    },
+    "portSelectors": {
+      "available": true,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "maxUnitsPerSelector": 15,
+      "rangeUnits": 2,
+      "sourceOptional": true,
+      "destinationRequired": true,
+      "numericOnly": true
+    },
+    "actions": [
+      "allow",
+      "deny",
+      "reject"
+    ],
+    "direction": "in",
+    "protocols": [
+      {
+        "protocol": "tcp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "udp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "any",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-tcp-udp",
+        "available": true
+      },
+      {
+        "protocol": "ipv6",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "esp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "ah",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "igmp",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "gre",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "vrrp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      }
+    ],
+    "broadPortlessProtected": [
+      "any",
+      "tcp",
+      "udp"
+    ],
+    "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+  },
+  "only6": {
+    "qualifiedUfwVersion": "0.36.2-6",
+    "observedUfwVersion": "0.36.2-6",
+    "expandedAvailable": true,
+    "directionSelectors": {
+      "available": true,
+      "directions": [
+        "in",
+        "out"
+      ],
+      "outboundRequiresBothPorts": true,
+      "routeAvailable": true,
+      "interfaceAvailable": true,
+      "interfaces": [
+        {
+          "name": "eth0",
+          "index": 2
+        },
+        {
+          "name": "wf-alt",
+          "index": 15
+        },
+        {
+          "name": "wf-in",
+          "index": 7
+        },
+        {
+          "name": "wf-out",
+          "index": 11
+        }
+      ]
+    },
+    "routeSelectors": {
+      "available": true,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "requiresDistinctInterfaces": true,
+      "requiresBothPorts": true,
+      "requiresExplicitNetworks": true,
+      "forwardingReadOnly": true,
+      "reloadPolicyQualified": true,
+      "liveReloadQualified": true,
+      "reloadPolicyDigest": "f0035e7ca8e6d0ef58afe8815a1c7cedb2188c0684ce79044e936d9652e4310c",
+      "configuredDefaultPolicy": "drop",
+      "families": [
+        {
+          "family": 4,
+          "forwarding": "disabled",
+          "available": false,
+          "eligibleInterfaces": []
+        },
+        {
+          "family": 6,
+          "forwarding": "enabled",
+          "available": true,
+          "eligibleInterfaces": [
+            {
+              "name": "wf-alt",
+              "index": 15
+            },
+            {
+              "name": "wf-in",
+              "index": 7
+            }
+          ]
+        }
+      ]
+    },
+    "portSelectors": {
+      "available": true,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "maxUnitsPerSelector": 15,
+      "rangeUnits": 2,
+      "sourceOptional": true,
+      "destinationRequired": true,
+      "numericOnly": true
+    },
+    "actions": [
+      "allow",
+      "deny",
+      "reject"
+    ],
+    "direction": "in",
+    "protocols": [
+      {
+        "protocol": "tcp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "udp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "any",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-tcp-udp",
+        "available": true
+      },
+      {
+        "protocol": "ipv6",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "esp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "ah",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "igmp",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "gre",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "vrrp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      }
+    ],
+    "broadPortlessProtected": [
+      "any",
+      "tcp",
+      "udp"
+    ],
+    "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+  },
+  "disabled": {
+    "qualifiedUfwVersion": "0.36.2-6",
+    "observedUfwVersion": "0.36.2-6",
+    "expandedAvailable": true,
+    "directionSelectors": {
+      "available": true,
+      "directions": [
+        "in",
+        "out"
+      ],
+      "outboundRequiresBothPorts": true,
+      "routeAvailable": false,
+      "interfaceAvailable": true,
+      "interfaces": [
+        {
+          "name": "eth0",
+          "index": 2
+        },
+        {
+          "name": "wf-alt",
+          "index": 15
+        },
+        {
+          "name": "wf-in",
+          "index": 7
+        },
+        {
+          "name": "wf-out",
+          "index": 11
+        }
+      ]
+    },
+    "routeSelectors": {
+      "available": false,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "requiresDistinctInterfaces": true,
+      "requiresBothPorts": true,
+      "requiresExplicitNetworks": true,
+      "forwardingReadOnly": true,
+      "reloadPolicyQualified": true,
+      "liveReloadQualified": false,
+      "reloadPolicyDigest": "f0035e7ca8e6d0ef58afe8815a1c7cedb2188c0684ce79044e936d9652e4310c",
+      "configuredDefaultPolicy": "drop",
+      "families": [
+        {
+          "family": 4,
+          "forwarding": "disabled",
+          "available": false,
+          "eligibleInterfaces": []
+        },
+        {
+          "family": 6,
+          "forwarding": "disabled",
+          "available": false,
+          "eligibleInterfaces": []
+        }
+      ]
+    },
+    "portSelectors": {
+      "available": true,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "maxUnitsPerSelector": 15,
+      "rangeUnits": 2,
+      "sourceOptional": true,
+      "destinationRequired": true,
+      "numericOnly": true
+    },
+    "actions": [
+      "allow",
+      "deny",
+      "reject"
+    ],
+    "direction": "in",
+    "protocols": [
+      {
+        "protocol": "tcp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "udp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "any",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-tcp-udp",
+        "available": true
+      },
+      {
+        "protocol": "ipv6",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "esp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "ah",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "igmp",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "gre",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "vrrp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      }
+    ],
+    "broadPortlessProtected": [
+      "any",
+      "tcp",
+      "udp"
+    ],
+    "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+  },
+  "unqualified": {
+    "qualifiedUfwVersion": "0.36.2-6",
+    "observedUfwVersion": "0.36.2-6",
+    "expandedAvailable": true,
+    "directionSelectors": {
+      "available": true,
+      "directions": [
+        "in",
+        "out"
+      ],
+      "outboundRequiresBothPorts": true,
+      "routeAvailable": false,
+      "interfaceAvailable": true,
+      "interfaces": [
+        {
+          "name": "eth0",
+          "index": 2
+        },
+        {
+          "name": "wf-alt",
+          "index": 15
+        },
+        {
+          "name": "wf-in",
+          "index": 7
+        },
+        {
+          "name": "wf-out",
+          "index": 11
+        }
+      ]
+    },
+    "routeSelectors": {
+      "available": false,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "requiresDistinctInterfaces": true,
+      "requiresBothPorts": true,
+      "requiresExplicitNetworks": true,
+      "forwardingReadOnly": true,
+      "reloadPolicyQualified": true,
+      "liveReloadQualified": false,
+      "reloadPolicyDigest": "f0035e7ca8e6d0ef58afe8815a1c7cedb2188c0684ce79044e936d9652e4310c",
+      "configuredDefaultPolicy": "drop",
+      "families": [
+        {
+          "family": 4,
+          "forwarding": "enabled",
+          "available": false,
+          "eligibleInterfaces": [
+            {
+              "name": "wf-alt",
+              "index": 15
+            },
+            {
+              "name": "wf-in",
+              "index": 7
+            },
+            {
+              "name": "wf-out",
+              "index": 11
+            }
+          ]
+        },
+        {
+          "family": 6,
+          "forwarding": "enabled",
+          "available": false,
+          "eligibleInterfaces": [
+            {
+              "name": "wf-alt",
+              "index": 15
+            },
+            {
+              "name": "wf-in",
+              "index": 7
+            }
+          ]
+        }
+      ]
+    },
+    "portSelectors": {
+      "available": true,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "maxUnitsPerSelector": 15,
+      "rangeUnits": 2,
+      "sourceOptional": true,
+      "destinationRequired": true,
+      "numericOnly": true
+    },
+    "actions": [
+      "allow",
+      "deny",
+      "reject"
+    ],
+    "direction": "in",
+    "protocols": [
+      {
+        "protocol": "tcp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "udp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "any",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-tcp-udp",
+        "available": true
+      },
+      {
+        "protocol": "ipv6",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "esp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "ah",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "igmp",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "gre",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "vrrp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      }
+    ],
+    "broadPortlessProtected": [
+      "any",
+      "tcp",
+      "udp"
+    ],
+    "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+  },
+  "one": {
+    "qualifiedUfwVersion": "0.36.2-6",
+    "observedUfwVersion": "0.36.2-6",
+    "expandedAvailable": true,
+    "directionSelectors": {
+      "available": true,
+      "directions": [
+        "in",
+        "out"
+      ],
+      "outboundRequiresBothPorts": true,
+      "routeAvailable": false,
+      "interfaceAvailable": true,
+      "interfaces": [
+        {
+          "name": "eth0",
+          "index": 2
+        },
+        {
+          "name": "wf-alt",
+          "index": 15
+        },
+        {
+          "name": "wf-in",
+          "index": 7
+        },
+        {
+          "name": "wf-out",
+          "index": 11
+        }
+      ]
+    },
+    "routeSelectors": {
+      "available": false,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "requiresDistinctInterfaces": true,
+      "requiresBothPorts": true,
+      "requiresExplicitNetworks": true,
+      "forwardingReadOnly": true,
+      "reloadPolicyQualified": true,
+      "liveReloadQualified": true,
+      "reloadPolicyDigest": "f0035e7ca8e6d0ef58afe8815a1c7cedb2188c0684ce79044e936d9652e4310c",
+      "configuredDefaultPolicy": "drop",
+      "families": [
+        {
+          "family": 4,
+          "forwarding": "enabled",
+          "available": false,
+          "eligibleInterfaces": [
+            {
+              "name": "wf-in",
+              "index": 7
+            }
+          ]
+        },
+        {
+          "family": 6,
+          "forwarding": "enabled",
+          "available": false,
+          "eligibleInterfaces": []
+        }
+      ]
+    },
+    "portSelectors": {
+      "available": true,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "maxUnitsPerSelector": 15,
+      "rangeUnits": 2,
+      "sourceOptional": true,
+      "destinationRequired": true,
+      "numericOnly": true
+    },
+    "actions": [
+      "allow",
+      "deny",
+      "reject"
+    ],
+    "direction": "in",
+    "protocols": [
+      {
+        "protocol": "tcp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "udp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "any",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-tcp-udp",
+        "available": true
+      },
+      {
+        "protocol": "ipv6",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "esp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "ah",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "igmp",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "gre",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      },
+      {
+        "protocol": "vrrp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": true
+      }
+    ],
+    "broadPortlessProtected": [
+      "any",
+      "tcp",
+      "udp"
+    ],
+    "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+  },
+  "mismatch": {
+    "qualifiedUfwVersion": "0.36.2-6",
+    "observedUfwVersion": "0.36.2-other",
+    "expandedAvailable": false,
+    "directionSelectors": {
+      "available": false,
+      "directions": [
+        "in",
+        "out"
+      ],
+      "outboundRequiresBothPorts": true,
+      "routeAvailable": false,
+      "interfaceAvailable": false,
+      "interfaces": [
+        {
+          "name": "eth0",
+          "index": 2
+        },
+        {
+          "name": "wf-alt",
+          "index": 15
+        },
+        {
+          "name": "wf-in",
+          "index": 7
+        },
+        {
+          "name": "wf-out",
+          "index": 11
+        }
+      ]
+    },
+    "routeSelectors": {
+      "available": false,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "requiresDistinctInterfaces": true,
+      "requiresBothPorts": true,
+      "requiresExplicitNetworks": true,
+      "forwardingReadOnly": true,
+      "reloadPolicyQualified": false,
+      "liveReloadQualified": false,
+      "reloadPolicyDigest": null,
+      "configuredDefaultPolicy": null,
+      "families": [
+        {
+          "family": 4,
+          "forwarding": "enabled",
+          "available": false,
+          "eligibleInterfaces": [
+            {
+              "name": "wf-alt",
+              "index": 15
+            },
+            {
+              "name": "wf-in",
+              "index": 7
+            },
+            {
+              "name": "wf-out",
+              "index": 11
+            }
+          ]
+        },
+        {
+          "family": 6,
+          "forwarding": "enabled",
+          "available": false,
+          "eligibleInterfaces": [
+            {
+              "name": "wf-alt",
+              "index": 15
+            },
+            {
+              "name": "wf-in",
+              "index": 7
+            }
+          ]
+        }
+      ]
+    },
+    "portSelectors": {
+      "available": false,
+      "protocols": [
+        "tcp",
+        "udp"
+      ],
+      "maxUnitsPerSelector": 15,
+      "rangeUnits": 2,
+      "sourceOptional": true,
+      "destinationRequired": true,
+      "numericOnly": true
+    },
+    "actions": [
+      "allow",
+      "deny",
+      "reject"
+    ],
+    "direction": "in",
+    "protocols": [
+      {
+        "protocol": "tcp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "udp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-or-range",
+        "available": true
+      },
+      {
+        "protocol": "any",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "destination-single-tcp-udp",
+        "available": false
+      },
+      {
+        "protocol": "ipv6",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "esp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "ah",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "igmp",
+        "families": [
+          4
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "gre",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      },
+      {
+        "protocol": "vrrp",
+        "families": [
+          4,
+          6
+        ],
+        "selector": "portless",
+        "available": false
+      }
+    ],
+    "broadPortlessProtected": [
+      "any",
+      "tcp",
+      "udp"
+    ],
+    "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+  },
+  "snapshot": {
+    "snapshot": "6b48e59cef6b0cac933c40e4f885f7bd1f9e770c791f88b7d9628dd396784706",
+    "rules": [
+      {
+        "position": 1,
+        "identity": "83afe7d65298575cb9569f60af94032f04813e1fa4ff5197a94e2ebb03ecc859",
+        "family": "ipv4",
+        "action": "allow",
+        "protocol": "tcp",
+        "direction": "route",
+        "interface": null,
+        "inputInterface": "wf-in",
+        "outputInterface": "wf-out",
+        "source": "198.18.40.2/32",
+        "destination": "198.18.41.2/32",
+        "sourcePort": "20001",
+        "destinationPort": "20002",
+        "enabled": true,
+        "manageable": true,
+        "protected": false,
+        "rule": {
+          "family": 4,
+          "action": "allow",
+          "protocol": "tcp",
+          "source": "198.18.40.2/32",
+          "destination": "198.18.41.2/32",
+          "portStart": null,
+          "portEnd": null,
+          "sourcePorts": [
+            [
+              20001,
+              20001
+            ]
+          ],
+          "destinationPorts": [
+            [
+              20002,
+              20002
+            ]
+          ],
+          "direction": "route",
+          "interface": null,
+          "inputInterface": "wf-in",
+          "outputInterface": "wf-out"
+        },
+        "reason": null,
+        "raw": null,
+        "logicalPosition": 1
+      },
+      {
+        "position": 2,
+        "identity": "88d09b9017693b0cb04e6ee1501f59d33cd507f138fd937cb3b2d73e20326d26",
+        "family": "ipv6",
+        "action": "allow",
+        "protocol": "tcp",
+        "direction": "route",
+        "interface": null,
+        "inputInterface": "wf-in",
+        "outputInterface": "wf-alt",
+        "source": "fd42:40::2/128",
+        "destination": "fd42:41::2/128",
+        "sourcePort": "20001",
+        "destinationPort": "20002",
+        "enabled": true,
+        "manageable": true,
+        "protected": false,
+        "rule": {
+          "family": 6,
+          "action": "allow",
+          "protocol": "tcp",
+          "source": "fd42:40::2/128",
+          "destination": "fd42:41::2/128",
+          "portStart": null,
+          "portEnd": null,
+          "sourcePorts": [
+            [
+              20001,
+              20001
+            ]
+          ],
+          "destinationPorts": [
+            [
+              20002,
+              20002
+            ]
+          ],
+          "direction": "route",
+          "interface": null,
+          "inputInterface": "wf-in",
+          "outputInterface": "wf-alt"
+        },
+        "reason": null,
+        "raw": null,
+        "logicalPosition": 2
+      },
+      {
+        "position": 3,
+        "identity": "901b159ce47f718a607ce6fa11689ffad8d28925792dffd65031f3e7de33c152",
+        "family": "ipv4",
+        "action": "allow",
+        "protocol": "tcp",
+        "direction": "route",
+        "interface": null,
+        "inputInterface": "wf-in",
+        "outputInterface": "wf-out",
+        "source": "198.18.40.2/32",
+        "destination": "198.18.41.2/32",
+        "sourcePort": "22",
+        "destinationPort": "20002",
+        "enabled": true,
+        "manageable": true,
+        "protected": true,
+        "rule": {
+          "family": 4,
+          "action": "allow",
+          "protocol": "tcp",
+          "source": "198.18.40.2/32",
+          "destination": "198.18.41.2/32",
+          "portStart": null,
+          "portEnd": null,
+          "sourcePorts": [
+            [
+              22,
+              22
+            ]
+          ],
+          "destinationPorts": [
+            [
+              20002,
+              20002
+            ]
+          ],
+          "direction": "route",
+          "interface": null,
+          "inputInterface": "wf-in",
+          "outputInterface": "wf-out"
+        },
+        "reason": "Management/SSH ports are protected.",
+        "raw": null,
+        "logicalPosition": 3
+      },
+      {
+        "position": 4,
+        "identity": "bb73e1bd890d373e4a6d5d13540740c7a406159c591f6266b0a2b9aabd2129e2",
+        "family": "ipv4",
+        "action": null,
+        "protocol": null,
+        "direction": null,
+        "interface": null,
+        "inputInterface": null,
+        "outputInterface": null,
+        "source": null,
+        "destination": null,
+        "sourcePort": null,
+        "destinationPort": null,
+        "enabled": true,
+        "manageable": false,
+        "protected": true,
+        "rule": null,
+        "reason": "Unsupported or unverified UFW rule; use local console.",
+        "raw": "[ 4] opaque external ALLOW FWD rule",
+        "logicalPosition": 4
+      }
+    ],
+    "toggleSupported": true,
+    "ruleCapabilities": {
+      "qualifiedUfwVersion": "0.36.2-6",
+      "observedUfwVersion": "0.36.2-6",
+      "expandedAvailable": true,
+      "directionSelectors": {
+        "available": true,
+        "directions": [
+          "in",
+          "out"
+        ],
+        "outboundRequiresBothPorts": true,
+        "routeAvailable": true,
+        "interfaceAvailable": true,
+        "interfaces": [
+          {
+            "name": "eth0",
+            "index": 2
+          },
+          {
+            "name": "wf-alt",
+            "index": 15
+          },
+          {
+            "name": "wf-in",
+            "index": 7
+          },
+          {
+            "name": "wf-out",
+            "index": 11
+          }
+        ]
+      },
+      "routeSelectors": {
+        "available": true,
+        "protocols": [
+          "tcp",
+          "udp"
+        ],
+        "requiresDistinctInterfaces": true,
+        "requiresBothPorts": true,
+        "requiresExplicitNetworks": true,
+        "forwardingReadOnly": true,
+        "reloadPolicyQualified": true,
+        "liveReloadQualified": true,
+        "reloadPolicyDigest": "f0035e7ca8e6d0ef58afe8815a1c7cedb2188c0684ce79044e936d9652e4310c",
+        "configuredDefaultPolicy": "drop",
+        "families": [
+          {
+            "family": 4,
+            "forwarding": "enabled",
+            "available": true,
+            "eligibleInterfaces": [
+              {
+                "name": "wf-alt",
+                "index": 15
+              },
+              {
+                "name": "wf-in",
+                "index": 7
+              },
+              {
+                "name": "wf-out",
+                "index": 11
+              }
+            ]
+          },
+          {
+            "family": 6,
+            "forwarding": "enabled",
+            "available": true,
+            "eligibleInterfaces": [
+              {
+                "name": "wf-alt",
+                "index": 15
+              },
+              {
+                "name": "wf-in",
+                "index": 7
+              }
+            ]
+          }
+        ]
+      },
+      "portSelectors": {
+        "available": true,
+        "protocols": [
+          "tcp",
+          "udp"
+        ],
+        "maxUnitsPerSelector": 15,
+        "rangeUnits": 2,
+        "sourceOptional": true,
+        "destinationRequired": true,
+        "numericOnly": true
+      },
+      "actions": [
+        "allow",
+        "deny",
+        "reject"
+      ],
+      "direction": "in",
+      "protocols": [
+        {
+          "protocol": "tcp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "destination-single-or-range",
+          "available": true
+        },
+        {
+          "protocol": "udp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "destination-single-or-range",
+          "available": true
+        },
+        {
+          "protocol": "any",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "destination-single-tcp-udp",
+          "available": true
+        },
+        {
+          "protocol": "ipv6",
+          "families": [
+            4
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "esp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "ah",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "igmp",
+          "families": [
+            4
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "gre",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        },
+        {
+          "protocol": "vrrp",
+          "families": [
+            4,
+            6
+          ],
+          "selector": "portless",
+          "available": true
+        }
+      ],
+      "broadPortlessProtected": [
+        "any",
+        "tcp",
+        "udp"
+      ],
+      "warning": "Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol."
+    }
+  },
+  "v4": {
+    "family": 4,
+    "action": "allow",
+    "protocol": "tcp",
+    "source": "198.18.40.2/32",
+    "destination": "198.18.41.2/32",
+    "portStart": null,
+    "portEnd": null,
+    "sourcePorts": [
+      [
+        20001,
+        20001
+      ]
+    ],
+    "destinationPorts": [
+      [
+        20002,
+        20002
+      ]
+    ],
+    "direction": "route",
+    "interface": null,
+    "inputInterface": "wf-in",
+    "outputInterface": "wf-out"
+  },
+  "v6": {
+    "family": 6,
+    "action": "allow",
+    "protocol": "tcp",
+    "source": "fd42:40::2/128",
+    "destination": "fd42:41::2/128",
+    "portStart": null,
+    "portEnd": null,
+    "sourcePorts": [
+      [
+        20001,
+        20001
+      ]
+    ],
+    "destinationPorts": [
+      [
+        20002,
+        20002
+      ]
+    ],
+    "direction": "route",
+    "interface": null,
+    "inputInterface": "wf-in",
+    "outputInterface": "wf-alt"
+  },
+  "create": {
+    "family": 4,
+    "action": "allow",
+    "protocol": "tcp",
+    "source": "198.18.40.2/32",
+    "destination": "198.18.41.2/32",
+    "portStart": null,
+    "portEnd": null,
+    "sourcePorts": [
+      [
+        20005,
+        20005
+      ]
+    ],
+    "destinationPorts": [
+      [
+        20002,
+        20002
+      ]
+    ],
+    "direction": "route",
+    "interface": null,
+    "inputInterface": "wf-in",
+    "outputInterface": "wf-out"
+  },
+  "replacement": {
+    "family": 4,
+    "action": "allow",
+    "protocol": "tcp",
+    "source": "198.18.40.2/32",
+    "destination": "198.18.41.2/32",
+    "portStart": null,
+    "portEnd": null,
+    "sourcePorts": [
+      [
+        20001,
+        20001
+      ]
+    ],
+    "destinationPorts": [
+      [
+        20002,
+        20002
+      ]
+    ],
+    "direction": "route",
+    "interface": null,
+    "inputInterface": "wf-in",
+    "outputInterface": "wf-alt"
+  },
+  "protected": {
+    "family": 4,
+    "action": "allow",
+    "protocol": "tcp",
+    "source": "198.18.40.2/32",
+    "destination": "198.18.41.2/32",
+    "portStart": null,
+    "portEnd": null,
+    "sourcePorts": [
+      [
+        22,
+        22
+      ]
+    ],
+    "destinationPorts": [
+      [
+        20002,
+        20002
+      ]
+    ],
+    "direction": "route",
+    "interface": null,
+    "inputInterface": "wf-in",
+    "outputInterface": "wf-out"
+  },
+  "interfaceBindings": {
+    "wf-alt": 15,
+    "wf-in": 7,
+    "wf-out": 11
+  },
+  "routeBindings": [
+    {
+      "family": 4,
+      "inputInterface": "wf-in",
+      "outputInterface": "wf-alt",
+      "forwarding": true,
+      "reloadPolicyDigest": "f0035e7ca8e6d0ef58afe8815a1c7cedb2188c0684ce79044e936d9652e4310c"
+    },
+    {
+      "family": 4,
+      "inputInterface": "wf-in",
+      "outputInterface": "wf-out",
+      "forwarding": true,
+      "reloadPolicyDigest": "f0035e7ca8e6d0ef58afe8815a1c7cedb2188c0684ce79044e936d9652e4310c"
+    }
+  ],
+  "createBindings": [
+    {
+      "family": 4,
+      "inputInterface": "wf-in",
+      "outputInterface": "wf-out",
+      "forwarding": true,
+      "reloadPolicyDigest": "f0035e7ca8e6d0ef58afe8815a1c7cedb2188c0684ce79044e936d9652e4310c"
+    }
+  ]
+}

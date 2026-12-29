@@ -1,0 +1,11 @@
+          <h2 class="section-title">Host snapshot</h2>
+          <div class="metrics">
+            <article class="tile"><small>UFW status</small><h2 [attr.data-state]="firewallStatus()">{{ firewallStatus() }}</h2><p>Firewall engine</p></article>
+            <article class="tile"><small>UFW rules</small><h2>{{ ruleCount() }}</h2><p>Numbered rules</p></article>
+            <article class="tile"><small>Local users</small><h2>{{ userCount() }}</h2><p>Including system accounts</p></article>
+            <article class="tile"><small>Account role</small><h2>{{ role() }}</h2><p>Linux group access</p></article>
+          </div>
+          @defer (on immediate) {<wf-host-overview />}
+          @placeholder {<p class="state-message" role="status">Loading system information…</p>}
+          @error {<p class="alert" role="alert">System information interface could not be loaded.</p>}
+          <div class="notice"><strong>{{mode()==='docker-lab'?'Docker lab — read-only':mode()==='restricted'?'Restricted — read-only':role()==='admin'?'Firewall Safe Apply':'Read-only mode'}}</strong><p>{{mode()==='docker-lab'||mode()==='restricted'?'Native mutation and recovery agents are unavailable here. No host service or firewall changes are supported.':'Firewall changes require administrator approval and timed rollback. Linux users, groups, SSH keys and sudo permissions are read-only.'}}</p></div>
