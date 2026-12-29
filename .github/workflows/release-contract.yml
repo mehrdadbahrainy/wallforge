@@ -1,0 +1,22 @@
+name: Release publication contract (no mutation)
+on:
+  pull_request:
+    branches: [main, ci/release-contract-base]
+    paths:
+      - '.github/workflows/verified-release.yml'
+      - '.github/workflows/release-contract.yml'
+      - '.github/workflows/stable-candidate-artifact.yml'
+      - 'ops/release/**'
+      - 'tests/release/**'
+      - 'docs/VERIFIED_RELEASE_PIPELINE.md'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests/release -v
