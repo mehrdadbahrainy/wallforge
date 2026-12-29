@@ -118,9 +118,9 @@ def main():
         pid = int(run(["systemctl", "show", "-p", "MainPID", "--value", "wallforge-api"]).stdout)
         assert pid > 1
         orig = fields(pid)
-        identity(orig)
         orig_m = mount_flags(pid)
-        print("original_api", json.dumps({"fields":orig, "mounts":orig_m}, sort_keys=True))
+        print("original_api", json.dumps({"fields":orig, "mounts":orig_m}, sort_keys=True), flush=True)
+        identity(orig)
         root_good = helper(password, sudo=False)
         root_bad = helper(b"invalid-" + password, sudo=False)
         root_status = helper(b"", sudo=False)
