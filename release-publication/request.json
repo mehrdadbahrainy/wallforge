@@ -1,7 +1,7 @@
 {
   "source_tree": "c5a584184dd4ec8108c893f871756004d51be663",
   "release": {
-    "mode": "stage",
+    "mode": "publish",
     "version": "0.3.15",
     "source": "71727ea059a139055b6d10a7a83e8265eea9f34b",
     "pr": "112",
