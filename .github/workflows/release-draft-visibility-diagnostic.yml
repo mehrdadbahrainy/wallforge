@@ -1,0 +1,91 @@
+name: Release draft visibility diagnostic (GET only)
+on:
+  pull_request:
+    branches: ['ci/release-contract-base']
+    paths: ['.github/workflows/release-draft-visibility-diagnostic.yml']
+permissions: {}
+jobs:
+  read-context:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Fixed GET-only draft visibility proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOKEN_CONTEXT: read
+        run: |
+          python3 - <<'PY'
+          import base64,json,subprocess,os
+          repo='mehrdadbahrainy/wallforge'; prefix='repos/'+repo
+          target='71727ea059a139055b6d10a7a83e8265eea9f34b'; rid=502623413; tag='v0.3.15'
+          def get(path,*flags):
+              p=subprocess.run(['gh','api',*flags,'--method','GET',prefix+path],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60)
+              if p.returncode:
+                  if b'HTTP 404' in p.stderr:return None
+                  raise SystemExit('Unexpected GET failure')
+              return json.loads(p.stdout)
+          pages=get('/releases?per_page=100','--paginate','--slurp')
+          assert isinstance(pages,list) and all(isinstance(page,list) for page in pages)
+          matches=[r for page in pages for r in page if r['tag_name']==tag]
+          direct=get('/releases/'+str(rid))
+          ref=get('/git/ref/heads/main')
+          assert ref['object']['type']=='commit' and ref['object']['sha']==target
+          assert get('/git/ref/tags/'+tag) is None
+          print('Token context '+os.environ['TOKEN_CONTEXT']+'; exact tag matching IDs '+json.dumps([r['id'] for r in matches])+'; direct visible '+str(direct is not None))
+          if direct is None:
+              assert not matches and os.environ['TOKEN_CONTEXT']=='read'
+              print('PASS read context cannot see intended draft; no mutation')
+          else:
+              notes=get('/git/blobs/dfb906db614c7b50c988ecb2211ba14aee57c605')
+              body=base64.b64decode(notes['content']).decode()
+              assert direct['id']==rid and direct['tag_name']==tag and direct['target_commitish']==target
+              assert direct['draft'] is True and direct['prerelease'] is False and direct['published_at'] is None
+              assert direct['name']=='WallForge '+tag and direct['body']==body and direct['assets']==[]
+              if len(matches)!=1 or matches[0]['id']!=rid:
+                  print('FAIL strict unique list mismatch despite exact direct draft')
+                  raise SystemExit(1)
+              print('PASS exact unique list and direct draft metadata/body, zero assets, no mutation')
+          PY
+  stage-context-get-only:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Fixed GET-only draft visibility proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOKEN_CONTEXT: write
+        run: |
+          python3 - <<'PY'
+          import base64,json,subprocess,os
+          repo='mehrdadbahrainy/wallforge'; prefix='repos/'+repo
+          target='71727ea059a139055b6d10a7a83e8265eea9f34b'; rid=502623413; tag='v0.3.15'
+          def get(path,*flags):
+              p=subprocess.run(['gh','api',*flags,'--method','GET',prefix+path],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60)
+              if p.returncode:
+                  if b'HTTP 404' in p.stderr:return None
+                  raise SystemExit('Unexpected GET failure')
+              return json.loads(p.stdout)
+          pages=get('/releases?per_page=100','--paginate','--slurp')
+          assert isinstance(pages,list) and all(isinstance(page,list) for page in pages)
+          matches=[r for page in pages for r in page if r['tag_name']==tag]
+          direct=get('/releases/'+str(rid))
+          ref=get('/git/ref/heads/main')
+          assert ref['object']['type']=='commit' and ref['object']['sha']==target
+          assert get('/git/ref/tags/'+tag) is None
+          print('Token context '+os.environ['TOKEN_CONTEXT']+'; exact tag matching IDs '+json.dumps([r['id'] for r in matches])+'; direct visible '+str(direct is not None))
+          if direct is None:
+              assert not matches and os.environ['TOKEN_CONTEXT']=='read'
+              print('PASS read context cannot see intended draft; no mutation')
+          else:
+              notes=get('/git/blobs/dfb906db614c7b50c988ecb2211ba14aee57c605')
+              body=base64.b64decode(notes['content']).decode()
+              assert direct['id']==rid and direct['tag_name']==tag and direct['target_commitish']==target
+              assert direct['draft'] is True and direct['prerelease'] is False and direct['published_at'] is None
+              assert direct['name']=='WallForge '+tag and direct['body']==body and direct['assets']==[]
+              if len(matches)!=1 or matches[0]['id']!=rid:
+                  print('FAIL strict unique list mismatch despite exact direct draft')
+                  raise SystemExit(1)
+              print('PASS exact unique list and direct draft metadata/body, zero assets, no mutation')
+          PY
