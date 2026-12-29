@@ -5,16 +5,16 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: **single proposed unpublished v0.3.14 release candidate** combining all qualified earlier phases through A2 and bounded static read-only P5A0 framework provenance. Final exact combined native, strict-resource and isolated Windows acceptance remain required before release. Latest published stable is v0.3.0. No production qualification or independent security audit. [Consolidated scope and gates](docs/RELEASE_CANDIDATE_v0.3.14.md).
+> Current source: **unpublished v0.3.15 compatibility-only candidate** for native Ubuntu 22.04 and 24.04 LTS x86_64. Latest published stable is [v0.3.14](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14), qualified for Ubuntu 24.04 only. Do not install the new candidate until both actual hosted native gates qualify. [Compatibility scope and gates](docs/UBUNTU_22_24_COMPATIBILITY_0.3.15.md).
 
-## Install on Ubuntu 24.04 LTS x86_64
+## Install the published stable version on Ubuntu 24.04 LTS x86_64
 
-[Latest stable download](https://github.com/mehrdadbahrainy/wallforge/releases/latest) · [English guide](docs/INSTALL_v0.3.0.en.md) · [راهنمای فارسی](docs/INSTALL_v0.3.0.fa.md)
+[Stable v0.3.14 download and its English/Persian installation guides](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14). Ubuntu 22.04 support is in development on v0.3.15 only.
 
 > [!WARNING]
 > Not independently security audited. Use a recoverable Ubuntu host and trusted access only. The API listens on loopback HTTPS; never expose it directly on the Internet.
 
-## Unreleased UFW development
+## Historical UFW development records (pre-v0.3.14 acceptance; superseded by the published release)
 A1 [installed application profiles catalogue](docs/UFW_A1_UI_CANDIDATE.md) (#94) is provisionally combined in experimental 0.3.12: bounded read-only trusted installed profile definitions, explicit numeric TCP/UDP expansion, source digests, UFW version and unavailable/protected/duplicate indicators. Exact local files NSS only; no profile selection for mutation, A2/update/add-new/default or firewall writes through the catalogue. Exact combined native/resource/Windows gates pending.
 
 D1 [typed read-only UFW status details](docs/UFW_D1_UI_CANDIDATE.md) provisionally integrates in 0.3.13. Separate configured values and managed chain presence, unknown/mismatch, provenance, config-only during pending rollback, on-demand cooldown/stale snapshot and no effective policy inference. No raw-style report, arbitrary command, new kernel probe or settings mutation. Native exact qualification and earlier gates pending.

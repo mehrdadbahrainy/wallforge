@@ -110,12 +110,32 @@ def normalized_network(value, family):
     return str(net)
 
 
-# UFW 0.36.2-6 native CLI protocol vocabulary. Never infer arbitrary IP
+# Qualified Ubuntu UFW native CLI protocol vocabulary. Never infer arbitrary IP
 # protocol numbers, ICMP framework rules or multiport by passing user text.
 PORT_PROTOCOLS=('tcp','udp','any')
 PORTLESS_PROTOCOLS=('ipv6','esp','ah','igmp','gre','vrrp')
 IPV4_ONLY_PROTOCOLS=('ipv6','igmp')
-QUALIFIED_UFW_VERSION='0.36.2-6'
+QUALIFIED_UFW_VERSION='0.36.2-6'  # Noble and fallback display for unknown versions.
+JAMMY_UFW_VERSION='0.36.1-4ubuntu0.1'
+# Exact signed Ubuntu package versions; no prefix matching or version ranges.
+# Jammy's shipped compiler/parser has no VRRP vocabulary. All other managed
+# paths still require the same runtime, projection, profile and reload guards.
+UFW_QUALIFIED_PROTOCOLS={
+    QUALIFIED_UFW_VERSION:PORT_PROTOCOLS+PORTLESS_PROTOCOLS,
+    JAMMY_UFW_VERSION:PORT_PROTOCOLS+tuple(p for p in PORTLESS_PROTOCOLS if p!='vrrp'),
+}
+
+
+def qualified_ufw_version(version):
+    return version in UFW_QUALIFIED_PROTOCOLS
+
+
+def qualified_ufw_protocol(version,protocol):
+    return protocol in UFW_QUALIFIED_PROTOCOLS.get(version,())
+
+
+def qualified_ufw_display(version):
+    return version if qualified_ufw_version(version) else QUALIFIED_UFW_VERSION
 
 
 def normalized_ports(value):
@@ -282,19 +302,19 @@ def route_reload_policy(default_text,sysctl_text,ufw_conf_text):
 
 
 def rule_capabilities(version,interfaces=None,forwarding=None,reload_policy=None,eligible=None,live_qualified=False):
-    enabled=version==QUALIFIED_UFW_VERSION
+    enabled=qualified_ufw_version(version)
     forwarding=forwarding or {};eligible=eligible or {}
     def family_ready(f):return enabled and reload_policy is not None and live_qualified and forwarding.get(f) is True and len(eligible.get(f,{}))>=2
     route_available=any(family_ready(f) for f in (4,6))
     def forwarding_status(f):
         return 'enabled' if forwarding.get(f) is True else 'disabled' if forwarding.get(f) is False else 'unavailable'
-    return dict(qualifiedUfwVersion=QUALIFIED_UFW_VERSION,observedUfwVersion=version,
+    return dict(qualifiedUfwVersion=qualified_ufw_display(version),observedUfwVersion=version,
         expandedAvailable=enabled,directionSelectors=dict(available=enabled,directions=['in','out'],outboundRequiresBothPorts=True,routeAvailable=route_available,interfaceAvailable=enabled and interfaces is not None,interfaces=[dict(name=n,index=i) for n,i in sorted((interfaces or {}).items())]),routeSelectors=dict(available=route_available,protocols=['tcp','udp'],requiresDistinctInterfaces=True,requiresBothPorts=True,requiresExplicitNetworks=True,forwardingReadOnly=True,reloadPolicyQualified=reload_policy is not None,liveReloadQualified=live_qualified,reloadPolicyDigest=reload_policy['digest'] if reload_policy else None,configuredDefaultPolicy=reload_policy['configuredDefaultPolicy'] if reload_policy else None,families=[dict(family=f,forwarding=forwarding_status(f),available=family_ready(f),eligibleInterfaces=[dict(name=n,index=i) for n,i in sorted(eligible.get(f,{}).items())]) for f in (4,6)]),portSelectors=dict(available=enabled,protocols=['tcp','udp'],maxUnitsPerSelector=15,rangeUnits=2,sourceOptional=True,destinationRequired=True,numericOnly=True),actions=['allow','deny','reject'],direction='in',
         protocols=[dict(protocol=proto,families=[4,6],selector='destination-single-or-range',available=True)
                    for proto in ('tcp','udp')]+
                   [dict(protocol='any',families=[4,6],selector='destination-single-tcp-udp',available=enabled)]+
                   [dict(protocol=proto,families=[4] if proto in IPV4_ONLY_PROTOCOLS else [4,6],
-                        selector='portless',available=enabled) for proto in PORTLESS_PROTOCOLS],
+                        selector='portless',available=qualified_ufw_protocol(version,proto)) for proto in PORTLESS_PROTOCOLS],
         broadPortlessProtected=['any','tcp','udp'],
         warning='Any with a single destination port matches TCP and UDP. Ranges require explicit TCP/UDP. IPv6 encapsulation is IP protocol 41, not the address family. ICMP is not a native CLI protocol.')
 
@@ -463,9 +483,10 @@ def d1_status_details(observe=True):
                 configurationStatus='unavailable',observedManagedStatus='unknown',agreement='unknown',
                 effectivePolicy='not-inspected',observationSource='ufw-status-numbered-chain-presence',issues=[])
     try:
-        if d1_capture(D1_VERSION_ARGV).strip()!=QUALIFIED_UFW_VERSION:
+        version=d1_capture(D1_VERSION_ARGV).strip()
+        if not qualified_ufw_version(version):
             result['issues']=['unqualified-ufw-version'];return result
-        result['observedUfwVersion']=QUALIFIED_UFW_VERSION
+        result['observedUfwVersion']=version
     except (OSError,Rejected,UnicodeError,subprocess.TimeoutExpired):
         result['issues']=['ufw-version-unavailable'];return result
     try:
@@ -492,7 +513,7 @@ def d1_status_details(observe=True):
         result['issues'].append('pending-change-observation-deferred')
     try:
         # Do not publish a mixed-version or mixed-configuration observation.
-        require(d1_capture(D1_VERSION_ARGV).strip()==QUALIFIED_UFW_VERSION and d1_read_config()==before,
+        require(d1_capture(D1_VERSION_ARGV).strip()==version and d1_read_config()==before,
                 'UFW status details changed during read.')
     except (OSError,Rejected,UnicodeError,subprocess.TimeoutExpired):
         result.update(observedUfwVersion=None,observedManagedStatus='unknown',issues=['configuration-or-version-changed']);return result
@@ -510,13 +531,18 @@ def d1_status_details(observe=True):
 # P5A0: static stock framework provenance only, never a live/effective
 # kernel projection or a framework mutation. Ubuntu Noble ufw 0.36.2-6
 # archive package sha256 096eb403ecaf6740d160bb306970f025222ef71324319cc1cb78d06dfa462ef1.
-# Registry independently checked against all four files in that package.
+# Ubuntu Jammy UFW 0.36.1-4ubuntu0.1 archive package sha256
+# 24d8307789d20fe5220f1fccbefa37a6f3d72403229dead6a5d9e71a8e828ad4.
+# Both signed package indexes and extracted hashes independently match every
+# pinned stock registry file byte-for-byte; runtime qualification remains exact.
 P5A_FILE_LIMIT=16384
 P5A_TOTAL_LIMIT=131072  # Aggregate reserved read bytes across BOTH observations.
 P5A_ROW_LIMIT=128
 P5A_RESPONSE_LIMIT=32768
 P5A_VERSION_ARGV=('/usr/bin/dpkg-query','-W',r'-f=${Status}\n${Version}\n${Architecture}\n','ufw')
 P5A_VERSION_OUTPUT='install ok installed\n0.36.2-6\nall\n'
+P5A_VERSION_OUTPUTS={P5A_VERSION_OUTPUT:QUALIFIED_UFW_VERSION,
+    'install ok installed\n0.36.1-4ubuntu0.1\nall\n':JAMMY_UFW_VERSION}
 P5A_SLOTS=(
     ('before-v4','ipv4','before','before.rules','d63bc8bb2df0d20909267b7b40cb5cc187baba6e0baf95bbf71ac14f92df8e6c',(
         ('input',('loopback','established-related','invalid-log','invalid-drop','icmp-destination-unreachable','icmp-time-exceeded','icmp-parameter-problem','icmp-echo-request-fallback','dhcp-client','nonlocal-guard','multicast-mdns','multicast-upnp')),
@@ -538,7 +564,7 @@ P5A_DIRECTORIES=(('etc','ufw'),('usr','share','ufw','iptables'))
 def p5a_version():
     # No caller-supplied argv. Confirm installed package state, not just a
     # residual dpkg version; use the existing bounded pipe collector only.
-    return _d1_capture_process(P5A_VERSION_ARGV,128,2)==P5A_VERSION_OUTPUT
+    return P5A_VERSION_OUTPUTS.get(_d1_capture_process(P5A_VERSION_ARGV,128,2),False)
 
 
 def p5a_read_file(fd,name,info):
@@ -614,9 +640,9 @@ def p5a_framework_inventory(scope):
     if first!=second:
         result['issues']=['framework-observation-unstable'];return result
     version,dirs=first
-    if version is not True:
+    if version not in P5A_VERSION_OUTPUTS.values():
         result['issues']=['ufw-version-unavailable' if version is None else 'unqualified-ufw-version'];return result
-    result['observedUfwVersion']=QUALIFIED_UFW_VERSION
+    result['observedUfwVersion']=version
     all_stock=True
     for i,slot in enumerate(P5A_SLOTS):
         pair=[d[1][i] for d in dirs]
@@ -817,9 +843,9 @@ def parse_profile_catalogue(files,protected,service_names):
 
 def profile_catalogue(backend):
     version=backend.rule_version()
-    result=dict(readOnly=True,manageable=False,qualifiedUfwVersion=QUALIFIED_UFW_VERSION,
+    result=dict(readOnly=True,manageable=False,qualifiedUfwVersion=qualified_ufw_display(version),
                 observedUfwVersion=version,available=False,catalogSha256=None,serviceSourceSha256=None,protectedPorts=[],items=[],issues=[])
-    if version!=QUALIFIED_UFW_VERSION:
+    if not qualified_ufw_version(version):
         result['issues']=['unqualified-ufw-version'];return result
     try:files,issues=profile_directory_snapshot()
     except (Rejected,OSError,UnicodeError):
@@ -1841,7 +1867,7 @@ class Backend:
         except (OSError,Rejected,UnicodeError):return None
 
     def route_live_snapshot(self,policy,host=False):
-        require(policy is not None and self.rule_version()==QUALIFIED_UFW_VERSION,
+        require(policy is not None and qualified_ufw_version(self.rule_version()),
                 'Qualified UFW reload configuration unavailable.')
         # Fixed, bounded read-only procfs and filter-table inspection.
         # UFW's reload reapplies these values; refuse drift rather than write
@@ -1951,11 +1977,11 @@ class Backend:
         return [dict(family=f,inputInterface=i,outputInterface=o,forwarding=True,reloadPolicyDigest=policy['digest']) for f,i,o in pairs]
 
     def verify_protocol(self,rule):
+        if expanded_rule(rule):
+            require(qualified_ufw_protocol(self.rule_version(),rule['protocol']),
+                    'Expanded protocol not qualified for installed UFW version.')
         if profile_rule(rule):
             require(profile_binding_matches(rule,self.profile_context()),'Application profile definition, numeric selector or trusted catalogue changed.')
-        if expanded_rule(rule):
-            require(self.rule_version()==QUALIFIED_UFW_VERSION,
-                    'Expanded protocol not qualified for installed UFW version.')
 
     @staticmethod
     def commands(operation,rule,index,append_on_replace=False):
@@ -2018,12 +2044,15 @@ class Backend:
                 require(dry_run_matches(output,rule),'Expanded UFW dry-run could not verify the exact generated selector.')
 
     def apply(self, operation, rule, index,before):
+        # VRRP is the one version-specific protocol. Refuse before the first
+        # command (including delete on replacement), and recheck at mutation.
+        if rule is not None and rule['protocol']=='vrrp':self.verify_protocol(rule)
         for command in self.commands(operation,rule,index,self.replacement_tail(operation,rule,index,before)):
             if expanded_rule(rule) and command[0]!='--force':
                 if profile_rule(rule):self.verify_protocol(rule)
                 output=run_fixed('/usr/sbin/ufw',['--dry-run',*command])
                 require(dry_run_matches(output,rule),'Expanded UFW dry-run selector changed before apply.')
-                if profile_rule(rule):self.verify_protocol(rule)
+                if profile_rule(rule) or rule['protocol']=='vrrp':self.verify_protocol(rule)
             run_fixed('/usr/sbin/ufw',command)
             if rule is not None and (annotated_rule(rule) or profile_rule(rule) or scoped_rule(rule) or 'sourcePorts' in rule) and command[0]!='--force':
                 self.verify_live_selector(rule)
@@ -2471,7 +2500,7 @@ class SafeApply:
                       self.backend.forwarding_state(f,n) is True} if forwarding.get(f) is True else {} for f in (4,6)}
         has_routes=self.backend.has_routed_rules(snapshot);annotations=self.backend.has_annotations(snapshot);has_profiles=self.backend.has_profiles(snapshot)
         live_qualified=False;annotation_qualified=False;profile_qualified=False;profile_context=None
-        if version==QUALIFIED_UFW_VERSION and reload_policy is not None:
+        if qualified_ufw_version(version) and reload_policy is not None:
             if not has_profiles:
                 try:annotation_qualified=self.reload_guard(snapshot,lines,True)['reloadPolicyDigest']==reload_policy['digest']
                 except (Rejected,OSError,ValueError,TypeError,KeyError,UnicodeError):pass
@@ -2533,7 +2562,7 @@ class SafeApply:
                     reason='Management/SSH ports are protected.' if p else None,raw=None)
             if row['rule'] is not None and rule_direction(row['rule']) in ('out','route') and row['protected']:
                 row['reason']='Outbound/routed scope requires both bounded TCP/UDP selectors excluding management/SSH ports.'
-            if expanded_rule(row['rule']) and version!=QUALIFIED_UFW_VERSION:
+            if expanded_rule(row['rule']) and not qualified_ufw_protocol(version,row['rule']['protocol']):
                 row.update(manageable=False,reason='Expanded protocol not qualified for installed UFW version.')
             if any(name not in (interfaces or {}) for name in rule_link_names(row['rule'])):
                 row.update(manageable=False,reason='Specific interface unavailable. Use local console.')
@@ -2956,7 +2985,7 @@ class SafeApply:
         require(not pending.get('unexpectedAnnotationDrift'),'Unexpected annotation drift requires recovery; confirmation refused while journal is retained.')
         require(pending.get('afterFingerprint') and pending['deadline'] > self.clock() and pending['boot']==self.boot(), 'Confirmation window expired.')
         try:
-            if pending.get('interfaceBindings') or any(scoped_rule(pending.get(key)) or annotated_rule(pending.get(key)) or profile_rule(pending.get(key)) for key in ('selectedRule','resultRule')):
+            if pending.get('interfaceBindings') or any(scoped_rule(pending.get(key)) or annotated_rule(pending.get(key)) or profile_rule(pending.get(key)) or (pending.get(key) or {}).get('protocol')=='vrrp' for key in ('selectedRule','resultRule')):
                 selected,result=pending.get('selectedRule'),pending.get('resultRule')
                 require(self.backend.interface_bindings(selected,result)==pending.get('interfaceBindings',{}),
                         'Network interface changed during confirmation.')

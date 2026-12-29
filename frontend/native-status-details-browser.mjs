@@ -3,12 +3,15 @@ import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {isIP} from 'node:net';
 import {execFileSync} from 'node:child_process';
+const expectedUfwVersion=process.env.WF_EXPECT_UFW_VERSION??'0.36.2-6';
+assert.ok(['0.36.2-6','0.36.1-4ubuntu0.1'].includes(expectedUfwVersion),'Exact qualified guest UFW version required');
 const url=new URL(process.env.WF_NATIVE_URL??'https://invalid.invalid'),ip=process.env.WF_NATIVE_GUEST_IP??'',pin=process.env.WF_NATIVE_SPKI,password=process.env.WF_NATIVE_PASSWORD,phase=process.env.WF_D1_PHASE;
 // Future combined gate only. Root fixture owns actual stock active/inactive or
 // pending phase and temporary restricted relay. Browser performs only fixed GET.
 assert.ok(process.env.GITHUB_ACTIONS==='true'&&process.env.WF_EXPECT_D1==='1'&&isIP(ip)===4&&(/^10\./.test(ip)||/^192\.168\./.test(ip)||/^172\.(1[6-9]|2[0-9]|3[01])\./.test(ip))&&url.protocol==='https:'&&url.hostname==='127.0.0.1'&&url.port==='15443','Disposable native D1 GitHub Actions guest only.');
 assert.match(pin??'',/^[A-Za-z0-9+/]{43}=$/);assert.ok(password?.length>=24);assert.ok(['active','inactive','pending'].includes(phase));
 const vm=(...args)=>execFileSync('sudo',['multipass','exec','wf-native','--','sudo',...args],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']});
+assert.equal(vm('dpkg-query','-W','-f=${Version}','ufw').trim(),expectedUfwVersion);
 const journal='/var/lib/wallforge-agent/pending.json';
 const hashes=()=>vm('sha256sum','/etc/default/ufw','/etc/ufw/ufw.conf','/etc/ufw/sysctl.conf','/etc/ufw/user.rules','/etc/ufw/user6.rules','/etc/ufw/before.rules','/etc/ufw/before6.rules','/etc/ufw/after.rules','/etc/ufw/after6.rules',...(phase==='pending'?[journal]:[]));
 const live=()=>[vm('iptables','-S'),vm('ip6tables','-S')];
@@ -42,7 +45,7 @@ try {
  await panel.waitFor();assert.equal(reads.length,0);if(phase==='pending')assert.equal(await page.locator('wf-firewall-rules-table').count(),0);
  const data=await actualDetails(0,()=>button('Read status details').click());
  await panel.getByText('Refresh cooldown: please wait.').waitFor();assert.equal(await button('Refresh status details').isDisabled(),true);
- assert.equal(data.readOnly,true);assert.equal(data.manageable,false);assert.equal(data.observedUfwVersion,'0.36.2-6');assert.equal(data.configurationStatus,'known');assert.equal(data.effectivePolicy,'not-inspected');assert.equal(data.observationSource,'ufw-status-numbered-chain-presence');
+ assert.equal(data.readOnly,true);assert.equal(data.manageable,false);assert.equal(data.observedUfwVersion,expectedUfwVersion);assert.equal(data.configurationStatus,'known');assert.equal(data.effectivePolicy,'not-inspected');assert.equal(data.observationSource,'ufw-status-numbered-chain-presence');
  assert.deepEqual(data.configuration,{enabled:phase!=='inactive',ipv6:true,logging:'low',incoming:'deny',outgoing:'allow',routed:'deny',application:'skip',manageBuiltins:false});
  if(phase==='pending'){
   assert.equal(data.observedManagedStatus,'unknown');assert.equal(data.agreement,'unknown');assert.deepEqual(data.issues,['pending-change-observation-deferred']);

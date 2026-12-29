@@ -121,6 +121,34 @@ assert.equal(profileInventoryBlocked(a2.initial),false);
     assert.equal(validProfileCatalogue({...a1.dbNss,items:a1.dbNss.items.map((r,i)=>i===0?{...r,available:true}:r)}),false);
   });
   const contracts=JSON.parse(await readFile('protocol-capability-fixture.json','utf8'));
+  await test('Jammy exact UFW qualification preserves typed inventory, A1 and D1 while excluding VRRP',()=>{
+    const version='0.36.1-4ubuntu0.1',noble=contracts.qualified;
+    const jammy={...noble,qualifiedUfwVersion:version,observedUfwVersion:version,protocols:noble.protocols.map(p=>p.protocol==='vrrp'?{...p,available:false}:p)};
+    assert.equal(validCapabilities(jammy),true);
+    assert.deepEqual(protocolOptions(jammy,4).map(x=>x.protocol),['tcp','udp','any','ipv6','esp','ah','igmp','gre']);
+    assert.deepEqual(protocolOptions(jammy,6).map(x=>x.protocol),['tcp','udp','any','esp','ah','gre']);
+    const vrrp={...ruleRow(1).rule,protocol:'vrrp',portStart:null,portEnd:null};
+    assert.equal(editableRule(vrrp,noble),true);assert.equal(editableRule(vrrp,jammy),false);
+    const row={...ruleRow(1),protocol:'vrrp',destinationPort:null,sourcePort:null,rule:vrrp};
+    const snapshot={...ruleSnapshot([row]),ruleCapabilities:jammy};
+    assert.equal(validRuleSnapshot(snapshot),false);
+    assert.equal(validRuleSnapshot({...snapshot,rules:[{...row,manageable:false}]}),true);
+    for(const bad of [{...jammy,protocols:noble.protocols},{...jammy,qualifiedUfwVersion:noble.qualifiedUfwVersion},{...jammy,observedUfwVersion:'0.36.1-4build1'},{...jammy,observedUfwVersion:version+'+local'},{...noble,qualifiedUfwVersion:version}])assert.equal(validCapabilities(bad),false);
+    const unqualified={...contracts.mismatch,observedUfwVersion:'0.36.1-4build1'};
+    assert.equal(validCapabilities(unqualified),true);assert.deepEqual(protocolOptions(unqualified,4).map(x=>x.protocol),['tcp','udp']);
+    for(const value of Object.values(d1).filter(v=>v.observedUfwVersion===noble.observedUfwVersion)){
+      assert.equal(validStatusDetails({...value,observedUfwVersion:version}),true);
+      assert.equal(validStatusDetails({...value,observedUfwVersion:version+'+local'}),false);
+    }
+    assert.equal(validStatusDetails({...d1.unqualified,observedUfwVersion:version}),false);
+    for(const value of Object.values(a1).filter(v=>v.observedUfwVersion===noble.observedUfwVersion&&v!==a1.dockerQualified)){
+      assert.equal(validProfileCatalogue({...value,qualifiedUfwVersion:version,observedUfwVersion:version}),true);
+      assert.equal(validProfileCatalogue({...value,qualifiedUfwVersion:version,observedUfwVersion:version+'+local'}),false);
+      assert.equal(validProfileCatalogue({...value,observedUfwVersion:version}),false);
+    }
+    assert.equal(validProfileCatalogue({...a1.versionMismatch,observedUfwVersion:'0.36.1-4build1'}),true);
+    assert.equal(validProfileCatalogue({...a1.versionMismatch,qualifiedUfwVersion:version}),false);
+  });
   await test('P0 capability discovery is exact, old backend remains TCP/UDP and mismatch disables expansion',()=>{
     for(const c of [contracts.qualified,contracts.mismatch,contracts.missingVersion])assert.equal(validCapabilities(c),true);
     assert.deepEqual(protocolOptions(undefined,4).map(x=>x.protocol),['tcp','udp']);

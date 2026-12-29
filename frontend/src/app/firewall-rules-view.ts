@@ -73,6 +73,10 @@ export function sameRouteNetworks(a:FirewallRule,b:FirewallRule):boolean{
  return (['source','destination'] as const).every(k=>{const x=network(a[k],a.family),y=network(b[k],b.family);return !!x&&!!y&&x[0]===y[0]&&x[1]===y[1];});
 }
 export const qualifiedVersion='0.36.2-6';
+export const jammyVersion='0.36.1-4ubuntu0.1';
+export type QualifiedUfwVersion=typeof qualifiedVersion|typeof jammyVersion;
+export const isQualifiedUfwVersion=(v:unknown):v is QualifiedUfwVersion=>v===qualifiedVersion||v===jammyVersion;
+export const expectedQualifiedUfwVersion=(v:unknown)=>isQualifiedUfwVersion(v)?v:qualifiedVersion;
 export const ipv4Only=(p:NativeProtocol)=>p==='ipv6'||p==='igmp';
 export const portless=(p:NativeProtocol)=>p!=='tcp'&&p!=='udp'&&p!=='any';
 export const selector=(p:NativeProtocol):Selector=>portless(p)?'portless':p==='any'?'destination-single-tcp-udp':'destination-single-or-range';

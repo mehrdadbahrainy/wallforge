@@ -14,7 +14,7 @@ permissions:
 jobs:
   diagnostic:
     name: ${{ matrix.variant }} native independent samples
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -23,9 +23,22 @@ jobs:
           - variant: accepted-baseline-38
             commit: 206caa9915580b950bff89d134f72b4c2f3197fc
             version: 0.3.2
+            guest: "24.04"
+            runner: ubuntu-24.04
+            compiler: gcc
           - variant: pooled-response-candidate
             commit: ${{ github.event.pull_request.head.sha }}
-            version: 0.3.14
+            version: 0.3.15
+            guest: "24.04"
+            runner: ubuntu-24.04
+            compiler: gcc
+          # No historical Jammy baseline: the immutable baseline installer rejects it.
+          - variant: jammy-candidate
+            commit: ${{ github.event.pull_request.head.sha }}
+            version: 0.3.15
+            guest: "22.04"
+            runner: ubuntu-22.04
+            compiler: gcc-12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,8 +69,8 @@ jobs:
           mkdir -p preview/api/wwwroot
           cp -a frontend/dist/wallforge/browser/. preview/api/wwwroot/
           sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc libpam0g-dev
-          gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          sudo apt-get install -y -qq ${{ matrix.compiler }} libpam0g-dev
+          ${{ matrix.compiler }} -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
           cp ops/pam.d/wallforge preview/pam-wallforge
           cp ops/sudoers.d/wallforge preview/sudoers-wallforge
           cp ops/local-preview/install.sh preview/install.sh
@@ -95,9 +108,10 @@ jobs:
             sleep 5
           done
           test "$ready" = 1
-          sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
+          sudo multipass launch ${{ matrix.guest }} --name wf-native --cpus 2 --memory 2G --disk 8G
           m() { sudo multipass exec wf-native -- "$@"; }
           m cloud-init status --wait
+          m bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "${{ matrix.guest }}"
           sudo multipass transfer wf-source.tar.gz wf-native:/tmp/wf-source.tar.gz
           sudo multipass transfer evidence/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
           m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir wf-bundle && tar -xzf wf-source.tar.gz -C wf-bundle'
