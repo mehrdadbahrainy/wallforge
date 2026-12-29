@@ -17,6 +17,7 @@ REPO='mehrdadbahrainy/wallforge'; REPO_ID=1463425823; OWNER_ID=2032026
 WORKFLOW='.github/workflows/qualified-release-marker.yml'
 WRAPPER='ops/release/release_marker.py'; CORE='ops/release/verified_release.py'
 MARKER='release-publication/request.json'; ADDITIONS={WORKFLOW,WRAPPER,MARKER}
+MAX_JOB_LOG=32*1024*1024
 
 class Refused(RuntimeError):pass
 
@@ -29,6 +30,16 @@ def exact_sha(s):return isinstance(s,str) and re.fullmatch(r'[0-9a-f]{40}',s) is
 def fixed_api(path):
     # This fixed read-only bootstrap cannot import or execute request-selected source.
     return json.loads(subprocess.check_output(['gh','api','--method','GET',path]))
+
+def fetch_job_logs(job):
+    # Hosted gh explicitly refuses ANSI-bearing raw logs by default. Capture
+    # them in a private temporary file for the unchanged strict parser only;
+    # never display or execute the bytes, and reject oversized logs.
+    require(type(job) is int and job>0,'invalid job ID')
+    with tempfile.TemporaryFile() as f:
+        subprocess.run(['gh','api','--allow-escape-sequences',f'repos/{REPO}/actions/jobs/{job}/logs'],stdout=f,stderr=subprocess.DEVNULL,check=True,timeout=60)
+        require(0<f.tell()<=MAX_JOB_LOG,'job log empty or oversized')
+        f.seek(0);return f.read(MAX_JOB_LOG+1).decode(errors='replace')
 
 def load_core(source):
     # Never import a publication branch substitute for the reviewed main verifier.
@@ -75,7 +86,10 @@ def context():
     require(isinstance(version,str) and re.fullmatch(r'(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})',version) and mode in ('verify','stage','publish'),'invalid version/phase')
     # Fetch-depth=0 includes branch ancestry. No network Git mutation or checkout of another branch.
     require(git('rev-parse','HEAD').decode().strip()==head,'checkout differs from event')
-    branch='publication/qualified-v'+version;require(ref=='refs/heads/'+branch,'wrong publication branch/version')
+    base_branch='publication/qualified-v'+version
+    # Retain a failed immutable verify; one explicitly reviewed recovery branch
+    # is allowed without forcing or deleting that history.
+    branch=ref.removeprefix('refs/heads/');require(ref=='refs/heads/'+branch and branch in (base_branch,base_branch+'-r1'),'wrong publication branch/version')
     main=fixed_api(f'repos/{REPO}/git/ref/heads/main')['object'];require(main['type']=='commit' and main['sha']==source,'main moved')
     current=fixed_api(f'repos/{REPO}/git/ref/heads/{branch}')['object'];require(current['type']=='commit' and current['sha']==head,'superseded publication marker')
     obj=fixed_api(f'repos/{REPO}/git/commits/{source}');require(obj['sha']==source and obj['tree']['sha']==raw['source_tree'],'API main tree mismatch')
@@ -90,6 +104,7 @@ def context():
     # Only now, after fixed API and local exact source/diff/parent checks, may
     # the immutable main implementation be compared and loaded.
     core=load_core(source);i=marker_inputs(raw,core);client=core.GitHub()
+    client.logs=fetch_job_logs
     if mode!='verify':previous_run(client,parent,branch,phase,i['release_id'])
     return core,i,raw,client
 

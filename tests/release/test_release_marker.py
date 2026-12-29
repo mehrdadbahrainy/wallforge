@@ -84,7 +84,7 @@ class Bootstrap(unittest.TestCase):
     def check(self, failure=None):
         from unittest.mock import patch, Mock
         import json
-        ref='refs/heads/publication/qualified-v0.3.15'
+        ref='refs/heads/publication/qualified-v0.3.15'+('-r1' if failure=='recovery' else '-wrong' if failure=='branch' else '')
         event={'sender':{'id':m.OWNER_ID},'repository':{'id':m.REPO_ID},'after':HEAD,'ref':ref,'deleted':False,'forced':False,'created':True,'before':'0'*40}
         env={'GITHUB_EVENT_PATH':'event.json','GITHUB_SHA':HEAD,'GITHUB_REF':ref,'GITHUB_REPOSITORY':m.REPO,'GITHUB_REPOSITORY_ID':str(m.REPO_ID),'GITHUB_EVENT_NAME':'push','GITHUB_ACTOR_ID':str(m.OWNER_ID)}
         raw=marker('verify')
@@ -106,7 +106,7 @@ class Bootstrap(unittest.TestCase):
         if failure=='diff':changes.add(('M',m.CORE))
         core=Mock();core.parse_input.return_value={'mode':'verify'}
         with patch.dict(m.os.environ,env,clear=True),patch.object(m.pathlib.Path,'read_text',read),patch.object(m,'fixed_api',api),patch.object(m,'git',git),patch.object(m,'change_set',return_value=changes),patch.object(m,'load_core',return_value=core) as load:
-            if failure:
+            if failure and failure!='recovery':
                 with self.assertRaises(m.Refused):m.context()
                 load.assert_not_called()
             else:
@@ -119,3 +119,26 @@ class Bootstrap(unittest.TestCase):
     def test_changed_core_no_import(self):self.check('diff')
     def test_wrong_parent_no_import(self):self.check('parent')
     def test_valid_source_loads_once(self):self.check()
+
+    def test_wrong_suffix_no_import(self):self.check('branch')
+    def test_valid_recovery_source_loads_once(self):self.check('recovery')
+
+class EscapedLog(unittest.TestCase):
+    def test_raw_capture_not_displayed(self):
+        from unittest.mock import patch
+        raw=b'\x1b[36mconfiguration\x1b[0m\nexact proof\n'
+        def run(args,stdout,stderr,check,timeout):
+            self.assertEqual(args,['gh','api','--allow-escape-sequences',f'repos/{m.REPO}/actions/jobs/99/logs'])
+            self.assertEqual(stderr,m.subprocess.DEVNULL);self.assertTrue(check);self.assertEqual(timeout,60);stdout.write(raw)
+        with patch.object(m.subprocess,'run',run):
+            self.assertEqual(m.fetch_job_logs(99),raw.decode())
+    def test_oversized_or_empty_log_refused(self):
+        from unittest.mock import patch
+        for raw in (b'',b'abcd'):
+            with patch.object(m,'MAX_JOB_LOG',3),patch.object(m.subprocess,'run',lambda args,stdout,stderr,check,timeout:stdout.write(raw)):
+                with self.assertRaises(m.Refused):m.fetch_job_logs(99)
+    def test_invalid_job_no_subprocess(self):
+        from unittest.mock import patch
+        with patch.object(m.subprocess,'run') as run:
+            with self.assertRaises(m.Refused):m.fetch_job_logs('99')
+            run.assert_not_called()
