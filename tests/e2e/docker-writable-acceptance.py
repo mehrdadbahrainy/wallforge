@@ -23,7 +23,7 @@ boot=agent.docker_boot_id()
 def status():return system('ufw','status').stdout.splitlines()[0]
 def health():
     value=Client().call('/api/health')
-    assert value['status']=='ok' and value['version']=='0.3.14' and value['channel']=='local-candidate',value
+    assert value['status']=='ok' and value['version']=='0.3.15' and value['channel']=='local-candidate',value
     return value
 if sys.argv[1:]==['post-restart']:
     # Boot restores files before UFW; API health may precede the agent's final live

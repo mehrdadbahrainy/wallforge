@@ -32,6 +32,7 @@ class StatusDetailsTests(unittest.TestCase):
         self.assertTrue(result['readOnly']);self.assertFalse(result['manageable']);self.assertEqual(result['configurationStatus'],'known')
         self.assertEqual(result['observedManagedStatus'],'active');self.assertEqual(result['agreement'],'matches');self.assertEqual(result['effectivePolicy'],'not-inspected')
         self.assertNotIn('fake sensitive rule',str(result));self.assertLess(len(str(result)),1024)
+        jammy,_,_=self.run_details(versions=[a.JAMMY_UFW_VERSION,a.JAMMY_UFW_VERSION]);self.assertEqual(jammy['configuration'],result['configuration']);self.assertEqual(jammy['observedUfwVersion'],a.JAMMY_UFW_VERSION)
         changed=(DEFAULT.replace(b'IPV6=yes',b'IPV6=no').replace(b'"DROP"',b'"REJECT"'),b'ENABLED=no\nLOGLEVEL=full\n')
         r=self.run_details(before=changed)[0]
         self.assertEqual(r['agreement'],'mismatch');self.assertFalse(r['configuration']['ipv6']);self.assertEqual(r['configuration']['logging'],'full');self.assertEqual(r['configuration']['routed'],'reject')
@@ -46,9 +47,9 @@ class StatusDetailsTests(unittest.TestCase):
         for status in ['no status','Status: active\nStatus: inactive\n','Status: inactive\nextra','prefix\nStatus: active\n',a.Rejected('secret'),OSError('raw stderr')]:
             result=self.run_details(status=status)[0]
             self.assertEqual(result['observedManagedStatus'],'unknown');self.assertEqual(result['agreement'],'unknown');self.assertEqual(result['issues'],['managed-status-unavailable']);self.assertIsNotNone(result['configuration'])
-        for kwargs in [dict(after=(DEFAULT,CONF.replace(b'low',b'high'))),dict(versions=[a.QUALIFIED_UFW_VERSION,'other']),dict(versions=[a.QUALIFIED_UFW_VERSION,OSError('secret')])]:
+        for kwargs in [dict(after=(DEFAULT,CONF.replace(b'low',b'high'))),dict(versions=[a.QUALIFIED_UFW_VERSION,a.JAMMY_UFW_VERSION]),dict(versions=[a.JAMMY_UFW_VERSION,a.QUALIFIED_UFW_VERSION]),dict(versions=[a.QUALIFIED_UFW_VERSION,'other']),dict(versions=[a.QUALIFIED_UFW_VERSION,OSError('secret')])]:
             result=self.run_details(**kwargs)[0];self.assertEqual(result['issues'],['configuration-or-version-changed']);self.assertIsNone(result['configuration']);self.assertIsNone(result['observedUfwVersion']);self.assertEqual(result['observedManagedStatus'],'unknown')
-        for version in ['other',OSError('secret')]:
+        for version in ['other','0.36.1-4build1','0.36.1-4ubuntu0.2',OSError('secret')]:
             result,calls,reads=self.run_details(versions=[version,'irrelevant']);self.assertIsNone(result['configuration']);self.assertEqual(reads,0);self.assertEqual(len(calls),1);self.assertNotIn('secret',str(result))
 
     def test_bounded_capture_actual_disposable_child(self):

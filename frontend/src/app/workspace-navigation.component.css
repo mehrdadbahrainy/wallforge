@@ -5,7 +5,9 @@
 .sidebar button.selected{border-color:var(--border);border-left-color:var(--brand-orange);font-weight:700}
 .sidebar button.selected .nav-icon{color:var(--accent)}
 .nav-note{margin:32px 12px 0;color:var(--subtle);font-size:.78rem;border-top:1px solid var(--border);padding-top:16px}
+.sidebar button:focus-visible{outline-offset:-3px}
 @media(max-width:700px){
+ .nav-heading,.nav-note{display:none}
  .sidebar button{flex:1 0 60px;flex-direction:column;justify-content:center;gap:4px;padding:6px 8px;margin:0;min-height:54px;text-align:center;border:1px solid transparent;white-space:nowrap;font-size:.75rem}
  .sidebar button .nav-icon{width:18px;height:18px}
  .sidebar button.selected{border-color:var(--border);border-bottom:3px solid var(--brand-orange)}

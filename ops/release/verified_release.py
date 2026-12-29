@@ -1,0 +1,194 @@
+"""Fail-closed GitHub Actions-only release of previously qualified exact main bytes."""
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import tarfile
+import tempfile
+import urllib.parse
+import urllib.request
+import zipfile
+
+REPO = 'mehrdadbahrainy/wallforge'
+REPO_ID = 1463425823
+DISTROS = ('22.04', '24.04')
+PACKAGE_WORKFLOW = '.github/workflows/stable-candidate-artifact.yml'
+GATES = {
+    'ordinary': ('ci.yml', 'push', {'api', 'angular', 'linux-integration', 'Build disposable Docker preview bundle (Linux x64)', 'artifact-validation'}),
+    'coverage': ('stable-coverage.yml', 'push', {'api-coverage', 'api-platform-coverage', 'frontend-coverage', 'frontend-browser', 'combined-api-coverage'}),
+    'safe': ('safe-apply-regressions.yml', 'push', {'agent-unit', 'api-managed-heap', 'production-browser-memory'}),
+    'readiness': ('stable-readiness.yml', 'push', {'network', 'audit'}),
+    'reboot': ('stable-reboot-probe.yml', 'push', {f'ubuntu-reboot ({d})' for d in DISTROS}),
+    'artifact': ('stable-candidate-artifact.yml', 'push', {'package','attest-main','validate','writable-docker'} | {f'{job} ({d})' for d in DISTROS for job in ('native-ubuntu','native-package-transactions')}),
+    'strict': ('agent-response-allocation-profile.yml', 'pull_request', {'accepted-baseline-38 native independent samples','pooled-response-candidate native independent samples','jammy-candidate native independent samples'}),
+    'apt': ('package-transaction-engine.yml', 'pull_request', {'package-engine'}),
+}
+CGROUP = 'mount: /sys/fs/cgroup: cannot remount cgroup read-write, is write-protected.'
+CGROUP_STEPS = {'validate':'Validate actual systemd service inventory in private Docker lab (no host mounts)', 'writable-docker':'Run exact candidate isolated writable Docker launcher and acceptance (no daemon changes)'}
+MAX_PACKAGE = 512 * 1024 * 1024
+MAX_EVIDENCE = 32 * 1024 * 1024
+
+class Refused(RuntimeError): pass
+
+def require(value, message):
+    if not value: raise Refused(message)
+
+def cgroup_preapp(logs,name):
+    # Logs contain echoed shell script before the endgroup marker. Only actual
+    # output between the nearest such marker and terminal error is admissible.
+    lines=[re.sub(r'^\d{4}-\d{2}-\d{2}T[^ ]+Z ', '', line) for line in logs.splitlines()]
+    hits=[i for i,line in enumerate(lines) if line==CGROUP]
+    if len(hits)!=1:return False
+    i=hits[0]; starts=[n for n in range(i) if lines[n]=='##[endgroup]'];ends=[n for n in range(i+1,len(lines)) if lines[n]=='##[error]Process completed with exit code 1.']
+    if not starts or not ends:return False
+    actual=lines[starts[-1]+1:ends[0]];after=lines[i+1:ends[0]]
+    if any(re.search(r'(^PASS\b|/api/health|\"status\":\s*\"ok\"|WallForge installation complete)',line,re.I) for line in actual):return False
+    if name=='validate':return after==['       dmesg(1) may have more information after failed mount system call.','exited  32']
+    return name=='writable-docker' and after and after[-1]=='RuntimeError: Systemd startup failed before WallForge; no isolation weakening attempted' and not any(line.startswith('##[group]') for line in after)
+
+def hashfile(path):
+    with path.open('rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()
+
+def parse_input(raw):
+    require(isinstance(raw, dict) and set(raw)=={'mode','version','source','pr','gates','release_id','allow_hosted_cgroup_blocker'}, 'unexpected or missing input')
+    mode=raw['mode']; version=raw['version']; source=raw['source']
+    require(mode in ('verify','stage','publish'), 'unknown mode')
+    require(isinstance(version,str) and re.fullmatch(r'(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})',version), 'invalid stable version')
+    require(isinstance(source,str) and re.fullmatch(r'[0-9a-f]{40}',source), 'exact commit required')
+    require(isinstance(raw['pr'],str) and re.fullmatch(r'[1-9][0-9]{0,12}',raw['pr']), 'exact PR required')
+    require(isinstance(raw['release_id'],str) and re.fullmatch(r'0|[1-9][0-9]{0,18}',raw['release_id']), 'invalid release ID')
+    ids=json.loads(raw['gates']); require(isinstance(ids,dict) and set(ids)==set(GATES), 'all eight exact run IDs required')
+    require(all(type(i) is int and i>0 for i in ids.values()) and len(set(ids.values()))==len(ids), 'invalid/duplicate run IDs')
+    require(type(raw['allow_hosted_cgroup_blocker']) is bool,'explicit blocker boolean required')
+    id=int(raw['release_id']); require(mode!='publish' or id>0,'publish needs previously staged draft ID')
+    return dict(mode=mode,version=version,source=source,pr=int(raw['pr']),gates=ids,release_id=id,allow_hosted_cgroup_blocker=raw['allow_hosted_cgroup_blocker'])
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl): return None
+
+class GitHub:
+    def gh(self,*args,**kw): return subprocess.run(['gh',*args],check=True,**kw)
+    def api(self,path,payload=None,method='GET'):
+        args=['api','--method',method,path]
+        kw={'stdout':subprocess.PIPE}
+        if payload is not None: args+=['--input','-'];kw['input']=json.dumps(payload).encode()
+        return json.loads(self.gh(*args,**kw).stdout)
+    def pages(self,path):
+        data=json.loads(self.gh('api','--paginate','--slurp',path,stdout=subprocess.PIPE).stdout)
+        return [item for page in data for item in page]
+    def get_optional(self,path):
+        r=subprocess.run(['gh','api',path],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        if r.returncode:
+            require(b'HTTP 404' in r.stderr,'unexpected lookup failure');return None
+        return json.loads(r.stdout)
+    def binary(self,path,out,asset=False):
+        args=['api',path]+(['-H','Accept: application/octet-stream'] if asset else [])
+        with out.open('wb') as f:self.gh(*args,stdout=f)
+    def logs(self,job):
+        return self.gh('api',f'repos/{REPO}/actions/jobs/{job}/logs',stdout=subprocess.PIPE).stdout.decode(errors='replace')
+    def upload(self,id,name,p):
+        require(type(id) is int and id>0 and p.name==name,'invalid numeric draft upload')
+        url=f'https://uploads.github.com/repos/{REPO}/releases/{id}/assets?'+urllib.parse.urlencode({'name':name})
+        req=urllib.request.Request(url,data=p.read_bytes(),method='POST',headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','Content-Type':'application/octet-stream','X-GitHub-Api-Version':'2022-11-28'})
+        with urllib.request.build_opener(NoRedirect()).open(req,timeout=180) as f:
+            require(f.status==201,'asset upload did not return Created');result=json.loads(f.read(65537));require(result['name']==name and result['state']=='uploaded','unexpected asset result')
+    def attestation(self,p,source):
+        self.gh('attestation','verify',str(p),'--repo',REPO,'--signer-workflow',f'{REPO}/{PACKAGE_WORKFLOW}','--source-digest',source,'--source-ref','refs/heads/main','--deny-self-hosted-runners',stdout=subprocess.DEVNULL)
+
+class Qualification:
+    def __init__(self,client,i,work,docs):self.c=client;self.i=i;self.work=work;self.docs=docs;self.source=i['source'];self.tag='v'+i['version'];self.tar=f'wallforge-{self.tag}-linux-x64.tar.gz'
+    def main(self):
+        ref=self.c.api(f'repos/{REPO}/git/ref/heads/main')['object'];require(ref['type']=='commit' and ref['sha']==self.source,'main moved')
+        return self.c.api(f'repos/{REPO}/git/commits/{self.source}')
+    def lineage(self):
+        main=self.main(); p=self.c.api(f'repos/{REPO}/pulls/{self.i["pr"]}');require(p['merged'] and p['merge_commit_sha']==self.source and p['base']['ref']=='main' and p['head']['repo']['full_name']==REPO,'merged PR mismatch')
+        head=p['head']['sha'];require(len(main['parents'])==2 and main['parents'][1]['sha']==head,'ancestry not exact merge')
+        require(self.c.api(f'repos/{REPO}/git/commits/{head}')['tree']['sha']==main['tree']['sha'],'PR/main tree mismatch')
+        return head,main['tree']['sha'],main['parents'][0]['sha']
+    def outcomes(self,head,base):
+        result={}
+        for key,(path,event,names) in GATES.items():
+            id=self.i['gates'][key]; r=self.c.api(f'repos/{REPO}/actions/runs/{id}');expected=self.source if event=='push' else head
+            require(r['id']==id and r['head_sha']==expected and r['head_repository']['full_name']==REPO and r['event']==event and r['path']=='.github/workflows/'+path and r['status']=='completed','wrong or incomplete run: '+key)
+            if event=='push':require(r['head_branch']=='main','wrong push branch')
+            else:
+                associated=r.get('pull_requests',[]);require(len(associated)==1,'missing/ambiguous PR-run association')
+                a=associated[0];require(a['number']==self.i['pr'] and a['head']['sha']==head and a['head']['repo']['id']==REPO_ID and a['base']['ref']=='main' and a['base']['sha']==base and a['base']['repo']['id']==REPO_ID,'wrong PR run ancestry')
+            jobs=self.c.api(f'repos/{REPO}/actions/runs/{id}/jobs?per_page=100')['jobs'];by={j['name']:j for j in jobs};require(len(by)==len(jobs) and set(by)==names,'wrong or incomplete gate jobs: '+key)
+            evidence=[];blocked=False
+            for name in sorted(names):
+                j=by[name];require(j['status']=='completed','incomplete job: '+name);status=j['conclusion'];item={'id':j['id'],'name':name,'conclusion':status}
+                if status!='success':
+                    require(key=='artifact' and name in CGROUP_STEPS and status=='failure' and self.i['allow_hosted_cgroup_blocker'],'failed mandatory job: '+name)
+                    failure=[s['name'] for s in j['steps'] if s['conclusion']=='failure'];require(failure==[CGROUP_STEPS[name]],'unexpected failing step')
+                    logs=self.c.logs(j['id']);require(cgroup_preapp(logs,name),'exact cgroup pre-app evidence missing')
+                    item['limitation']='Explicitly acknowledged hosted cgroup startup blocker before application under private systemd lab; not a pass.';blocked=True
+                evidence.append(item)
+            require(r['conclusion']==('failure' if blocked else 'success'),'run conclusion mismatch')
+            result[key]={'id':id,'source':expected,'event':event,'conclusion':r['conclusion'],'jobs':evidence}
+        return result
+    def artifact(self,name,limit):
+        run=self.i['gates']['artifact']; items=self.c.api(f'repos/{REPO}/actions/runs/{run}/artifacts?per_page=100')['artifacts']; matches=[a for a in items if a['name']==name];require(len(matches)==1,'missing/duplicated artifact: '+name);a=matches[0]
+        require(not a['expired'] and a['workflow_run']['head_sha']==self.source and a['workflow_run']['id']==run and 0<a['size_in_bytes']<=limit and re.fullmatch(r'sha256:[0-9a-f]{64}',a.get('digest','')),'artifact identity/size/digest mismatch')
+        p=self.work/(name+'.zip');self.c.binary(f'repos/{REPO}/actions/artifacts/{a["id"]}/zip',p);require(p.stat().st_size==a['size_in_bytes'] and 'sha256:'+hashfile(p)==a['digest'],'downloaded artifact differs');return p,{'id':a['id'],'name':name,'zipSha256':a['digest'][7:]}
+    def prepare(self):
+        head,tree,base=self.lineage();gates=self.outcomes(head,base);p,meta=self.artifact('wallforge-candidate-unpublished',MAX_PACKAGE);tar=self.work/self.tar
+        with zipfile.ZipFile(p) as z:
+            require(len(z.namelist())==2 and set(z.namelist())=={self.tar,'SHA256SUMS.txt'},'unexpected package ZIP members')
+            require(z.getinfo(self.tar).file_size<=MAX_PACKAGE and z.getinfo('SHA256SUMS.txt').file_size<=1024,'oversize package member')
+            original=z.read('SHA256SUMS.txt');tar.write_bytes(z.read(self.tar))
+        sha=hashfile(tar);require(original.decode().split()==[sha,self.tar],'package checksum mismatch')
+        with tarfile.open(tar) as t:
+            for n,v in [('SOURCE_COMMIT.txt',self.source),('VERSION.txt',self.i['version'])]:
+                m=[m for m in t.getmembers() if m.name in (n,'./'+n)];require(len(m)==1 and m[0].isfile() and m[0].size<=128 and t.extractfile(m[0]).read().decode().strip()==v,'embedded source/version mismatch')
+        self.c.attestation(tar,self.source);native=[]
+        for distro in DISTROS:
+            zpath,nmeta=self.artifact('native-ubuntu-evidence-'+distro,MAX_EVIDENCE)
+            with zipfile.ZipFile(zpath) as z:
+                names=[n for n in z.namelist() if n.endswith('native-validated-SHA256SUMS.txt')];require(len(names)==1 and z.getinfo(names[0]).file_size<=1024 and z.read(names[0])==original,'native manifest mismatch: '+distro)
+            native.append(nmeta)
+        assets={self.tar:tar}
+        for lang in ('en','fa'):
+            name=f'INSTALL-{self.tag}.{lang}.md';src=self.docs/f'INSTALL_{self.tag}.{lang}.md';require(src.is_file() and 0<src.stat().st_size<=65536 and self.tag in src.read_text(),'missing/wrong version guide');target=self.work/name;target.write_bytes(src.read_bytes());assets[name]=target
+        notes=self.docs/f'RELEASE_NOTES_{self.tag}.md';require(notes.is_file() and 0<notes.stat().st_size<=65536 and self.tag in notes.read_text(),'missing/wrong release notes');body=notes.read_text()
+        ci={'version':self.i['version'],'mainCommit':self.source,'mainTree':tree,'qualifiedPr':self.i['pr'],'qualifiedPrHead':head,'gates':gates,'package':meta|{'tarSha256':sha,'signedProvenanceVerified':True},'nativeValidators':native,'nativeTargets':list(DISTROS),'independentSecurityAudit':'not claimed','productionDeployment':'not claimed'}
+        p=self.work/'CI-GATES.json';p.write_text(json.dumps(ci,sort_keys=True,indent=2)+'\n');assets[p.name]=p;p=self.work/'SHA256SUMS.txt';p.write_text(''.join(f'{hashfile(assets[n])}  {n}\n' for n in sorted(assets)));assets[p.name]=p
+        return assets,body
+    def tag_ref(self):
+        r=self.c.get_optional(f'repos/{REPO}/git/ref/tags/{self.tag}')
+        if r is None:return None
+        o=r['object'];require(o['type']=='commit' and o['sha']==self.source,'tag target mismatch');return o['sha']
+    def releases(self):return [r for r in self.c.pages(f'repos/{REPO}/releases?per_page=100') if r['tag_name']==self.tag]
+    def draft(self,id,body):
+        self.main();matches=self.releases();require(len(matches)==1 and matches[0]['id']==id,'missing/duplicate/wrong release');r=self.c.api(f'repos/{REPO}/releases/{id}');require(r['id']==id and r['draft'] and not r['prerelease'] and r['tag_name']==self.tag and r['target_commitish']==self.source,'wrong draft target/status');require(r['name']==f'WallForge {self.tag}' and r['body']==body,'wrong draft title/notes');self.tag_ref();return r
+    def verify_assets(self,r,assets,complete=False):
+        names=[a['name'] for a in r['assets']];require(len(set(names))==len(names) and set(names)<=set(assets),'duplicate/unknown asset')
+        if complete:require(set(names)==set(assets),'incomplete draft')
+        for a in r['assets']:
+            p=assets[a['name']];require(a['state']=='uploaded' and a['size']==p.stat().st_size and a.get('digest')=='sha256:'+hashfile(p),'asset not exact/settled');dest=self.work/f'download-{a["id"]}';self.c.binary(f'repos/{REPO}/releases/assets/{a["id"]}',dest,asset=True);require(hashfile(dest)==hashfile(p),'downloaded asset mismatch')
+        return set(names)
+    def release(self,assets,body):
+        self.main();mode=self.i['mode'];id=self.i['release_id'];matches=self.releases();tag=self.tag_ref()
+        if mode=='verify':
+            if matches:
+                require(len(matches)==1 and id in (0,matches[0]['id']),'release conflict');self.verify_assets(self.draft(matches[0]['id'],body),assets)
+            else:require(id==0 and tag is None,'unexpected existing tag/ID')
+            print('PASS verified exact qualified source, signed archive and both native validators; no mutation');return
+        if mode=='stage':
+            if id==0:
+                require(not matches and tag is None,'new draft requires absent release/tag');self.main();created=self.c.api(f'repos/{REPO}/releases',{'tag_name':self.tag,'target_commitish':self.source,'name':f'WallForge {self.tag}','body':body,'draft':True,'prerelease':False},'POST');id=created['id'];require(type(id) is int and id>0,'draft create failed')
+            existing=self.verify_assets(self.draft(id,body),assets)
+            for name,path in assets.items():
+                if name in existing:continue
+                require(name not in {a['name'] for a in self.draft(id,body)['assets']},'concurrent asset creation; stop');self.c.upload(id,name,path);require(name in self.verify_assets(self.draft(id,body),assets),'uploaded asset absent')
+            self.verify_assets(self.draft(id,body),assets,True);print('PASS exact complete draft left unpublished, numeric release ID',id);return
+        self.verify_assets(self.draft(id,body),assets,True);self.main();self.tag_ref();self.c.api(f'repos/{REPO}/releases/{id}',{'draft':False,'prerelease':False,'make_latest':'true'},'PATCH');r=self.c.api(f'repos/{REPO}/releases/{id}');require(not r['draft'] and not r['prerelease'] and r['target_commitish']==self.source and self.tag_ref()==self.source and r['name']==f'WallForge {self.tag}' and r['body']==body,'published metadata mismatch');require(self.c.api(f'repos/{REPO}/releases/latest')['id']==id,'release not latest');self.verify_assets(r,assets,True);print('PASS published exact verified release',r['html_url'])
+
+def main():
+    require(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REF')=='refs/heads/main' and os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch','wrong repository/ref/event')
+    i=parse_input(json.loads(os.environ['RELEASE_INPUT']));require(os.environ.get('GITHUB_SHA')==i['source'],'workflow checkout must be exact current main source')
+    with tempfile.TemporaryDirectory() as td:
+        q=Qualification(GitHub(),i,pathlib.Path(td),pathlib.Path('docs'));assets,body=q.prepare();q.release(assets,body)
+if __name__=='__main__':main()

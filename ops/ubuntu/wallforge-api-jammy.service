@@ -1,0 +1,45 @@
+[Unit]
+Description=WallForge native API
+After=network.target wallforge-agent.service
+
+[Service]
+Type=simple
+## systemd 249 applies implicit NNP to these sandbox filters with User=.
+## Set up identical filters as root, then exec the API only after a fixed UID/GID drop.
+User=root
+Group=root
+WorkingDirectory=/opt/wallforge/api
+ExecStart=/usr/bin/setpriv --reuid=wallforge-api --regid=wallforge-api --init-groups --inh-caps=-all --ambient-caps=-all /opt/wallforge/api/WallForge.Api
+Environment=HOME=/var/lib/wallforge
+Environment=USER=wallforge-api
+Environment=LOGNAME=wallforge-api
+Environment=SHELL=/usr/sbin/nologin
+Environment=STATE_DIRECTORY=/var/lib/wallforge
+Environment=ASPNETCORE_URLS=https://127.0.0.1:5443
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=ASPNETCORE_Kestrel__Certificates__Default__Path=/opt/wallforge/tls/localhost.crt
+Environment=ASPNETCORE_Kestrel__Certificates__Default__KeyPath=/opt/wallforge/tls/localhost.key
+Environment=WALLFORGE_KEYS_DIR=/var/lib/wallforge/keys
+Restart=on-failure
+RestartSec=3
+UMask=0077
+LimitCORE=0
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=wallforge
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictRealtime=true
+LockPersonality=true
+NoNewPrivileges=false
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/wallforge
+## The installer creates and verifies service-owned state. StateDirectory= under
+## User=root would wrongly hand that state to root; ReadWritePaths stays fixed.
+
+[Install]
+WantedBy=multi-user.target

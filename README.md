@@ -5,16 +5,28 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: **single proposed unpublished v0.3.14 release candidate** combining all qualified earlier phases through A2 and bounded static read-only P5A0 framework provenance. Final exact combined native, strict-resource and isolated Windows acceptance remain required before release. Latest published stable is v0.3.0. No production qualification or independent security audit. [Consolidated scope and gates](docs/RELEASE_CANDIDATE_v0.3.14.md).
+> This source implements v0.3.15 compatibility for native Ubuntu 22.04 and 24.04 LTS x86_64. Install only from an official public release after checking its `CI-GATES.json`; a source checkout or candidate artifact is not a release. [Compatibility scope and gates](docs/UBUNTU_22_24_COMPATIBILITY_0.3.15.md).
 
-## Install on Ubuntu 24.04 LTS x86_64
+## Ubuntu version support
 
-[Latest stable download](https://github.com/mehrdadbahrainy/wallforge/releases/latest) · [English guide](docs/INSTALL_v0.3.0.en.md) · [راهنمای فارسی](docs/INSTALL_v0.3.0.fa.md)
+| WallForge release | Ubuntu 22.04 LTS (Jammy) | Ubuntu 24.04 LTS (Noble) |
+| --- | --- | --- |
+| [v0.3.14 (published)](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14) | Not qualified | Qualified |
+| [v0.3.15 (release-gated)](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.15) | Supported only after dual native release qualification | Supported only after dual native release qualification |
+
+Both targets require native Ubuntu x86_64 with systemd; Docker is a distinct limited lab, not an equivalent production target. v0.3.15 targets exact Ubuntu UFW `0.36.1-4ubuntu0.1` on Jammy (VRRP unavailable) and `0.36.2-6` on Noble. Unknown releases fail installer preflight; unknown UFW versions or drift fail closed for affected typed capabilities. For v0.3.15, the official release page and its `CI-GATES.json` must confirm both native validators passed for the same signed package; if the page is not public or the evidence is missing, v0.3.15 is not qualified for installation. No independent security audit or production deployment guarantee.
+
+Versioned v0.3.15 guides: [English](docs/INSTALL_v0.3.15.en.md) · [فارسی](docs/INSTALL_v0.3.15.fa.md) · [Release notes](docs/RELEASE_NOTES_v0.3.15.md). Use the official release assets and checksums when the release is public.
+
+## Install a qualified public release
+
+- [v0.3.14 download and installation guides](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14): Ubuntu 24.04 LTS x86_64 only.
+- [v0.3.15 download and installation guides](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.15): Ubuntu 22.04 and 24.04 LTS x86_64, **only when the official release is public and `CI-GATES.json` confirms dual native qualification**. Do not install an unpublished candidate or use v0.3.14 on Jammy.
 
 > [!WARNING]
 > Not independently security audited. Use a recoverable Ubuntu host and trusted access only. The API listens on loopback HTTPS; never expose it directly on the Internet.
 
-## Unreleased UFW development
+## Historical UFW development records (pre-v0.3.14 acceptance; superseded by the published release)
 A1 [installed application profiles catalogue](docs/UFW_A1_UI_CANDIDATE.md) (#94) is provisionally combined in experimental 0.3.12: bounded read-only trusted installed profile definitions, explicit numeric TCP/UDP expansion, source digests, UFW version and unavailable/protected/duplicate indicators. Exact local files NSS only; no profile selection for mutation, A2/update/add-new/default or firewall writes through the catalogue. Exact combined native/resource/Windows gates pending.
 
 D1 [typed read-only UFW status details](docs/UFW_D1_UI_CANDIDATE.md) provisionally integrates in 0.3.13. Separate configured values and managed chain presence, unknown/mismatch, provenance, config-only during pending rollback, on-demand cooldown/stale snapshot and no effective policy inference. No raw-style report, arbitrary command, new kernel probe or settings mutation. Native exact qualification and earlier gates pending.

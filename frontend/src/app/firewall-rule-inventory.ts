@@ -1,17 +1,18 @@
 // Loaded only for authoritative inventory reads; pending recovery stays synchronous/eager.
-import { RuleCapabilities, RuleSnapshot, NativeProtocol, nativeProtocols, qualifiedVersion, ipv4Only, selector, validNormalizedRule, editableRule, portless, hasPortSets, selectorText, validInterface, ruleDirection, ruleInterface, LifecycleReview, validBindings, FirewallRule, sameRule, validRouteLink, routeFamily, hasAnnotations, annotationFields, hasProfile, profileReview } from './firewall-rules-view';
+import { RuleCapabilities, RuleSnapshot, NativeProtocol, nativeProtocols, ipv4Only, selector, validNormalizedRule, editableRule, portless, hasPortSets, selectorText, validInterface, ruleDirection, ruleInterface, LifecycleReview, validBindings, FirewallRule, sameRule, validRouteLink, routeFamily, hasAnnotations, annotationFields, hasProfile, profileReview } from './firewall-rules-view';
+import {qualifiedVersion,isQualifiedUfwVersion,expectedQualifiedUfwVersion} from './ufw-qualified-versions';
 export function validCapabilities(v:unknown):v is RuleCapabilities{
   if(!v||typeof v!=='object')return false;
   const c=v as RuleCapabilities;
-  if(c.qualifiedUfwVersion!==qualifiedVersion||!(c.observedUfwVersion===null||typeof c.observedUfwVersion==='string'&&c.observedUfwVersion.length<=128)||
-     c.expandedAvailable!==(c.observedUfwVersion===qualifiedVersion)||c.direction!=='in'||!Array.isArray(c.actions)||c.actions.length!==3||c.actions[0]!=='allow'||c.actions[1]!=='deny'||c.actions[2]!=='reject'||
+  if(c.qualifiedUfwVersion!==expectedQualifiedUfwVersion(c.observedUfwVersion)||!(c.observedUfwVersion===null||typeof c.observedUfwVersion==='string'&&c.observedUfwVersion.length<=128)||
+     c.expandedAvailable!==isQualifiedUfwVersion(c.observedUfwVersion)||c.direction!=='in'||!Array.isArray(c.actions)||c.actions.length!==3||c.actions[0]!=='allow'||c.actions[1]!=='deny'||c.actions[2]!=='reject'||
      !Array.isArray(c.broadPortlessProtected)||c.broadPortlessProtected.length!==3||c.broadPortlessProtected[0]!=='any'||c.broadPortlessProtected[1]!=='tcp'||c.broadPortlessProtected[2]!=='udp'||typeof c.warning!=='string'||c.warning.length>1024||
      !Array.isArray(c.protocols)||c.protocols.length!==nativeProtocols.length||
      c.portSelectors!==undefined&&!validPortSelectors(c.portSelectors,c.expandedAvailable)||c.directionSelectors!==undefined&&(!validDirectionSelectors(c.directionSelectors,c.expandedAvailable)||c.directionSelectors.available&&!c.portSelectors?.available)||!validRouteCapability(c)||!validAnnotationCapability(c)||!validProfileCapability(c))return false;
   const seen=new Set<NativeProtocol>();
   for(const p of c.protocols){
     if(!p||!nativeProtocols.includes(p.protocol)||seen.has(p.protocol)||!Array.isArray(p.families)||p.families.length!==(ipv4Only(p.protocol)?1:2)||p.families[0]!==4||!ipv4Only(p.protocol)&&p.families[1]!==6||
-       p.selector!==selector(p.protocol)||p.available!==(p.protocol==='tcp'||p.protocol==='udp'||c.expandedAvailable))return false;
+       p.selector!==selector(p.protocol)||p.available!==(p.protocol==='tcp'||p.protocol==='udp'||c.expandedAvailable&&(p.protocol!=='vrrp'||c.observedUfwVersion===qualifiedVersion)))return false;
     seen.add(p.protocol);
   }
   return true;

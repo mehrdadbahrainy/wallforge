@@ -9,7 +9,8 @@ permissions:
   contents: read
 jobs:
   package:
-    runs-on: ubuntu-24.04
+    # Build one artifact on the oldest qualified native ABI; use the same bytes on both VM targets.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -21,14 +22,21 @@ jobs:
       - name: Build candidate once
         run: |
           set -euo pipefail
-          test "$(python3 ops/check-version.py)" = "0.3.14"
+          test "$(python3 ops/check-version.py)" = "0.3.15"
           dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -o preview/api
           (cd frontend && npm ci --no-audit --no-fund && npm run build)
           mkdir -p preview/api/wwwroot
           cp -a frontend/dist/wallforge/browser/. preview/api/wwwroot/
           sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc libpam0g-dev
-          gcc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          sudo apt-get install -y -qq gcc-12 libpam0g-dev binutils
+          # Jammy GCC12 supplies a default _FORTIFY_SOURCE; explicitly replace it without suppressing warnings.
+          gcc-12 -O2 -dM -E -x c /dev/null | awk '/^#define _FORTIFY_SOURCE / {print; found=1} END{if(!found) print "_FORTIFY_SOURCE not predefined"}' | tee pam-helper-default-fortify.txt
+          pam_flags=(-O2 -Wall -Wextra -Werror -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3)
+          gcc-12 "${pam_flags[@]}" -include features.h -dM -E -x c /dev/null | grep -Fx '#define __USE_FORTIFY_LEVEL 3' | tee pam-helper-effective-fortify.txt
+          gcc-12 "${pam_flags[@]}" -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          readelf --version-info preview/wallforge-pam-auth > pam-helper-abi.txt
+          readelf -d preview/wallforge-pam-auth | grep -F 'libpam.so.0'
+          python3 -c 'import re; s=open("pam-helper-abi.txt").read(); v=[tuple(map(int,x.split("."))) for x in re.findall(r"GLIBC_([0-9.]+)",s)]; assert v and max(v)<=(2,35),v'
           cp ops/pam.d/wallforge preview/pam-wallforge
           cp ops/sudoers.d/wallforge preview/sudoers-wallforge
           cp ops/local-preview/install.sh preview/install.sh
@@ -39,6 +47,7 @@ jobs:
           cp tests/e2e/package-transactions-native.py tests/e2e/apt-transaction-engine.py preview/
           bash -n preview/install-docker-writable.sh
           cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
+          cp ops/ubuntu/wallforge-api-jammy.service tests/e2e/jammy-service-security.py preview/
           cp ops/agent/wallforge-agent.py ops/agent/wallforge-apt-transactions.py ops/agent/wallforge-package@.service ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
           cp VERSION preview/VERSION.txt
           bash -n preview/install-ubuntu.sh
@@ -46,15 +55,61 @@ jobs:
           test -x preview/api/WallForge.Api
           test -f preview/api/wwwroot/index.html
           printf '%s\n' "$GITHUB_SHA" > preview/SOURCE_COMMIT.txt
-          tar -czf wallforge-v0.3.14-linux-x64.tar.gz -C preview .
-          sha256sum wallforge-v0.3.14-linux-x64.tar.gz > SHA256SUMS.txt
+          tar -czf wallforge-v0.3.15-linux-x64.tar.gz -C preview .
+          sha256sum wallforge-v0.3.15-linux-x64.tar.gz > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: wallforge-candidate-unpublished
           path: |
-            wallforge-v0.3.14-linux-x64.tar.gz
+            wallforge-v0.3.15-linux-x64.tar.gz
             SHA256SUMS.txt
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jammy-pam-helper-build-abi
+          path: |
+            pam-helper-abi.txt
+            pam-helper-default-fortify.txt
+            pam-helper-effective-fortify.txt
+          if-no-files-found: error
+  attest-main:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: wallforge-candidate-unpublished
+          path: attest-package
+      - name: Verify exact package from this build before provenance attestation
+        id: subject
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          import hashlib, os, pathlib, re, tarfile
+          source=os.environ['GITHUB_SHA'];version=pathlib.Path('VERSION').read_text().strip()
+          assert re.fullmatch(r'[0-9a-f]{40}',source) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version)
+          directory=pathlib.Path('attest-package');name=f'wallforge-v{version}-linux-x64.tar.gz';p=directory/name
+          assert {x.name for x in directory.iterdir()}=={name,'SHA256SUMS.txt'}
+          with p.open('rb') as f:sha=hashlib.file_digest(f,'sha256').hexdigest()
+          assert (directory/'SHA256SUMS.txt').read_text().split()==[sha,name]
+          with tarfile.open(p) as t:
+              for n,v in [('SOURCE_COMMIT.txt',source),('VERSION.txt',version)]:
+                  m=[m for m in t.getmembers() if m.name in (n,'./'+n)]
+                  assert len(m)==1 and m[0].isfile() and m[0].size<=128 and t.extractfile(m[0]).read().decode().strip()==v
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write(f'path={p}\n')
+          PYCODE
+      - name: Attest exact package from this main build workflow
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.subject.outputs.path }}
   validate:
     runs-on: ubuntu-24.04
     needs: package
@@ -76,9 +131,9 @@ jobs:
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           mkdir -p unpacked
-          tar -xzf bundle/wallforge-v0.3.14-linux-x64.tar.gz -C unpacked
+          tar -xzf bundle/wallforge-v0.3.15-linux-x64.tar.gz -C unpacked
           test "$(cat unpacked/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
-          test "$(cat unpacked/VERSION.txt)" = "0.3.14"
+          test "$(cat unpacked/VERSION.txt)" = "0.3.15"
           dotnet publish tests/WallForge.LinuxIntegration/WallForge.LinuxIntegration.csproj -c Release -r linux-x64 --self-contained true -o harness
           docker run -d --name wf-ci --cap-add NET_ADMIN -p 127.0.0.1:16444:5443 -v "$PWD/unpacked:/bundle:ro" -v "$PWD/harness:/tmp/wallforge-validation-integration:ro" -v "$PWD/tests/e2e:/tests:ro" ubuntu:24.04 sleep infinity
           trap 'docker rm -f wf-ci' EXIT
@@ -104,7 +159,7 @@ jobs:
           echo "::add-mask::$apt_browser_password"
           printf 'wf-apt-browser-admin:%s\n' "$apt_browser_password" | docker exec -i wf-ci chpasswd
           docker cp wf-ci:/opt/wallforge/tls/localhost.crt /tmp/wf-apt-lab-ca.crt
-          curl --cacert /tmp/wf-apt-lab-ca.crt --fail --silent https://127.0.0.1:16444/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.14" and v["channel"]=="local-candidate"'
+          curl --cacert /tmp/wf-apt-lab-ca.crt --fail --silent https://127.0.0.1:16444/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.15" and v["channel"]=="local-candidate"'
           apt_pin="$(openssl x509 -in /tmp/wf-apt-lab-ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)"
           (cd frontend && npm ci --no-audit --no-fund && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
           (cd frontend && WF_APT_LAB_URL=https://127.0.0.1:16444 WF_APT_LAB_SPKI="$apt_pin" WF_APT_LAB_PASSWORD="$apt_browser_password" node apt-catalogue-installed-browser.mjs) | tee apt-catalogue-docker-browser-results.txt
@@ -192,7 +247,7 @@ jobs:
           echo "::add-mask::$browser_password"
           printf 'wf-docker-browser-admin:%s\n' "$browser_password" | docker exec -i wf-systemd-lab-ci chpasswd
           docker cp wf-systemd-lab-ci:/opt/wallforge/tls/localhost.crt /tmp/wf-lab-ca.crt
-          curl --cacert /tmp/wf-lab-ca.crt --fail --silent https://127.0.0.1:16443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.14" and v["channel"]=="local-candidate"'
+          curl --cacert /tmp/wf-lab-ca.crt --fail --silent https://127.0.0.1:16443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.15" and v["channel"]=="local-candidate"'
           pin="$(openssl x509 -in /tmp/wf-lab-ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)"
           (cd frontend && npm ci --no-audit --no-fund && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
           (cd frontend && WF_LAB_URL=https://127.0.0.1:16443 WF_LAB_SPKI="$pin" WF_LAB_PASSWORD="$browser_password" node docker-lab-browser.mjs) | tee docker-lab-browser-evidence.txt
@@ -225,7 +280,7 @@ jobs:
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           sha=$(cut -d' ' -f1 bundle/SHA256SUMS.txt)
-          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.3.14-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance | tee writable-docker-evidence.txt
+          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.3.15-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance | tee writable-docker-evidence.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -235,6 +290,10 @@ jobs:
   native-package-transactions:
     runs-on: ubuntu-24.04
     needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -244,6 +303,8 @@ jobs:
           path: bundle
       - name: Actual reviewed package worker on separate disposable native Ubuntu
         shell: bash
+        env:
+          WF_EXPECT_UBUNTU: ${{ matrix.ubuntu }}
         run: |
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
@@ -253,7 +314,7 @@ jobs:
             if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list >/dev/null; then break; fi
             sleep 5
           done
-          sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
+          sudo multipass launch "$WF_EXPECT_UBUNTU" --name wf-native --cpus 2 --memory 2G --disk 8G
           m() { sudo multipass exec wf-native -- "$@"; }
           collect() {
             rc=$?
@@ -266,6 +327,7 @@ jobs:
           }
           trap collect EXIT
           m cloud-init status --wait
+          m bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(uname -m)" = x86_64; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "$WF_EXPECT_UBUNTU"
           candidate=$(basename "$(find bundle -maxdepth 1 -name 'wallforge-v*-linux-x64.tar.gz' -print -quit)")
           test -n "$candidate"
           sudo multipass transfer "bundle/$candidate" wf-native:/tmp/wf-candidate.tar.gz
@@ -274,6 +336,9 @@ jobs:
           test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           m sudo bash /tmp/wf-bundle/install-ubuntu.sh
           m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
+            m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py package-worker | tee jammy-service-security.txt
+          fi
           # Only disposable CI VM: preserve its Multipass SSH recovery path for pending-change test.
           m sudo ufw allow 22/tcp
           m sudo ufw --force enable
@@ -284,8 +349,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-package-transactions-evidence
-          path: package-transaction-native-standalone.txt
+          name: native-package-transactions-evidence-${{ matrix.ubuntu }}
+          path: |
+            package-transaction-native-standalone.txt
+            jammy-service-security.txt
       - name: Cleanup isolated native package VM
         if: always()
         run: sudo multipass delete --purge wf-native || true
@@ -293,6 +360,10 @@ jobs:
   native-ubuntu:
     runs-on: ubuntu-24.04
     needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04"]
     # Real unshortened 20-minute session scenario plus independent P2B
     # native packet/browser/watchdog, P2C annotation, A1/D1 read-only and A2 native profile browser/API phases. No product gate is extended.
     timeout-minutes: 150
@@ -306,6 +377,9 @@ jobs:
           name: wallforge-candidate-unpublished
           path: bundle
       - name: Install exact candidate on an isolated native Ubuntu VM
+        env:
+          WF_EXPECT_UBUNTU: ${{ matrix.ubuntu }}
+          WF_EXPECT_UFW_VERSION: ${{ matrix.ubuntu == '22.04' && '0.36.1-4ubuntu0.1' || '0.36.2-6' }}
         run: |
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
@@ -317,7 +391,7 @@ jobs:
             sleep 5
           done
           test "$ready" = 1
-          sudo multipass launch 24.04 --name wf-native --cpus 2 --memory 2G --disk 8G
+          sudo multipass launch "$WF_EXPECT_UBUNTU" --name wf-native --cpus 2 --memory 2G --disk 8G
           m() { sudo multipass exec wf-native -- "$@"; }
           collect_failure() {
             rc=$?
@@ -339,35 +413,66 @@ jobs:
           }
           trap collect_failure EXIT
           m cloud-init status --wait
-          sudo multipass transfer bundle/wallforge-v0.3.14-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.14-linux-x64.tar.gz
+          m bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(uname -m)" = x86_64; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "$WF_EXPECT_UBUNTU"
+          sudo multipass transfer bundle/wallforge-v0.3.15-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.15-linux-x64.tar.gz
           sudo multipass transfer bundle/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
-          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.3.14-linux-x64.tar.gz -C wf-bundle'
+          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.3.15-linux-x64.tar.gz -C wf-bundle'
           test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
-          # Upgrade from immutable, previously validated stable v0.1.0 on this isolated guest only.
-          curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/wallforge-v0.1.0-linux-x64.tar.gz -o old-v0.1.0.tar.gz
-          echo 'a7700c212fd3476c2a6fc29660463e23d6989c2d8526591d453659f798a79be6  old-v0.1.0.tar.gz' | sha256sum -c
-          sudo multipass transfer old-v0.1.0.tar.gz wf-native:/tmp/old-v0.1.0.tar.gz
-          m bash -c 'mkdir -p /tmp/wf-old && tar -xzf /tmp/old-v0.1.0.tar.gz -C /tmp/wf-old && test "$(cat /tmp/wf-old/SOURCE_COMMIT.txt)" = 8bb2bcb967862976676439cd8edf02fa158d9dcd'
-          m sudo bash /tmp/wf-old/install-ubuntu.sh
-          m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1' | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"]=="0.1.0"'
-          curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.2.0/wallforge-v0.2.0-linux-x64.tar.gz -o old-v0.2.0.tar.gz
-          echo '6a79799c5637e75646ff6dd1e2720c9001aebb8585e00a3870f2322005098c00  old-v0.2.0.tar.gz' | sha256sum -c
-          sudo multipass transfer old-v0.2.0.tar.gz wf-native:/tmp/old-v0.2.0.tar.gz
-          m bash -c 'mkdir -p /tmp/wf-old2 && tar -xzf /tmp/old-v0.2.0.tar.gz -C /tmp/wf-old2 && test "$(cat /tmp/wf-old2/SOURCE_COMMIT.txt)" = fd8550cbd1ed1eaa63e3f3d0ed43e24ac36f0609'
-          m sudo bash /tmp/wf-old2/install-ubuntu.sh
+          # The released v0.3.14 is immutable and qualified only for Noble.
+          curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.3.14/wallforge-v0.3.14-linux-x64.tar.gz -o old-v0.3.14.tar.gz
+          echo 'cb24b8e3fc802c3b069559e00523fcc7326d63791f314a98efcec7e400c47d07  old-v0.3.14.tar.gz' | sha256sum -c
+          sudo multipass transfer old-v0.3.14.tar.gz wf-native:/tmp/old-v0.3.14.tar.gz
+          m bash -ec 'mkdir -p /tmp/wf-old14 && tar -xzf /tmp/old-v0.3.14.tar.gz -C /tmp/wf-old14 && test "$(cat /tmp/wf-old14/SOURCE_COMMIT.txt)" = 19e6a80caa4ef56a1f2f1df7f77e14ec412585e6 && test "$(cat /tmp/wf-old14/VERSION.txt)" = 0.3.14'
+          if [[ "$WF_EXPECT_UBUNTU" == 24.04 ]]; then
+            # Upgrade from immutable, previously validated stable v0.1.0 on this isolated guest only.
+            curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/wallforge-v0.1.0-linux-x64.tar.gz -o old-v0.1.0.tar.gz
+            echo 'a7700c212fd3476c2a6fc29660463e23d6989c2d8526591d453659f798a79be6  old-v0.1.0.tar.gz' | sha256sum -c
+            sudo multipass transfer old-v0.1.0.tar.gz wf-native:/tmp/old-v0.1.0.tar.gz
+            m bash -c 'mkdir -p /tmp/wf-old && tar -xzf /tmp/old-v0.1.0.tar.gz -C /tmp/wf-old && test "$(cat /tmp/wf-old/SOURCE_COMMIT.txt)" = 8bb2bcb967862976676439cd8edf02fa158d9dcd'
+            m sudo bash /tmp/wf-old/install-ubuntu.sh
+            m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1' | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"]=="0.1.0"'
+            curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.2.0/wallforge-v0.2.0-linux-x64.tar.gz -o old-v0.2.0.tar.gz
+            echo '6a79799c5637e75646ff6dd1e2720c9001aebb8585e00a3870f2322005098c00  old-v0.2.0.tar.gz' | sha256sum -c
+            sudo multipass transfer old-v0.2.0.tar.gz wf-native:/tmp/old-v0.2.0.tar.gz
+            m bash -c 'mkdir -p /tmp/wf-old2 && tar -xzf /tmp/old-v0.2.0.tar.gz -C /tmp/wf-old2 && test "$(cat /tmp/wf-old2/SOURCE_COMMIT.txt)" = fd8550cbd1ed1eaa63e3f3d0ed43e24ac36f0609'
+            m sudo bash /tmp/wf-old2/install-ubuntu.sh
+            m sudo bash /tmp/wf-old14/install-ubuntu.sh
+            m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1' | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"]=="0.3.14"'
+          else
+            # Jammy is a fresh support target, not an upgrade from unsupported old installers.
+            m sudo bash -ec 'test ! -e /opt/wallforge && test ! -e /var/lib/wallforge-agent && ! getent group wallforge-admin && ! getent group wallforge-viewer && ! getent passwd wallforge-api'
+            m dpkg-query -W | sha256sum > old-installer-before.txt
+            if m sudo bash /tmp/wf-old14/install-ubuntu.sh > old-installer-refusal.txt 2>&1; then echo 'Old unsupported installer unexpectedly succeeded'; exit 1; fi
+            grep -Fx 'Requires native Ubuntu 24.04 with systemd' old-installer-refusal.txt
+            m dpkg-query -W | sha256sum > old-installer-after.txt
+            diff -u old-installer-before.txt old-installer-after.txt
+            m sudo bash -ec 'test ! -e /opt/wallforge && test ! -e /var/lib/wallforge-agent && ! getent group wallforge-admin && ! getent group wallforge-viewer && ! getent passwd wallforge-api'
+            m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+            m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1' | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"]=="0.3.15"'
+            m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py fresh | tee jammy-service-security.txt
+          fi
+          # Upgrade Noble .14 -> .15 or reinstall Jammy .15; preserve TLS and role groups.
           m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-before.txt
+          m getent group wallforge-admin wallforge-viewer > upgrade-groups-before.txt
           m sudo bash /tmp/wf-bundle/install-ubuntu.sh
           m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-after.txt
+          m getent group wallforge-admin wallforge-viewer > upgrade-groups-after.txt
           diff -u upgrade-cert-before.txt upgrade-cert-after.txt
+          diff -u upgrade-groups-before.txt upgrade-groups-after.txt
+          m dpkg-query -W -f='${Version}\n' ufw | tee qualified-ufw-version.txt
+          test "$(cat qualified-ufw-version.txt)" = "$WF_EXPECT_UFW_VERSION"
           m sudo systemctl is-active wallforge-api
           m sudo systemctl is-enabled wallforge-api
           m sudo systemctl show wallforge-api -p User -p ExecMainPID
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
-          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"] == "0.3.14" and v["channel"]=="local-candidate"'
+          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"] == "0.3.15" and v["channel"]=="local-candidate"'
+          if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
+            m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py reinstall | tee -a jammy-service-security.txt
+          fi
           m sudo apt-get install -y --no-install-recommends python3
           m sudo bash -c 'useradd -m -s /bin/bash wf-native-admin; useradd -m -s /bin/bash wf-native-viewer; usermod -aG wallforge-admin wf-native-admin; usermod -aG wallforge-viewer wf-native-viewer'
           m sudo python3 - <<'PY'
-          import json, ssl, secrets, subprocess, urllib.request, urllib.error, http.cookiejar
+          import json, pathlib, ssl, secrets, subprocess, urllib.request, urllib.error, http.cookiejar
           # Disposable guest accounts only; passwords are generated inside the guest.
           base = 'https://127.0.0.1:5443'
           tls = ssl.create_default_context(cafile='/opt/wallforge/tls/localhost.crt')
@@ -387,6 +492,10 @@ jobs:
               status, body = request(c, '/api/auth/csrf')
               assert status == 200
               token = json.loads(body)['token']
+              if role == 'admin' and 'VERSION_ID="22.04"' in pathlib.Path('/etc/os-release').read_text().splitlines():
+                  assert request(c, '/api/auth/login', {'userName':user,'password':'wrong-'+password}, token)[0] == 401
+                  assert request(c, '/api/auth/me')[0] == 401
+                  print('PASS native Jammy wrong-password denial, no authenticated lease')
               status, body = request(c, '/api/auth/login', {'userName':user,'password':password}, token)
               assert status == 200, (role, status)
               status, body = request(c, '/api/auth/me')
@@ -403,6 +512,10 @@ jobs:
           m sudo bash /tmp/wf-bundle/install-ubuntu.sh
           m sudo sha256sum /opt/wallforge/tls/localhost.crt | tee cert-after.txt
           diff -u cert-before.txt cert-after.txt
+          if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
+            m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+            m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py role-reinstall | tee -a jammy-service-security.txt
+          fi
           sudo multipass transfer tests/e2e/safe-apply-native.py wf-native:/var/tmp/safe-apply-native.py
           sudo multipass transfer tests/e2e/ufw-native-protocol-format.py wf-native:/var/tmp/ufw-native-protocol-format.py
           m sudo systemctl is-active wallforge-agent.service wallforge-recovery.timer
@@ -977,8 +1090,22 @@ jobs:
           m sudo test ! -e /var/tmp/wf-p2b-browser-gate
           m sudo test ! -e /var/tmp/wf-p2c-browser-gate
           for phase in db-nss qualified untrusted pending; do m sudo test ! -e "/var/tmp/wf-a1-browser-gate-$phase"; done
+          if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
+            # Jammy clears /tmp on reboot; preserve only the exact packaged
+            # test script in a root-private persistent disposable fixture.
+            jammy_probe_sha=$(tar -xOzf bundle/wallforge-v0.3.15-linux-x64.tar.gz ./jammy-service-security.py | sha256sum | cut -d' ' -f1)
+            [[ "$jammy_probe_sha" =~ ^[0-9a-f]{64}$ ]]
+            test "$(m sudo sha256sum /tmp/wf-bundle/jammy-service-security.py | cut -d' ' -f1)" = "$jammy_probe_sha"
+            m sudo bash -ec 'test ! -e /var/tmp/wf-jammy-service-security; test ! -L /var/tmp/wf-jammy-service-security; install -d -o root -g root -m 0700 /var/tmp/wf-jammy-service-security; install -o root -g root -m 0600 /tmp/wf-bundle/jammy-service-security.py /var/tmp/wf-jammy-service-security/probe.py'
+            verify_jammy_probe() {
+              m sudo bash -ec 'd=/var/tmp/wf-jammy-service-security; p="$d/probe.py"; test -d "$d"; test ! -L "$d"; test -f "$p"; test ! -L "$p"; test "$(stat -c "%u:%g:%a" "$d")" = 0:0:700; test "$(stat -c "%u:%g:%a" "$p")" = 0:0:600; test "$(sha256sum "$p" | cut -d" " -f1)" = "$1"' _ "$jammy_probe_sha"
+            }
+            verify_jammy_probe
+            printf '%s  %s\n' "$jammy_probe_sha" 'packaged Jammy security probe verified before reboot' > jammy-service-security-sha256.txt
+          fi
           m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
-          sudo multipass restart wf-native
+          # Schedule exactly one actual guest reboot; avoid losing the SSH exit status while acknowledging the request.
+          m sudo systemd-run --on-active=5s --unit=wf-ci-reboot /usr/bin/systemctl reboot
           ready=0
           for i in $(seq 1 30); do
             if boot=$(timeout 20s sudo multipass exec wf-native -- cat /proc/sys/kernel/random/boot_id) && [ -n "$boot" ] && [ "$boot" != "$(cat boot-before.txt)" ]; then printf '%s\n' "$boot" > boot-after.txt; ready=1; break; fi
@@ -987,6 +1114,13 @@ jobs:
           test "$ready" = 1
           m sudo systemctl is-active wallforge-api
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
+            verify_jammy_probe
+            printf '%s  %s\n' "$jammy_probe_sha" 'same Jammy security probe verified after reboot' >> jammy-service-security-sha256.txt
+            m sudo python3 -I /var/tmp/wf-jammy-service-security/probe.py post-reboot | tee -a jammy-service-security.txt
+            m sudo rm -- /var/tmp/wf-jammy-service-security/probe.py
+            m sudo rmdir -- /var/tmp/wf-jammy-service-security
+          fi
           m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py post-reboot | tee -a safe-apply-native-results.txt
           # Native browser uses a private, source-restricted temporary relay in this disposable VM only.
           guest_ip=$(sudo multipass info wf-native --format json | jq -r '.info["wf-native"].ipv4[0]')
@@ -1048,10 +1182,18 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-ubuntu-evidence
+          name: native-ubuntu-evidence-${{ matrix.ubuntu }}
           path: |
             upgrade-cert-before.txt
             upgrade-cert-after.txt
+            upgrade-groups-before.txt
+            upgrade-groups-after.txt
+            qualified-ufw-version.txt
+            jammy-service-security.txt
+            jammy-service-security-sha256.txt
+            old-installer-before.txt
+            old-installer-after.txt
+            old-installer-refusal.txt
             cert-before.txt
             cert-after.txt
             boot-before.txt

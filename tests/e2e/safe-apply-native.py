@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import secrets
+import shlex
 import ssl
 import socket
 import statistics
@@ -30,6 +31,36 @@ def system(*args,check=True,**kw):
 
 
 def evidence(label):print('PASS '+label,flush=True)
+
+
+def udp_fixture_ready(process,label):
+    # The same single five-second readiness gate; if it fails, preserve
+    # only bounded already-readable child diagnostics, without retrying.
+    import select
+    ready,_,_=select.select([process.stdout],[],[],5)
+    line=process.stdout.readline().strip() if ready else ''
+    if ready and line=='ready':return
+    stderr=''
+    if process.stderr is not None and select.select([process.stderr],[],[],0)[0]:
+        stderr=os.read(process.stderr.fileno(),1024).decode('utf-8','replace')
+    raise AssertionError((label,'UDP fixture not ready',bool(ready),process.poll(),line[:128],stderr))
+
+
+def expected_ufw_version():
+    # Independent test oracle: exact signed distribution package identities,
+    # never select an expectation from the API or installed agent's allowlist.
+    release={}
+    for line in pathlib.Path('/etc/os-release').read_text().splitlines():
+        key,sep,value=line.partition('=')
+        if sep and key in ('ID','VERSION_ID'):
+            assert key not in release
+            words=shlex.split(value);assert len(words)==1
+            release[key]=words[0]
+    assert release.get('ID')=='ubuntu'
+    expected={'22.04':'0.36.1-4ubuntu0.1','24.04':'0.36.2-6'}[release['VERSION_ID']]
+    observed=system('/usr/bin/dpkg-query','-W','-f=${Status}\n${Version}\n${Architecture}\n','ufw').stdout.splitlines()
+    assert observed==['install ok installed',expected,'all'],(release,observed)
+    return expected
 
 
 def snapshot():return [hashlib.sha256(p.read_bytes()).hexdigest() for p in RULEFILES]
@@ -226,7 +257,7 @@ def status_details_acceptance(admin,viewer,baseline):
     Client().call(route,status=401);viewer.call(route,status=403)
     admin.call(route+'?report=raw&chain=INPUT',status=400)
     details=admin.call(route)
-    assert details['readOnly'] and not details['manageable'] and details['observedUfwVersion']=='0.36.2-6'
+    assert details['readOnly'] and not details['manageable'] and details['observedUfwVersion']==expected_ufw_version()
     assert details['configurationStatus']=='known' and details['observedManagedStatus']=='active' and details['agreement']=='matches',details
     assert details['effectivePolicy']=='not-inspected' and details['issues']==[]
     assert details['configuration']==dict(enabled=True,ipv6=True,logging='low',incoming='deny',outgoing='allow',routed='deny',application='skip',manageBuiltins=False),details
@@ -256,7 +287,7 @@ def framework_provenance_acceptance(admin,viewer,baseline):
     with admin.opener.open(BASE+route,timeout=20) as response:
         assert response.status==200 and response.headers.get('Cache-Control')=='no-store'
         raw=response.read(32769);assert len(raw)<32768;result=json.loads(raw)
-    assert result['available'] and result['readOnly'] and not result['manageable'] and result['scope']=='native-host' and result['observedUfwVersion']=='0.36.2-6'
+    assert result['available'] and result['readOnly'] and not result['manageable'] and result['scope']=='native-host' and result['observedUfwVersion']==expected_ufw_version()
     assert result['effectiveState']=='not-inspected' and result['capabilities']==dict(frameworkWrite=False,icmpWrite=False,sctpWrite=False) and result['issues']==[]
     assert [f['status'] for f in result['files']]==['verified-stock']*4 and [len(f['rows']) for f in result['files']]==[24,65,7,6]
     rows=[r for f in result['files'] for r in f['rows']];assert len({r['stockId'] for r in rows})==102
@@ -342,7 +373,7 @@ def application_profiles_acceptance(admin,viewer,baseline):
         assert count==1
         return raw
     initial=admin.call(route)
-    assert initial['readOnly'] and not initial['manageable'] and initial['observedUfwVersion']=='0.36.2-6'
+    assert initial['readOnly'] and not initial['manageable'] and initial['observedUfwVersion']==expected_ufw_version()
     viewer.call(route,status=403);Client().call(route,status=401)
     admin.call(route+'?name=all&path=/etc/shadow',status=400)
     files={
@@ -602,7 +633,7 @@ def single_profile_rule_acceptance(admin,baseline,admin_password):
         if proto=='tcp':assert probe(f,port)==expected,(f,proto,port,expected)
         else:
             addr='198.18.0.1' if f==4 else '2001:db8:31::1'
-            result=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(socket.AF_INET if f==4 else socket.AF_INET6),addr,str(port),check=False)
+            result=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(int(socket.AF_INET if f==4 else socket.AF_INET6)),addr,str(port),check=False)
             if result.returncode:assert 'TimeoutError' in result.stderr or 'ConnectionRefusedError' in result.stderr,(result.returncode,result.stderr)
             assert (result.returncode==0)==expected,(f,proto,port,expected,result.stderr)
     try:
@@ -610,8 +641,8 @@ def single_profile_rule_acceptance(admin,baseline,admin_password):
         edited,count=re.subn(rb'(?m)^[ \t]*services[ \t]*:[^\r\n]*',b'services: files',original_nss);assert count==1;nss.write_bytes(edited)
         for f,addr in ((4,'198.18.0.1'),(6,'2001:db8:31::1')):
             for port in (18080,18081):
-                server=subprocess.Popen(['python3','-u','-c',udp_server,str(socket.AF_INET if f==4 else socket.AF_INET6),addr,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(server)
-                ready,_,_=select.select([server.stdout],[],[],5);assert ready and server.stdout.readline().strip()=='ready'
+                server=subprocess.Popen(['python3','-u','-c',udp_server,str(int(socket.AF_INET if f==4 else socket.AF_INET6)),addr,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(server)
+                udp_fixture_ready(server,'A2 UDP fixture readiness')
         caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']['applicationProfileSelectors']
         print(json.dumps(dict(profileRuleDiscovery=caps,stockLive=observe_route_stock_live())),flush=True)
         assert caps['available'] and caps['catalogSha256']==admin.call(route)['catalogSha256'],caps
@@ -832,8 +863,23 @@ def single_profile_rule_acceptance(admin,baseline,admin_password):
 def expanded_protocol_acceptance(admin,baseline):
     # Only disposable isolated native fixture. No framework/profile/global policy changes.
     caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
-    assert caps['expandedAvailable'] and caps['observedUfwVersion']=='0.36.2-6'
-    assert next(x for x in caps['protocols'] if x['protocol']=='ipv6')['families']==[4]
+    expected_version=expected_ufw_version()
+    assert caps['expandedAvailable'] and caps['observedUfwVersion']==expected_version
+    assert caps['qualifiedUfwVersion']==expected_version
+    portless=('ipv6','esp','ah','igmp','gre','vrrp')
+    supported=portless if expected_version=='0.36.2-6' else portless[:-1]
+    assert caps['protocols']==[
+        dict(protocol=proto,families=[4,6],selector='destination-single-or-range',available=True)
+        for proto in ('tcp','udp')]+[
+        dict(protocol='any',families=[4,6],selector='destination-single-tcp-udp',available=True)]+[
+        dict(protocol=proto,families=[4] if proto in ('ipv6','igmp') else [4,6],
+             selector='portless',available=proto in supported) for proto in portless]
+    if expected_version=='0.36.1-4ubuntu0.1':
+        before=status_details_native_state()
+        for family in (4,6):
+            admin.preview(dict(rule(family=family),protocol='vrrp',portStart=None,portEnd=None),status=409)
+        assert status_details_native_state()==before and snapshot()==baseline and not JOURNAL.exists() and not DISABLED.exists()
+        evidence('Jammy VRRP unavailable on both families and actual previews rejected before any file, live chain, module or pending change')
     for proto in ('any','tcp','udp'):
         admin.preview(dict(rule(),protocol=proto,portStart=None,portEnd=None),status=409)
     for r in (dict(rule(),protocol='any',portEnd=18082),dict(rule(22),protocol='any'),
@@ -873,13 +919,12 @@ while True:
     try:
         for f,af,ip in peers:
             for port in (18080,18081):
-                proc=subprocess.Popen(['python3','-u','-c',server,str(af),ip,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                proc=subprocess.Popen(['python3','-u','-c',server,str(int(af)),ip,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                 servers.append(proc)
-                ready,_,_=select.select([proc.stdout],[],[],5)
-                assert ready and proc.stdout.readline().strip()=='ready','UDP fixture failed to become ready within 5 seconds'
+                udp_fixture_ready(proc,'P0 UDP fixture readiness')
         def udp(f,port=18080):
             af,ip=next((af,ip) for x,af,ip in peers if x==f)
-            return system('ip','netns','exec','wf-peer','python3','-c',client,str(af),ip,str(port),check=False).returncode==0
+            return system('ip','netns','exec','wf-peer','python3','-c',client,str(int(af)),ip,str(port),check=False).returncode==0
         for f,af,ip in peers:
             assert not udp(f) and not probe(f)
             r=dict(rule(family=f),protocol='any')
@@ -908,7 +953,7 @@ while True:
         for proc in servers:proc.terminate();proc.wait(timeout=10)
     # Every portless native protocol across its supported address families.
     # Inspect actual kernel chains, not fabricated packet effects for tunnel/control protocols.
-    for proto in ('ipv6','esp','ah','igmp','gre','vrrp'):
+    for proto in supported:
         for family in ((4,) if proto in ('ipv6','igmp') else (4,6)):
             r=dict(rule(family=family),protocol=proto,portStart=None,portEnd=None)
             cid=begin(admin,r);kernel(r,proto,True)
@@ -988,7 +1033,7 @@ assert s.recv(64)==b'wf-typed-ports'
         if proto=='tcp':
             url=f'http://{host if f==4 else "["+host+"]"}:{dst}/'
             args=['curl','--noproxy','*','--max-time','2','--interface',peer,'--local-port',str(src),'-fsS',url]
-        else:args=['python3','-c',udp_client,str(af),peer,str(src),host,str(dst)]
+        else:args=['python3','-c',udp_client,str(int(af)),peer,str(src),host,str(dst)]
         result=system('ip','netns','exec','wf-peer',*args,check=False)
         # Bind/interface errors are fixture failures, not firewall denial.
         if result.returncode:
@@ -1016,10 +1061,9 @@ assert s.recv(64)==b'wf-typed-ports'
     try:
         for f,af,host,peer in peers:
             for port in (18080,18081,18082):
-                proc=subprocess.Popen(['python3','-u','-c',udp_server,str(af),host,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                proc=subprocess.Popen(['python3','-u','-c',udp_server,str(int(af)),host,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                 servers.append(proc)
-                ready,_,_=select.select([proc.stdout],[],[],5)
-                assert ready and proc.stdout.readline().strip()=='ready','UDP typed fixture not ready'
+                udp_fixture_ready(proc,'typed UDP fixture readiness')
         for f,af,host,peer in peers:
             for proto in ('tcp','udp'):
                 r=typed(f,proto)
@@ -1122,7 +1166,7 @@ assert s.recv(64)==b'wf-direction'
         if proto=='tcp':
             url=f'http://{target if f==4 else "["+target+"]"}:{dst}/'
             args=['curl','--noproxy','*','--max-time','2','--interface',local,'--local-port',str(src),'-fsS',url]
-        else:args=['python3','-c',udp_client,str(af),local,str(src),target,str(dst)]
+        else:args=['python3','-c',udp_client,str(int(af)),local,str(src),target,str(dst)]
         result=system(*prefix,*args,check=False)
         if result.returncode:
             assert not any(token in result.stderr.lower() for token in ('bind failed','failed to bind','could not bind','address already in use')),(f,proto,src,dst,result.returncode,result.stderr)
@@ -1187,13 +1231,11 @@ assert s.recv(64)==b'wf-direction'
                 proc=subprocess.Popen(['ip','netns','exec','wf-peer','python3','-m','http.server',str(port),'--bind',peer],
                                       stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
                 servers.append(proc)
-                udp=subprocess.Popen(['ip','netns','exec','wf-peer','python3','-u','-c',udp_server,str(af),peer,str(port)],
+                udp=subprocess.Popen(['ip','netns','exec','wf-peer','python3','-u','-c',udp_server,str(int(af)),peer,str(port)],
                                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-                servers.append(udp);ready,_,_=select.select([udp.stdout],[],[],5)
-                assert ready and udp.stdout.readline().strip()=='ready','peer UDP fixture readiness'
-            udp=subprocess.Popen(['python3','-u','-c',udp_server,str(af),host,'18080'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-            servers.append(udp);ready,_,_=select.select([udp.stdout],[],[],5)
-            assert ready and udp.stdout.readline().strip()=='ready','host UDP fixture readiness'
+                servers.append(udp);udp_fixture_ready(udp,'peer UDP fixture readiness')
+            udp=subprocess.Popen(['python3','-u','-c',udp_server,str(int(af)),host,'18080'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            servers.append(udp);udp_fixture_ready(udp,'host UDP fixture readiness')
         time.sleep(1)
         for f,af,host,peer in peers:
             for proto in ('tcp','udp'):
@@ -1372,7 +1414,7 @@ assert s.recv(64)==b'wf-route'
         if proto=='tcp':
             url=f'http://{destination if f==4 else "["+destination+"]"}:{dst}/'
             args=['curl','--noproxy','*','--max-time','2','--interface',source,'--local-port',str(src),'-fsS',url]
-        else:args=['python3','-c',udp_client,str(af),source,str(src),destination,str(dst)]
+        else:args=['python3','-c',udp_client,str(int(af)),source,str(src),destination,str(dst)]
         result=system('ip','netns','exec',srcns,*args,check=False)
         if result.returncode:
             assert not any(token in result.stderr.lower() for token in ('bind failed','failed to bind','could not bind','address already in use')),(f,proto,src,dst,result.returncode,result.stderr)
@@ -1428,10 +1470,9 @@ assert s.recv(64)==b'wf-route'
             for port in (18200,18201,18202):
                 proc=subprocess.Popen(['ip','netns','exec',dstns,'python3','-m','http.server',str(port),'--bind',destination],
                                       stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True);servers.append(proc)
-                udp=subprocess.Popen(['ip','netns','exec',dstns,'python3','-u','-c',udp_server,str(af),destination,str(port)],
+                udp=subprocess.Popen(['ip','netns','exec',dstns,'python3','-u','-c',udp_server,str(int(af)),destination,str(port)],
                                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(udp)
-                ready,_,_=select.select([udp.stdout],[],[],5)
-                assert ready and udp.stdout.readline().strip()=='ready','routed UDP fixture readiness'
+                udp_fixture_ready(udp,'routed UDP fixture readiness')
         assert [system('ip','-4','route','show','default').stdout,system('ip','-6','route','show','default').stdout]==default_routes
         time.sleep(1)
         caps=admin.call('/api/host/firewall/rules')['ruleCapabilities']
@@ -1858,10 +1899,9 @@ while True:
     try:
         assert snapshot()==baseline and not JOURNAL.exists() and not DISABLED.exists()
         for af,host in ((socket.AF_INET,'198.18.0.1'),(socket.AF_INET6,'2001:db8:31::1')):
-            proc=subprocess.Popen(['python3','-u','-c',udp_server,str(af),host],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            proc=subprocess.Popen(['python3','-u','-c',udp_server,str(int(af)),host],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             servers.append(proc)
-            ready,_,_=select.select([proc.stdout],[],[],5)
-            assert ready and proc.stdout.readline().strip()=='ready'
+            udp_fixture_ready(proc,'P2C UDP fixture readiness')
         # TCP listeners are owned by the earlier established peer() fixture.
         ready_tmp=browser_gate/'ready.tmp';ready_tmp.write_text('READY\n');ready_tmp.replace(ready_file)
         wait_for(done_file.is_file,600) # coordination only; 90s rollback and session clocks unchanged
@@ -2011,14 +2051,13 @@ assert s.recvfrom(1024)[0]==b'annotation-fixture'
                 port=18080
                 def packet():
                     if proto=='tcp':return probe(f,port)
-                    x=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(af),host,str(port),check=False)
+                    x=system('ip','netns','exec','wf-peer','python3','-c',udp_client,str(int(af)),host,str(port),check=False)
                     assert x.returncode==0 or ('TimeoutError' in x.stderr or 'ConnectionRefusedError' in x.stderr),x.stderr
                     return x.returncode==0
                 if proto=='udp':
-                    proc=subprocess.Popen(['python3','-u','-c',udp_server,str(af),host,str(port)],
+                    proc=subprocess.Popen(['python3','-u','-c',udp_server,str(int(af)),host,str(port)],
                                           stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);servers.append(proc)
-                    ready,_,_=select.select([proc.stdout],[],[],5)
-                    assert ready and proc.stdout.readline().strip()=='ready'
+                    udp_fixture_ready(proc,'native probe UDP fixture readiness')
                 assert not packet()
                 r=dict(rule(port,f),protocol=proto,logMode='log',comment='Rule 42 - سلام')
                 cid=begin(admin,r);assert packet() and log_packets(f,'input')>0
@@ -2446,4 +2485,5 @@ def performance():
 if __name__=='__main__':
     ap=argparse.ArgumentParser();ap.add_argument('stage',choices=['apply','post-reboot','performance']);stage=ap.parse_args().stage
     assert os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and os.geteuid()==0 and socket.gethostname()=='wf-native' and system('systemd-detect-virt',check=False).returncode==0, 'Disposable CI Multipass guest only.'
+    evidence('exact installed distro UFW dpkg identity '+expected_ufw_version())
     {'apply':setup_and_validate,'post-reboot':post_reboot,'performance':performance}[stage]()

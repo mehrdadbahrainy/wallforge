@@ -128,6 +128,11 @@ class CatalogueTests(unittest.TestCase):
             uncertain=a.profile_catalogue(backend)
             self.assertFalse(uncertain['available']);self.assertFalse(uncertain['items'][0]['available'])
             self.assertIn('catalogue-unqualified',uncertain['items'][0]['reasons']);self.assertIsNone(uncertain['catalogSha256'])
+        backend.rule_version.return_value=a.JAMMY_UFW_VERSION
+        with mock.patch.object(a,'profile_directory_snapshot',return_value=(files,[])),mock.patch.object(a,'observe_profile_services',return_value=((frozenset({'www'}),'a'*64),None)):
+            jammy=a.profile_catalogue(backend);self.assertTrue(jammy['available']);self.assertEqual(jammy['qualifiedUfwVersion'],a.JAMMY_UFW_VERSION);self.assertEqual(jammy['observedUfwVersion'],a.JAMMY_UFW_VERSION);self.assertNotEqual(jammy['catalogSha256'],result['catalogSha256'])
+        with mock.patch.object(a,'profile_directory_snapshot',return_value=(files,[])),mock.patch.object(a,'observe_profile_services',return_value=((frozenset({'www'}),'a'*64),None)),mock.patch.object(backend,'rule_version',side_effect=[a.JAMMY_UFW_VERSION,a.QUALIFIED_UFW_VERSION]):
+            changed=a.profile_catalogue(backend);self.assertFalse(changed['available']);self.assertEqual(changed['items'],[]);self.assertIsNone(changed['catalogSha256'])
         backend.rule_version.return_value='0.36.2-7'
         with mock.patch.object(a,'profile_directory_snapshot',side_effect=AssertionError('must not inspect unqualified UFW')):
             self.assertEqual(a.profile_catalogue(backend)['issues'],['unqualified-ufw-version'])

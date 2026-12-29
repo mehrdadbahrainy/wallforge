@@ -11,8 +11,8 @@ from unittest import mock
 from test_safe_apply import a, Backend
 
 
-def records():
-    return (True,tuple((('dir',i),tuple((('file',i,j),slot[4]) for j,slot in enumerate(a.P5A_SLOTS))) for i in range(2)))
+def records(version=a.QUALIFIED_UFW_VERSION):
+    return (version,tuple((('dir',i),tuple((('file',i,j),slot[4]) for j,slot in enumerate(a.P5A_SLOTS))) for i in range(2)))
 
 
 def replace_record(observation,side,index,record):
@@ -48,6 +48,7 @@ class FrameworkProvenanceTests(unittest.TestCase):
         for slot in a.P5A_SLOTS:self.assertNotIn(slot[4],wire);self.assertNotIn(slot[3],wire)
         self.assertNotIn('/etc/',wire);self.assertNotIn('/usr/',wire)
         self.assertEqual(self.inventory(scope='isolated-container')['scope'],'isolated-container')
+        jammy=self.inventory(records(a.JAMMY_UFW_VERSION));self.assertTrue(jammy['available']);self.assertEqual(jammy['observedUfwVersion'],a.JAMMY_UFW_VERSION);self.assertEqual(jammy['files'],result['files'])
         with self.assertRaises(a.Rejected):a.p5a_framework_inventory('arbitrary')
         with mock.patch.object(a,'P5A_ROW_LIMIT',101),self.assertRaises(a.Rejected):self.inventory()
         with mock.patch.object(a,'P5A_RESPONSE_LIMIT',64),self.assertRaises(a.Rejected):self.inventory()
@@ -63,9 +64,10 @@ class FrameworkProvenanceTests(unittest.TestCase):
 
     def test_drift_version_or_cross_file_metadata_fail_closed(self):
         for second in (replace_record(records(),0,0,(('same-bytes-new-inode',),a.P5A_SLOTS[0][4])),replace_record(records(),1,3,None),
-                       (False,records()[1]),(True,(('new-dir',records()[1][0][1]),records()[1][1]))):
+                       (False,records()[1]),(a.QUALIFIED_UFW_VERSION,(('new-dir',records()[1][0][1]),records()[1][1]))):
             with self.subTest(second=second):
                 result=self.inventory(second=second);self.no_rows(result);self.assertEqual(result['issues'],['framework-observation-unstable']);self.assertIsNone(result['observedUfwVersion']);self.assertTrue(all(x['status']=='unavailable' for x in result['files']))
+        raced=self.inventory(records(a.QUALIFIED_UFW_VERSION),records(a.JAMMY_UFW_VERSION));self.no_rows(raced);self.assertEqual(raced['issues'],['framework-observation-unstable']);self.assertIsNone(raced['observedUfwVersion'])
         for version in (False,None):
             result=self.inventory(first=(version,records()[1]));self.no_rows(result);self.assertIsNone(result['observedUfwVersion'])
             self.assertEqual(result['issues'],['ufw-version-unavailable' if version is None else 'unqualified-ufw-version'])
@@ -80,7 +82,9 @@ class FrameworkProvenanceTests(unittest.TestCase):
             self.assertTrue(result['available']);self.assertEqual(paths,list(a.P5A_DIRECTORIES)*2)
             self.assertEqual(reads,[s[3] for s in a.P5A_SLOTS]*4)
             self.assertEqual(command.call_args_list,[mock.call(a.P5A_VERSION_ARGV,128,2)]*2)
-        for output in ('0.36.2-6','deinstall ok config-files\n0.36.2-6\nall\n','install ok installed\n0.36.2-6\nunknown\n',a.P5A_VERSION_OUTPUT+'raw'):
+        for version,output in ((a.QUALIFIED_UFW_VERSION,a.P5A_VERSION_OUTPUT),(a.JAMMY_UFW_VERSION,'install ok installed\n0.36.1-4ubuntu0.1\nall\n')):
+            with mock.patch.object(a,'_d1_capture_process',return_value=output):self.assertEqual(a.p5a_version(),version)
+        for output in ('0.36.2-6','deinstall ok config-files\n0.36.2-6\nall\n','install ok installed\n0.36.2-6\nunknown\n',a.P5A_VERSION_OUTPUT+'raw','install ok installed\n0.36.1-4build1\nall\n','install ok installed\n0.36.1-4ubuntu0.2\nall\n'):
             with mock.patch.object(a,'_d1_capture_process',return_value=output):self.assertFalse(a.p5a_version())
 
     def test_per_file_and_aggregate_reservation_no_read_on_bad_metadata(self):

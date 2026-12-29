@@ -1,3 +1,4 @@
+import {QualifiedUfwVersion,isQualifiedUfwVersion} from './ufw-qualified-versions';
 export type Policy='allow'|'deny'|'reject';
 export type Status='active'|'inactive'|'unknown';
 export interface Configuration {enabled:boolean;ipv6:boolean;logging:'off'|'low'|'medium'|'high'|'full';incoming:Policy;outgoing:Policy;routed:Policy;application:Policy|'skip';manageBuiltins:boolean}
@@ -10,7 +11,7 @@ export const statusIssues={
  'pending-change-observation-deferred':'Pending change: managed status observation deferred to protect independent rollback.'
 } as const;
 type Issue=keyof typeof statusIssues;
-export interface StatusDetails {readOnly:true;manageable:false;observedUfwVersion:'0.36.2-6'|null;configuration:Configuration|null;configurationStatus:'known'|'unavailable';observedManagedStatus:Status;agreement:'matches'|'mismatch'|'unknown';effectivePolicy:'not-inspected';observationSource:'ufw-status-numbered-chain-presence';issues:Issue[]}
+export interface StatusDetails {readOnly:true;manageable:false;observedUfwVersion:QualifiedUfwVersion|null;configuration:Configuration|null;configurationStatus:'known'|'unavailable';observedManagedStatus:Status;agreement:'matches'|'mismatch'|'unknown';effectivePolicy:'not-inspected';observationSource:'ufw-status-numbered-chain-presence';issues:Issue[]}
 function exact(v:unknown,keys:string[]):v is Record<string,unknown>{return !!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));}
 function choice<T>(v:unknown,allowed:T[]):v is T{return allowed.includes(v as T);}
 function validConfiguration(v:unknown):v is Configuration{
@@ -21,9 +22,9 @@ export function validStatusDetails(v:unknown):v is StatusDetails{
  const issue=v['issues'][0];
  if(v['configurationStatus']==='unavailable'){
   if(v['configuration']!==null||v['observedManagedStatus']!=='unknown'||v['agreement']!=='unknown')return false;
-  return issue==='configuration-unavailable'?v['observedUfwVersion']==='0.36.2-6':choice(issue,['unqualified-ufw-version','ufw-version-unavailable','configuration-or-version-changed'])&&v['observedUfwVersion']===null;
+  return issue==='configuration-unavailable'?isQualifiedUfwVersion(v['observedUfwVersion']):choice(issue,['unqualified-ufw-version','ufw-version-unavailable','configuration-or-version-changed'])&&v['observedUfwVersion']===null;
  }
- if(v['configurationStatus']!=='known'||v['observedUfwVersion']!=='0.36.2-6'||!validConfiguration(v['configuration']))return false;
+ if(v['configurationStatus']!=='known'||!isQualifiedUfwVersion(v['observedUfwVersion'])||!validConfiguration(v['configuration']))return false;
  if(v['observedManagedStatus']==='unknown')return v['agreement']==='unknown'&&choice(issue,['managed-status-unavailable','pending-change-observation-deferred']);
  return choice(v['observedManagedStatus'],['active','inactive'])&&v['issues'].length===0&&v['agreement']===((v['observedManagedStatus']==='active')===v['configuration'].enabled?'matches':'mismatch');
 }

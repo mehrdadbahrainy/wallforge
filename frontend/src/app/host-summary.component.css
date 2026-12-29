@@ -1,3 +1,4 @@
+.section-title{font-size:1.05rem;font-weight:700;margin:0 0 12px}
 .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:20px}
 .tile small{display:block;color:var(--muted);font-weight:650;font-size:.82rem}
 .tile h2{font-size:clamp(1.5rem,2.25vw,1.95rem);font-weight:750;letter-spacing:-.02em;text-transform:capitalize;margin:10px 0 6px}

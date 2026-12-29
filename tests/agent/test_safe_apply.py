@@ -90,7 +90,7 @@ class Backend:
     def has_live_routed_rules(self):return self.live_extra or any(a.route_rule(r) for r in self.list)
     def require_no_live_routed_rules(self):return a.Backend.require_no_live_routed_rules(self)
     def verify_protocol(self,r):
-        if a.expanded_rule(r):a.require(self.rule_version()==a.QUALIFIED_UFW_VERSION,'Expanded protocol not qualified for installed UFW version.')
+        if a.expanded_rule(r):a.require(a.qualified_ufw_protocol(self.rule_version(),r['protocol']),'Expanded protocol not qualified for installed UFW version.')
     def validate_syntax(self,op,r,index,before):return None
     def apply(self,op,r,index,before):
         if op=='create':
@@ -160,6 +160,15 @@ class AuthoritativeTupleTests(unittest.TestCase):
         self.assertEqual(next(x for x in data['protocols'] if x['protocol']=='ipv6')['families'],[4])
         self.assertFalse(a.rule_capabilities('0.36.2-7')['expandedAvailable'])
         self.assertFalse(a.rule_capabilities(None)['expandedAvailable'])
+        jammy=a.rule_capabilities(a.JAMMY_UFW_VERSION)
+        self.assertEqual(jammy['qualifiedUfwVersion'],a.JAMMY_UFW_VERSION)
+        self.assertTrue(jammy['expandedAvailable']);self.assertEqual(len(jammy['protocols']),len(data['protocols']))
+        self.assertEqual([x['protocol'] for x in jammy['protocols'] if not x['available']],['vrrp'])
+        self.assertTrue(next(x for x in data['protocols'] if x['protocol']=='vrrp')['available'])
+        for unqualified in ('0.36.1-4build1','0.36.1-4ubuntu0.2','0.36.1-4ubuntu0.1-custom'):
+            result=a.rule_capabilities(unqualified)
+            self.assertEqual(result['qualifiedUfwVersion'],a.QUALIFIED_UFW_VERSION)
+            self.assertFalse(result['expandedAvailable'])
 
     def test_comments_application_and_duplicate_identity(self):
         one=['### tuple ### allow tcp 18080 0.0.0.0/0 any 0.0.0.0/0 in','-A ufw-user-input -p tcp --dport 18080 -j ACCEPT']
@@ -837,6 +846,29 @@ class SafeApplyTests(unittest.TestCase):
         orig=self.backend.entries
         with mock.patch.object(self.backend,'entries',side_effect=lambda snap,lines:[(4,None,['unknown',[]])]+orig(snap,lines)[1:]):
             with self.assertRaises(a.Rejected):self.preview(dict(rule(),protocol='esp',portStart=None,portEnd=None))
+    def test_jammy_exact_version_vrrp_fails_closed_before_mutation(self):
+        r=dict(rule(),protocol='vrrp',portStart=None,portEnd=None)
+        # A concrete Jammy capability can manage otherwise identical GRE,
+        # never the Noble-only VRRP protocol. Unknown/base versions stay closed.
+        with mock.patch.object(self.backend,'rule_version',return_value=a.JAMMY_UFW_VERSION):
+            with self.assertRaises(a.Rejected):self.preview(r)
+            self.preview(dict(r,protocol='gre'))
+        plan=self.preview(r)
+        with mock.patch.object(self.backend,'rule_version',return_value=a.JAMMY_UFW_VERSION):
+            with self.assertRaises(a.Rejected):self.change('apply',plan['changeId'])
+        self.assertEqual(self.backend.list,[rule(22)]);self.assertFalse(self.agent.pending())
+        cid,_=self.apply(r);self.change('confirm',cid)
+        with mock.patch.object(self.backend,'rule_version',return_value=a.JAMMY_UFW_VERSION):
+            table=self.agent.rule_inventory();row=next(x for x in table['rules'] if x['rule']==r)
+            self.assertFalse(row['manageable'])
+            for operation,replacement in (('update',dict(r,action='deny')),('delete',None),('rule-disable',None)):
+                with self.assertRaises(a.Rejected):self.agent.preview('alice',dict(operation=operation,index=row['position'],rule=replacement,snapshot=table['snapshot'],identity=row['identity']))
+        original=a.Backend()
+        with mock.patch.object(original,'rule_version',return_value=a.JAMMY_UFW_VERSION),mock.patch.object(a,'run_fixed',side_effect=AssertionError('must not mutate UFW')):
+            with self.assertRaises(a.Rejected):original.apply('create',r,None,[])
+            with self.assertRaises(a.Rejected):original.apply('update',r,1,[])
+        self.assertIn(r,self.backend.list);self.assertFalse(self.agent.pending())
+
     def test_portless_lifecycle_and_overlap(self):
         r=dict(rule(),protocol='gre',portStart=None,portEnd=None)
         cid,_=self.apply(r);self.change('confirm',cid)

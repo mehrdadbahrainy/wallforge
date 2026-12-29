@@ -7,6 +7,7 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 Client,system,wait_for,evidence,snapshot,JOURNAL=(getattr(module,n) for n in ("Client","system","wait_for","evidence","snapshot","JOURNAL"))
 import socket
 assert os.geteuid()==0 and os.environ.get('WALLFORGE_DISPOSABLE_VM')=='1' and socket.gethostname()=='wf-native' and system('systemd-detect-virt',check=False).returncode==0 and pathlib.Path('/run/systemd/system').is_dir()
+evidence('exact installed distro UFW dpkg identity '+module.expected_ufw_version())
 admin=Client();viewer=Client()
 admin_password=admin.login('wf-service-admin','admin');viewer.login('wf-service-viewer','viewer')
 service='/api/host/services/'
@@ -63,6 +64,7 @@ p=admin.call(prefix+'preview',dict(operation='disable',index=None,rule=None));ad
 assert not JOURNAL.exists()
 conf_disabled=pathlib.Path('/etc/ufw/ufw.conf').read_bytes();inactive_files=snapshot();inactive_state=module.status_details_native_state()
 status_details=admin.call('/api/host/firewall/status-details')
+assert status_details['observedUfwVersion']==module.expected_ufw_version()
 assert status_details['configurationStatus']=='known' and status_details['configuration']['enabled'] is False
 assert status_details['observedManagedStatus']=='inactive' and status_details['agreement']=='matches' and status_details['effectivePolicy']=='not-inspected' and status_details['issues']==[]
 assert snapshot()==inactive_files and pathlib.Path('/etc/ufw/ufw.conf').read_bytes()==conf_disabled and module.status_details_native_state()==inactive_state and not JOURNAL.exists()
