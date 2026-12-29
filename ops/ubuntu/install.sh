@@ -81,8 +81,8 @@ if [[ "$VERSION_ID" == 22.04 ]]; then
     [[ -f /etc/systemd/system/wallforge-api.service && ! -L /etc/systemd/system/wallforge-api.service ]] || jammy_fail 'existing unit is not a regular file'
     read -r owner group mode <<< "$(stat -c '%u %g %a' /etc/systemd/system/wallforge-api.service)"
     [[ "$owner" == 0 && "$group" == 0 && $((8#$mode & 022)) == 0 ]] || jammy_fail 'existing unit is not root-controlled'
-    jammy_no_dropins
   fi
+  jammy_no_dropins
 fi
 if [[ -d /var/lib/wallforge-agent ]]; then
   [[ ! -e /var/lib/wallforge-agent/package-active.json ]] || { echo "A reviewed package transaction is queued or running; inspect its status before upgrading." >&2; exit 1; }

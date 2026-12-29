@@ -76,7 +76,15 @@ try {
    for(const protocol of ['any','gre']){
      const dialog=page.getByRole('dialog',{name:'Add rule',exact:true});
      await page.getByRole('button',{name:'Add rule',exact:true}).click();
-     assert.equal(await dialog.getByLabel('Protocol',{exact:true}).locator('option[value="vrrp"]').count(),expectedUfwVersion==='0.36.2-6'?1:0);
+     // The lazy editor must actually render before asserting either presence or absence.
+     await dialog.waitFor({state:'visible'});
+     const protocolSelect=dialog.getByLabel('Protocol',{exact:true});
+     await protocolSelect.waitFor({state:'visible'});
+     await protocolSelect.locator('option[value="gre"]').waitFor({state:'attached'});
+     const renderedProtocols=await protocolSelect.locator('option').evaluateAll(options=>options.map(option=>option.value));
+     const expectedProtocols=discovered.ruleCapabilities.protocols.filter(p=>p.available&&p.families.includes(4)).map(p=>p.protocol);
+     assert.deepEqual(renderedProtocols,expectedProtocols,'Rendered expanded IPv4 protocol options match authoritative capability');
+     assert.equal(await protocolSelect.locator('option[value="vrrp"]').count(),expectedUfwVersion==='0.36.2-6'?1:0);
      await dialog.getByLabel('Protocol',{exact:true}).selectOption(protocol);
      await dialog.getByLabel('Source IP/CIDR').fill('192.0.2.0/24');
      await dialog.getByLabel('Destination IP/CIDR').fill('198.51.100.0/24');
