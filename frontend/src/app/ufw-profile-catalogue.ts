@@ -1,6 +1,7 @@
 // A1 catalogue data is read-only and local to the current authenticated view.
 // No path/query/mutation API, no inference from numbered rules or profile names.
-import {validPortSet, selectorText, PortInterval, expectedQualifiedUfwVersion} from './firewall-rules-view';
+import {validPortSet, selectorText, PortInterval} from './firewall-rules-view';
+import {expectedQualifiedUfwVersion} from './ufw-qualified-versions';
 export interface ProfileComponent {protocol:'tcp'|'udp';ports:PortInterval[];implicitProtocol:boolean;}
 export interface ProfileRow {name:string;title:string|null;description:string|null;declaredPorts:string|null;numericExpansion:ProfileComponent[]|null;sourceFile:string;sourceSha256:string;definitionSha256:string;reasons:string[];available:boolean;readOnly:true;manageable:false;activeRuleStatus:'not-inspected';}
 export interface ProfileCatalogue {readOnly:true;manageable:false;qualifiedUfwVersion:string;observedUfwVersion:string|null;available:boolean;catalogSha256:string|null;serviceSourceSha256:string|null;protectedPorts:number[];items:ProfileRow[];issues:string[];}

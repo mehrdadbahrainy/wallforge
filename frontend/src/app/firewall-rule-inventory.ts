@@ -1,5 +1,6 @@
 // Loaded only for authoritative inventory reads; pending recovery stays synchronous/eager.
-import { RuleCapabilities, RuleSnapshot, NativeProtocol, nativeProtocols, qualifiedVersion, isQualifiedUfwVersion, expectedQualifiedUfwVersion, ipv4Only, selector, validNormalizedRule, editableRule, portless, hasPortSets, selectorText, validInterface, ruleDirection, ruleInterface, LifecycleReview, validBindings, FirewallRule, sameRule, validRouteLink, routeFamily, hasAnnotations, annotationFields, hasProfile, profileReview } from './firewall-rules-view';
+import { RuleCapabilities, RuleSnapshot, NativeProtocol, nativeProtocols, ipv4Only, selector, validNormalizedRule, editableRule, portless, hasPortSets, selectorText, validInterface, ruleDirection, ruleInterface, LifecycleReview, validBindings, FirewallRule, sameRule, validRouteLink, routeFamily, hasAnnotations, annotationFields, hasProfile, profileReview } from './firewall-rules-view';
+import {qualifiedVersion,isQualifiedUfwVersion,expectedQualifiedUfwVersion} from './ufw-qualified-versions';
 export function validCapabilities(v:unknown):v is RuleCapabilities{
   if(!v||typeof v!=='object')return false;
   const c=v as RuleCapabilities;

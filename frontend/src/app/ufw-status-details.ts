@@ -1,4 +1,4 @@
-import {QualifiedUfwVersion,isQualifiedUfwVersion} from './firewall-rules-view';
+import {QualifiedUfwVersion,isQualifiedUfwVersion} from './ufw-qualified-versions';
 export type Policy='allow'|'deny'|'reject';
 export type Status='active'|'inactive'|'unknown';
 export interface Configuration {enabled:boolean;ipv6:boolean;logging:'off'|'low'|'medium'|'high'|'full';incoming:Policy;outgoing:Policy;routed:Policy;application:Policy|'skip';manageBuiltins:boolean}

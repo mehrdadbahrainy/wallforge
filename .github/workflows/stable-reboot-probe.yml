@@ -53,7 +53,8 @@ jobs:
           grep -F 'Status: active' before.txt
           grep -F '(v6)' before.txt
           m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
-          sudo multipass restart wf-reboot
+          # Schedule exactly one actual guest reboot; avoid losing the SSH exit status while acknowledging the request.
+          m sudo systemd-run --on-active=5s --unit=wf-ci-reboot /usr/bin/systemctl reboot
           sleep 30
           ready=0
           for i in $(seq 1 30); do

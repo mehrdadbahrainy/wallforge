@@ -257,6 +257,8 @@ jobs:
           path: bundle
       - name: Actual reviewed package worker on separate disposable native Ubuntu
         shell: bash
+        env:
+          WF_EXPECT_UBUNTU: ${{ matrix.ubuntu }}
         run: |
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
@@ -266,7 +268,7 @@ jobs:
             if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list >/dev/null; then break; fi
             sleep 5
           done
-          sudo multipass launch ${{ matrix.ubuntu }} --name wf-native --cpus 2 --memory 2G --disk 8G
+          sudo multipass launch "$WF_EXPECT_UBUNTU" --name wf-native --cpus 2 --memory 2G --disk 8G
           m() { sudo multipass exec wf-native -- "$@"; }
           collect() {
             rc=$?
@@ -279,7 +281,7 @@ jobs:
           }
           trap collect EXIT
           m cloud-init status --wait
-          m bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(uname -m)" = x86_64; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "${{ matrix.ubuntu }}"
+          m bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(uname -m)" = x86_64; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "$WF_EXPECT_UBUNTU"
           candidate=$(basename "$(find bundle -maxdepth 1 -name 'wallforge-v*-linux-x64.tar.gz' -print -quit)")
           test -n "$candidate"
           sudo multipass transfer "bundle/$candidate" wf-native:/tmp/wf-candidate.tar.gz
@@ -325,6 +327,7 @@ jobs:
           path: bundle
       - name: Install exact candidate on an isolated native Ubuntu VM
         env:
+          WF_EXPECT_UBUNTU: ${{ matrix.ubuntu }}
           WF_EXPECT_UFW_VERSION: ${{ matrix.ubuntu == '22.04' && '0.36.1-4ubuntu0.1' || '0.36.2-6' }}
         run: |
           set -euo pipefail
@@ -337,7 +340,7 @@ jobs:
             sleep 5
           done
           test "$ready" = 1
-          sudo multipass launch ${{ matrix.ubuntu }} --name wf-native --cpus 2 --memory 2G --disk 8G
+          sudo multipass launch "$WF_EXPECT_UBUNTU" --name wf-native --cpus 2 --memory 2G --disk 8G
           m() { sudo multipass exec wf-native -- "$@"; }
           collect_failure() {
             rc=$?
@@ -359,7 +362,7 @@ jobs:
           }
           trap collect_failure EXIT
           m cloud-init status --wait
-          m bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(uname -m)" = x86_64; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "${{ matrix.ubuntu }}"
+          m bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(uname -m)" = x86_64; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "$WF_EXPECT_UBUNTU"
           sudo multipass transfer bundle/wallforge-v0.3.15-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.15-linux-x64.tar.gz
           sudo multipass transfer bundle/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
           m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.3.15-linux-x64.tar.gz -C wf-bundle'
@@ -369,7 +372,7 @@ jobs:
           echo 'cb24b8e3fc802c3b069559e00523fcc7326d63791f314a98efcec7e400c47d07  old-v0.3.14.tar.gz' | sha256sum -c
           sudo multipass transfer old-v0.3.14.tar.gz wf-native:/tmp/old-v0.3.14.tar.gz
           m bash -ec 'mkdir -p /tmp/wf-old14 && tar -xzf /tmp/old-v0.3.14.tar.gz -C /tmp/wf-old14 && test "$(cat /tmp/wf-old14/SOURCE_COMMIT.txt)" = 19e6a80caa4ef56a1f2f1df7f77e14ec412585e6 && test "$(cat /tmp/wf-old14/VERSION.txt)" = 0.3.14'
-          if [[ '${{ matrix.ubuntu }}' == 24.04 ]]; then
+          if [[ "$WF_EXPECT_UBUNTU" == 24.04 ]]; then
             # Upgrade from immutable, previously validated stable v0.1.0 on this isolated guest only.
             curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.1.0/wallforge-v0.1.0-linux-x64.tar.gz -o old-v0.1.0.tar.gz
             echo 'a7700c212fd3476c2a6fc29660463e23d6989c2d8526591d453659f798a79be6  old-v0.1.0.tar.gz' | sha256sum -c
@@ -1025,7 +1028,8 @@ jobs:
           m sudo test ! -e /var/tmp/wf-p2c-browser-gate
           for phase in db-nss qualified untrusted pending; do m sudo test ! -e "/var/tmp/wf-a1-browser-gate-$phase"; done
           m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
-          sudo multipass restart wf-native
+          # Schedule exactly one actual guest reboot; avoid losing the SSH exit status while acknowledging the request.
+          m sudo systemd-run --on-active=5s --unit=wf-ci-reboot /usr/bin/systemctl reboot
           ready=0
           for i in $(seq 1 30); do
             if boot=$(timeout 20s sudo multipass exec wf-native -- cat /proc/sys/kernel/random/boot_id) && [ -n "$boot" ] && [ "$boot" != "$(cat boot-before.txt)" ]; then printf '%s\n' "$boot" > boot-after.txt; ready=1; break; fi
