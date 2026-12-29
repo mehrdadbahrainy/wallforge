@@ -1,0 +1,72 @@
+name: Exact native systemd privilege diagnostic (no publication)
+on:
+  push:
+    branches: ['diagnostic/jammy-systemd-nnp']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  systemd-nnp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify immutable candidate artifact identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api /repos/mehrdadbahrainy/wallforge/actions/artifacts/18139381110 | jq -e '
+            .id == 18139381110 and .name == "wallforge-candidate-unpublished" and
+            .digest == "sha256:55ca6931c61d8edefe82abdd9dce7cde9f55eac942bdd1a9335a411960bde62b" and
+            .workflow_run.id == 52507967678 and .workflow_run.head_sha == "975c3aa5f1e85b74a5be1c94fac4695ea4d97730" and .expired == false'
+      - uses: actions/download-artifact@v4
+        with:
+          name: wallforge-candidate-unpublished
+          path: bundle
+          github-token: ${{ github.token }}
+          repository: mehrdadbahrainy/wallforge
+          run-id: 52507967678
+      - name: Exact artifact and diagnostic on disposable native VM
+        env:
+          EXPECT_UBUNTU: ${{ matrix.ubuntu }}
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          cat bundle/SHA256SUMS.txt
+          test "$(tar -xOzf bundle/wallforge-v0.3.15-linux-x64.tar.gz ./SOURCE_COMMIT.txt)" = abba3f69bbf09e9cea78c7e656d5692cd1f14ea6
+          test "$(tar -xOzf bundle/wallforge-v0.3.15-linux-x64.tar.gz ./VERSION.txt)" = 0.3.15
+          sudo snap install multipass
+          sudo snap start multipass.multipassd
+          ready=0
+          for i in $(seq 1 60); do
+            if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list >/dev/null; then ready=1; break; fi
+            sleep 5
+          done
+          test "$ready" = 1
+          sudo multipass launch "$EXPECT_UBUNTU" --name wf-nnp --cpus 2 --memory 2G --disk 8G
+          m() { sudo multipass exec wf-nnp -- "$@"; }
+          m cloud-init status --wait
+          m bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(uname -m)" = x86_64; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "$EXPECT_UBUNTU"
+          sudo multipass transfer bundle/wallforge-v0.3.15-linux-x64.tar.gz wf-nnp:/tmp/wf-candidate.tar.gz
+          sudo multipass transfer tests/diagnostics/jammy-systemd-nnp.py wf-nnp:/tmp/wf-systemd-nnp-diagnostic.py
+          m bash -ec 'mkdir -p /tmp/wf-bundle; tar -xzf /tmp/wf-candidate.tar.gz -C /tmp/wf-bundle; test "$(cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = abba3f69bbf09e9cea78c7e656d5692cd1f14ea6'
+          m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          m sudo install -o root -g root -m 0755 /tmp/wf-systemd-nnp-diagnostic.py /usr/local/libexec/wf-systemd-nnp-diagnostic.py
+          m sudo /usr/bin/python3 -I /usr/local/libexec/wf-systemd-nnp-diagnostic.py "$EXPECT_UBUNTU" | tee systemd-nnp-evidence.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: systemd-nnp-evidence-${{ matrix.ubuntu }}
+          path: systemd-nnp-evidence.txt
+          if-no-files-found: warn
+      - name: Delete disposable guest
+        if: always()
+        run: sudo multipass delete --purge wf-nnp || true
