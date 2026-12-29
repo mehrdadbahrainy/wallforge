@@ -1,5 +1,6 @@
 """One release only. Verify-only is the initial mode. No create/delete/clobber."""
 import hashlib, json, os, pathlib, re, shutil, subprocess, tarfile, tempfile, zipfile
+import urllib.request, urllib.parse
 REPO='mehrdadbahrainy/wallforge'; TAG='v0.3.14'
 SOURCE='19e6a80caa4ef56a1f2f1df7f77e14ec412585e6'; TREE='dfcc21f198aa6398ef9733844736638ccad62dd6'
 RUN=52435131261; PACKAGE=18107044432; NATIVE=18111407971; NATIVE_JOB=162204666296
@@ -15,7 +16,22 @@ def digest(p):
 def gh(*args,**kw):return subprocess.run(['gh',*args],check=True,**kw)
 def api(path):return json.loads(gh('api',path,stdout=subprocess.PIPE).stdout)
 def binary(path,out):
-    with out.open('wb') as f:gh('api',path,'-H','Accept: application/octet-stream',stdout=f)
+    # Actions artifact archive endpoint accepts JSON then redirects to bytes;
+    # release asset endpoint specifically needs octet-stream.
+    args=['api',path]
+    if '/actions/artifacts/' not in path:args+=['-H','Accept: application/octet-stream']
+    with out.open('wb') as f:gh(*args,stdout=f)
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+
+def upload_to_id(id,name,p):
+    require(type(id) is int and id>0 and p.name==name,'invalid pinned upload')
+    url=f'https://uploads.github.com/repos/{REPO}/releases/{id}/assets?'+urllib.parse.urlencode({'name':name})
+    req=urllib.request.Request(url,data=p.read_bytes(),method='POST',headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','Content-Type':'application/octet-stream','X-GitHub-Api-Version':'2022-11-28'})
+    # Never redirect an authenticated upload, retry, or delete a colliding asset.
+    with urllib.request.build_opener(NoRedirect()).open(req,timeout=180) as f:
+        require(f.status==201,'asset upload did not return Created')
+        result=json.loads(f.read(65537));require(result['name']==name and result['state']=='uploaded','unexpected created asset')
 def check_main():
     require(api(f'repos/{REPO}/git/ref/heads/main')['object']['sha']==SOURCE,'main moved')
     require(api(f'repos/{REPO}/git/commits/{SOURCE}')['tree']['sha']==TREE,'main tree mismatch')
@@ -86,7 +102,7 @@ def main():
             for n in assets:
                 if n in existing:continue
                 r=current_draft(id);require(n not in {x['name'] for x in r['assets']},'asset appeared concurrently; stop')
-                gh('release','upload',TAG,str(assets[n]),'--repo',REPO)
+                upload_to_id(id,n,assets[n])
                 require(n in verify_assets(current_draft(id),assets,w),'upload missing after readback')
             verify_assets(current_draft(id),assets,w,True);print('PASS exact complete draft; left unpublished');return
         # Distinct owner-authorized mode: no upload or creation here.
