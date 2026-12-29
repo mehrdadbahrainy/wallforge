@@ -1090,6 +1090,19 @@ jobs:
           m sudo test ! -e /var/tmp/wf-p2b-browser-gate
           m sudo test ! -e /var/tmp/wf-p2c-browser-gate
           for phase in db-nss qualified untrusted pending; do m sudo test ! -e "/var/tmp/wf-a1-browser-gate-$phase"; done
+          if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
+            # Jammy clears /tmp on reboot; preserve only the exact packaged
+            # test script in a root-private persistent disposable fixture.
+            jammy_probe_sha=$(tar -xOzf bundle/wallforge-v0.3.15-linux-x64.tar.gz ./jammy-service-security.py | sha256sum | cut -d' ' -f1)
+            [[ "$jammy_probe_sha" =~ ^[0-9a-f]{64}$ ]]
+            test "$(m sudo sha256sum /tmp/wf-bundle/jammy-service-security.py | cut -d' ' -f1)" = "$jammy_probe_sha"
+            m sudo bash -ec 'test ! -e /var/tmp/wf-jammy-service-security; test ! -L /var/tmp/wf-jammy-service-security; install -d -o root -g root -m 0700 /var/tmp/wf-jammy-service-security; install -o root -g root -m 0600 /tmp/wf-bundle/jammy-service-security.py /var/tmp/wf-jammy-service-security/probe.py'
+            verify_jammy_probe() {
+              m sudo bash -ec 'd=/var/tmp/wf-jammy-service-security; p="$d/probe.py"; test -d "$d"; test ! -L "$d"; test -f "$p"; test ! -L "$p"; test "$(stat -c "%u:%g:%a" "$d")" = 0:0:700; test "$(stat -c "%u:%g:%a" "$p")" = 0:0:600; test "$(sha256sum "$p" | cut -d" " -f1)" = "$1"' _ "$jammy_probe_sha"
+            }
+            verify_jammy_probe
+            printf '%s  %s\n' "$jammy_probe_sha" 'packaged Jammy security probe verified before reboot' > jammy-service-security-sha256.txt
+          fi
           m cat /proc/sys/kernel/random/boot_id | tee boot-before.txt
           # Schedule exactly one actual guest reboot; avoid losing the SSH exit status while acknowledging the request.
           m sudo systemd-run --on-active=5s --unit=wf-ci-reboot /usr/bin/systemctl reboot
@@ -1102,7 +1115,11 @@ jobs:
           m sudo systemctl is-active wallforge-api
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
           if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
-            m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py post-reboot | tee -a jammy-service-security.txt
+            verify_jammy_probe
+            printf '%s  %s\n' "$jammy_probe_sha" 'same Jammy security probe verified after reboot' >> jammy-service-security-sha256.txt
+            m sudo python3 -I /var/tmp/wf-jammy-service-security/probe.py post-reboot | tee -a jammy-service-security.txt
+            m sudo rm -- /var/tmp/wf-jammy-service-security/probe.py
+            m sudo rmdir -- /var/tmp/wf-jammy-service-security
           fi
           m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py post-reboot | tee -a safe-apply-native-results.txt
           # Native browser uses a private, source-restricted temporary relay in this disposable VM only.
@@ -1173,6 +1190,7 @@ jobs:
             upgrade-groups-after.txt
             qualified-ufw-version.txt
             jammy-service-security.txt
+            jammy-service-security-sha256.txt
             old-installer-before.txt
             old-installer-after.txt
             old-installer-refusal.txt
