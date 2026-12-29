@@ -1,10 +1,8 @@
 import { Component, computed, input, output, signal } from '@angular/core';
-import {UfwStatusDetailsComponent} from './ufw-status-details.component';
-import {UfwApplicationProfilesComponent} from './ufw-application-profiles.component';
 import { FormsModule } from '@angular/forms';
 import {ruleNumber,portless,rowActionAllowed,RuleRow,RuleSnapshot,RowOperation,profileInventoryBlocked} from './firewall-rules-view';
 import {filterRules,protocolLabel,rowDirection,rowInterface,rowLinks} from './firewall-rule-presentation';
-@Component({selector:'wf-firewall-rules-table',standalone:true,imports:[FormsModule,UfwApplicationProfilesComponent,UfwStatusDetailsComponent],templateUrl:'./firewall-rules-table.component.html',styleUrls:['./firewall-rules-table.component.css','./inventory-presentation.css']})
+@Component({selector:'wf-firewall-rules-table',standalone:true,imports:[FormsModule],templateUrl:'./firewall-rules-table.component.html',styleUrls:['./firewall-rules-table.component.css','./inventory-presentation.css']})
 export class FirewallRulesTableComponent {
   readonly data=input<RuleSnapshot|null>(null);readonly raw=input<string[]>([]);readonly status=input('unknown');readonly loading=input(false);readonly error=input('');readonly readOnly=input(true);readonly locked=input(false);readonly editorActive=input(false);
   readonly refresh=output<void>();readonly add=output<Event>();readonly action=output<{row:RuleRow;operation:RowOperation;trigger:HTMLElement}>();

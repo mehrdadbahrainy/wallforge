@@ -1,5 +1,11 @@
 # Changelog
 
+## [Proposed consolidated v0.3.14 — unpublished, exact final qualification pending]
+
+- Includes all previously integrated service/package/overview and firewall P0/P1/P2A/P2B/P2C/A1/D1/A2 work, server-authoritative idle session and recovery controls. Native A2/preceding combined exact #108 passed its full hosted installed acceptance and both strict comparison arms.
+- P5A0 adds only fixed admin read-only stock UFW framework provenance, 102 immutable package-derived typed rows when qualified. No new UI, effective-policy inspection, framework/ICMP/SCTP writes, routing/NAT/sysctl configuration or rule-order expansion.
+- Exact final merged source must pass all prior mandatory native/browser/resource/security/coverage gates plus installed P5A0 provenance, RBAC/no-write and pending-state proof. No public release or production qualification yet. [Consolidated scope and gates](docs/RELEASE_CANDIDATE_v0.3.14.md).
+
 ## [Development — provisional unpublished experimental 0.3.14 A2 integration]
 
 - Narrow native singleton destination application rule: exact trusted A1 profile name/source/definition/catalogue digests, one TCP/UDP port, explicit same-family networks, host IN any interface, typed action and exact native tag/tuple/order/recovery. No definition writes, application update/default/add-new, raw command or expanded selectors.

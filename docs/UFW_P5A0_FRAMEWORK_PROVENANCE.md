@@ -1,6 +1,6 @@
 # P5A0 — static read-only UFW framework provenance (#80)
 
-Provisional backend-only candidate based on exact integrated #108 source `32d161dad11eab956cdb78619e7048146d3971ff` (tree `1bed2bc5075c8384107c391c9359fc0ff529076b`). No UI, release, host deployment, or framework mutation. Hosted installed-native, coverage, performance and independent source review remain required.
+Backend-only P5A0 source originally developed at #110 `9cec9aed87c4f7d9129039be3e5f9867ebb7d830`, composed with the fully native/strict-qualified #108 `32bce5cece123792960481600ad698e11e5962d2` (tree `12ca21fca152944314df4850356ad27d20bb7791`) for the single proposed 0.3.14 release. The prior qualified frontend, dependency lock, native A2/D1/A1/P0–P2C, session and other gates are retained. The final combined exact source still requires independent review and complete hosted/Windows qualification. No new UI, public release, host deployment, or framework mutation.
 
 ## Exact stock evidence and registry
 

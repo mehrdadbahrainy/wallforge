@@ -1,3 +1,4 @@
+import {observePreviews,observePreviewClick} from './preview-observation.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {isIP} from 'node:net';
@@ -17,6 +18,7 @@ const udp="import socket,sys\ns=socket.socket(int(sys.argv[1]),socket.SOCK_DGRAM
 const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${pin}`,'--no-proxy-server']});
 try {
  const page=await browser.newPage({viewport:{width:1280,height:800}}),mutations=[];
+ await observePreviews(page);
  page.on('request',req=>{const p=new URL(req.url()).pathname;if(req.method()==='POST'&&p.includes('/firewall/changes/'))mutations.push(p.split('/').pop());});
  await page.goto(url.href);await page.locator('#loginName').fill('wf-p2c-browser-admin');await page.locator('#loginPassword').fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await page.getByRole('button',{name:'Firewall',exact:true}).click();
@@ -24,7 +26,7 @@ try {
  const ready=()=>page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Add rule'&&!b.disabled));
  const get=async path=>page.evaluate(async p=>{const r=await fetch(p,{cache:'no-store'});return {status:r.status,body:await r.json()}},path);
  const readRules=async()=>{for(const ms of [0,300,700]){if(ms)await new Promise(r=>setTimeout(r,ms));const out=await get('/api/host/firewall/rules');if(out.status===200)return out.body;assert.equal(out.status,409);assert.equal(out.body.error,'Another firewall request is in progress.');}throw Error('Read-only contention exhausted');};
- const preview=async()=>{const result=page.waitForResponse(r=>r.url().endsWith('/changes/preview'));await button('Preview change').click();const res=await result;assert.equal(res.status(),200);return res.json();};
+ const preview=async()=>(await observePreviewClick(page,button('Preview change'))).response;
  const apply=async(del=false)=>{const a=button(del?'Delete with rollback':'Apply with rollback');await a.waitFor();assert.equal(await a.isEnabled(),false);await modal.getByLabel(/understand the risks/).check();await a.click();await page.getByText(/Confirmation pending/).waitFor();assert.equal(await button(del?'Confirm deletion':'Confirm change').isEnabled(),false);vm('test','-e','/var/lib/wallforge-agent/pending.json');};
  const confirm=async(del=false)=>{await modal.getByLabel(/verified external connectivity/).check();await button(del?'Confirm deletion':'Confirm change').click();await ready();vm('test','!','-e','/var/lib/wallforge-agent/pending.json');};
  const rollback=async()=>{await button('Roll back now').click();await ready();vm('test','!','-e','/var/lib/wallforge-agent/pending.json');};
