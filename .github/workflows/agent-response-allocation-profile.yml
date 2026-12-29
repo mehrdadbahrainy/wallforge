@@ -87,6 +87,9 @@ jobs:
           cp tests/e2e/docker-writable-acceptance.py tests/e2e/safe-apply-native.py tests/e2e/package-transactions-native.py tests/e2e/apt-transaction-engine.py preview/
           bash -n preview/install-docker-writable.sh
           cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
+          if [[ "$EXPECTED_VERSION" == 0.3.15 ]]; then
+            cp ops/ubuntu/wallforge-api-jammy.service tests/e2e/jammy-service-security.py preview/
+          fi
           cp ops/agent/wallforge-agent.py ops/agent/wallforge-apt-transactions.py ops/agent/wallforge-package@.service ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
           cp VERSION preview/VERSION.txt
           printf '%s\n' "$EXPECTED_SOURCE" > preview/SOURCE_COMMIT.txt
@@ -125,6 +128,10 @@ jobs:
           test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$EXPECTED_SOURCE"
           test "$(m cat /tmp/wf-bundle/VERSION.txt)" = "$EXPECTED_VERSION"
           m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          if [[ '${{ matrix.guest }}' == 22.04 ]]; then
+            m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+            m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py strict-profile | tee evidence/jammy-service-security.txt
+          fi
           m sudo python3 - <<'PYMODE'
           import json,pathlib,subprocess
           pid=int(subprocess.check_output(['systemctl','show','wallforge-api','--property=MainPID','--value'],text=True))

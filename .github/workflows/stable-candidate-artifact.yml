@@ -47,6 +47,7 @@ jobs:
           cp tests/e2e/package-transactions-native.py tests/e2e/apt-transaction-engine.py preview/
           bash -n preview/install-docker-writable.sh
           cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
+          cp ops/ubuntu/wallforge-api-jammy.service tests/e2e/jammy-service-security.py preview/
           cp ops/agent/wallforge-agent.py ops/agent/wallforge-apt-transactions.py ops/agent/wallforge-package@.service ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/
           cp VERSION preview/VERSION.txt
           bash -n preview/install-ubuntu.sh
@@ -335,6 +336,9 @@ jobs:
           test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           m sudo bash /tmp/wf-bundle/install-ubuntu.sh
           m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
+            m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py package-worker | tee jammy-service-security.txt
+          fi
           # Only disposable CI VM: preserve its Multipass SSH recovery path for pending-change test.
           m sudo ufw allow 22/tcp
           m sudo ufw --force enable
@@ -346,7 +350,9 @@ jobs:
         if: always()
         with:
           name: native-package-transactions-evidence-${{ matrix.ubuntu }}
-          path: package-transaction-native-standalone.txt
+          path: |
+            package-transaction-native-standalone.txt
+            jammy-service-security.txt
       - name: Cleanup isolated native package VM
         if: always()
         run: sudo multipass delete --purge wf-native || true
@@ -443,6 +449,7 @@ jobs:
             m sudo bash -ec 'test ! -e /opt/wallforge && test ! -e /var/lib/wallforge-agent && ! getent group wallforge-admin && ! getent group wallforge-viewer && ! getent passwd wallforge-api'
             m sudo bash /tmp/wf-bundle/install-ubuntu.sh
             m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1' | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"]=="0.3.15"'
+            m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py fresh | tee jammy-service-security.txt
           fi
           # Upgrade Noble .14 -> .15 or reinstall Jammy .15; preserve TLS and role groups.
           m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-before.txt
@@ -459,10 +466,13 @@ jobs:
           m sudo systemctl show wallforge-api -p User -p ExecMainPID
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
           m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"] == "0.3.15" and v["channel"]=="local-candidate"'
+          if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
+            m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py reinstall | tee -a jammy-service-security.txt
+          fi
           m sudo apt-get install -y --no-install-recommends python3
           m sudo bash -c 'useradd -m -s /bin/bash wf-native-admin; useradd -m -s /bin/bash wf-native-viewer; usermod -aG wallforge-admin wf-native-admin; usermod -aG wallforge-viewer wf-native-viewer'
           m sudo python3 - <<'PY'
-          import json, ssl, secrets, subprocess, urllib.request, urllib.error, http.cookiejar
+          import json, pathlib, ssl, secrets, subprocess, urllib.request, urllib.error, http.cookiejar
           # Disposable guest accounts only; passwords are generated inside the guest.
           base = 'https://127.0.0.1:5443'
           tls = ssl.create_default_context(cafile='/opt/wallforge/tls/localhost.crt')
@@ -482,6 +492,10 @@ jobs:
               status, body = request(c, '/api/auth/csrf')
               assert status == 200
               token = json.loads(body)['token']
+              if role == 'admin' and 'VERSION_ID="22.04"' in pathlib.Path('/etc/os-release').read_text().splitlines():
+                  assert request(c, '/api/auth/login', {'userName':user,'password':'wrong-'+password}, token)[0] == 401
+                  assert request(c, '/api/auth/me')[0] == 401
+                  print('PASS native Jammy wrong-password denial, no authenticated lease')
               status, body = request(c, '/api/auth/login', {'userName':user,'password':password}, token)
               assert status == 200, (role, status)
               status, body = request(c, '/api/auth/me')
@@ -498,6 +512,10 @@ jobs:
           m sudo bash /tmp/wf-bundle/install-ubuntu.sh
           m sudo sha256sum /opt/wallforge/tls/localhost.crt | tee cert-after.txt
           diff -u cert-before.txt cert-after.txt
+          if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
+            m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+            m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py role-reinstall | tee -a jammy-service-security.txt
+          fi
           sudo multipass transfer tests/e2e/safe-apply-native.py wf-native:/var/tmp/safe-apply-native.py
           sudo multipass transfer tests/e2e/ufw-native-protocol-format.py wf-native:/var/tmp/ufw-native-protocol-format.py
           m sudo systemctl is-active wallforge-agent.service wallforge-recovery.timer
@@ -1083,6 +1101,9 @@ jobs:
           test "$ready" = 1
           m sudo systemctl is-active wallforge-api
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+          if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
+            m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py post-reboot | tee -a jammy-service-security.txt
+          fi
           m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 /var/tmp/safe-apply-native.py post-reboot | tee -a safe-apply-native-results.txt
           # Native browser uses a private, source-restricted temporary relay in this disposable VM only.
           guest_ip=$(sudo multipass info wf-native --format json | jq -r '.info["wf-native"].ipv4[0]')
@@ -1151,6 +1172,7 @@ jobs:
             upgrade-groups-before.txt
             upgrade-groups-after.txt
             qualified-ufw-version.txt
+            jammy-service-security.txt
             old-installer-before.txt
             old-installer-after.txt
             old-installer-refusal.txt

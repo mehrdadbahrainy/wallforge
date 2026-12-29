@@ -1,6 +1,6 @@
 # Install or upgrade WallForge v0.3.15
 
-The native targets for this release are Ubuntu 22.04 LTS (Jammy) and Ubuntu 24.04 LTS (Noble), x86_64 with systemd. The one package is built on the older ABI and must pass both independent native gates before publication. The self-contained package needs sudo and network access to the configured authenticated Ubuntu repositories during installation; it does not require the .NET SDK or Node.js. WallForge binds to loopback HTTPS. Do not expose it directly on the Internet. This release has not undergone an independent security audit. Start on a recoverable virtual machine, with backups and independent console access; the existence of a release is not operational-production approval.
+The native targets for this release are Ubuntu 22.04 LTS (Jammy, stock systemd 249) and Ubuntu 24.04 LTS (Noble), x86_64 with systemd. The one package is built on the older ABI and must pass both independent native gates before publication. The self-contained package needs sudo and network access to the configured authenticated Ubuntu repositories during installation; it does not require the .NET SDK or Node.js. WallForge binds to loopback HTTPS. Do not expose it directly on the Internet. This release has not undergone an independent security audit. Start on a recoverable virtual machine, with backups and independent console access; the existence of a release is not operational-production approval.
 
 ## Download and verify before installation
 
@@ -48,6 +48,8 @@ ssh -N -L 127.0.0.1:5443:127.0.0.1:5443 USER@SERVER
 ```
 
 Open `https://localhost:5443/`. Verify the certificate fingerprint through a separate trusted channel (`openssl x509 -in /opt/wallforge/tls/localhost.crt -noout -dates -fingerprint -sha256`). The initial certificate is valid for 90 days; a reinstall does not renew it automatically. Never disable TLS verification. The server uses Linux PAM, not a second password database. Sessions expire after 20 minutes of real inactivity with an 8-hour absolute cap; passive polling does not extend the session. A warning/Continue is available before idle expiry, but neither a session nor browser close replaces independent firewall recovery.
+
+On Jammy, `systemctl show wallforge-api -p User` reports `root` for systemd sandbox setup only. A fixed root-owned `setpriv` launcher drops UID/GID and live capabilities before the API executes as `wallforge-api`; it retains the same sandbox restrictions. Verify the actual API MainPID identity, not just the configured unit user. The installer refuses unexpected systemd overrides or conflicting private-state ownership instead of removing them. Noble retains the existing unprivileged unit.
 
 ## Safe Apply and supported UFW scope
 
