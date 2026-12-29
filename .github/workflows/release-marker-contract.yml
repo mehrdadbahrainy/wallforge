@@ -1,0 +1,19 @@
+name: Release marker mocked contract
+on:
+  pull_request:
+    branches: ['ci/release-contract-base']
+    paths:
+      - 'ops/release/release_marker.py'
+      - 'tests/release/test_release_marker.py'
+      - '.github/workflows/release-marker-contract.yml'
+permissions:
+  contents: read
+jobs:
+  mocked-only:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run mocked release marker contract without GitHub token or mutations
+        run: python3 -m unittest discover -s tests/release -p test_release_marker.py -v

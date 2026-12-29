@@ -1,0 +1,121 @@
+import copy
+import importlib.util
+import pathlib
+import types
+import unittest
+
+spec=importlib.util.spec_from_file_location('marker',pathlib.Path(__file__).parents[2]/'ops/release/release_marker.py');m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+BASE='a'*40;HEAD='b'*40;TREE='c'*40;MAIN='d'*40;SYN='e'*40;PR=112
+
+def logs(sha=SYN,pr=PR):
+    target=f'refs/remotes/pull/{pr}/merge';t='2026-12-29T00:40:01.0000000Z '
+    return '\n'.join(t+x for x in [f'[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +{sha}:{target}',f'[command]/usr/bin/git checkout --progress --force {target}','##[endgroup]','[command]/usr/bin/git log -1 --format=%H',sha])
+
+def marker(phase,id='0'):
+    return {'source_tree':TREE,'release':{'mode':phase,'release_id':id,'source':MAIN,'version':'0.3.15','pr':'112','gates':'{"strict":1,"apt":2}','allow_hosted_cgroup_blocker':False}}
+
+class Fake:
+    def __init__(self):
+        self.core=types.SimpleNamespace(GATES={'strict':('strict.yml','pull_request',{'c','b','j'}),'apt':('apt.yml','pull_request',{'a'})})
+        self.parents=[{'sha':BASE},{'sha':HEAD}];self.jobs={1:[{'id':i,'name':n,'status':'completed','conclusion':'success'} for i,n in ((1,'c'),(2,'b'),(3,'j'))],2:[{'id':4,'name':'a','status':'completed','conclusion':'success'}]};self.runs={i:{'id':i,'head_sha':HEAD,'head_repository':{'id':m.REPO_ID},'event':'pull_request','path':'.github/workflows/'+name+'.yml','status':'completed','conclusion':'success','pull_requests':[]} for i,name in ((1,'strict'),(2,'apt'))};self.logsmap={i:logs() for i in range(1,5)};self.obj={'sha':SYN,'tree':{'sha':TREE},'parents':self.parents}
+    def api(self,path,payload=None,method='GET'):
+        p=path.removeprefix(f'repos/{m.REPO}/')
+        if p==f'git/commits/{MAIN}':return {'parents':self.parents,'tree':{'sha':TREE}}
+        if p==f'git/commits/{SYN}':return self.obj
+        if p==f'pulls/{PR}':return {'merged':True,'merge_commit_sha':MAIN,'head':{'sha':HEAD,'repo':{'id':m.REPO_ID}},'base':{'ref':'main','repo':{'id':m.REPO_ID}}}
+        if p.startswith('actions/runs/'):
+            i=int(p.split('/')[2]);return {'jobs':self.jobs[i]} if '/jobs' in p else self.runs[i]
+        raise AssertionError(p)
+    def logs(self,id):return self.logsmap[id]
+
+class Contract(unittest.TestCase):
+    def test_valid_checkout(self):self.assertEqual(m.synthetic_checkout_sha(logs(),PR),SYN)
+    def test_wrong_pr(self):
+        with self.assertRaises(m.Refused):m.synthetic_checkout_sha(logs(pr=99),PR)
+    def test_missing_full_sha(self):
+        with self.assertRaises(m.Refused):m.synthetic_checkout_sha(logs().replace('Z '+SYN,'Z '+'f'*40),PR)
+    def test_ambiguous_fetch(self):
+        with self.assertRaises(m.Refused):m.synthetic_checkout_sha(logs()+'\n'+logs(),PR)
+    def test_echo_is_not_actual_checkout(self):
+        with self.assertRaises(m.Refused):m.synthetic_checkout_sha(logs().replace('[command]','echo '),PR)
+    def test_exact_stage_predecessor(self):self.assertEqual(m.prior_mode_inputs(marker('verify'),marker('stage')),'verify')
+    def test_exact_publish_predecessor(self):self.assertEqual(m.prior_mode_inputs(marker('stage'),marker('publish','99')),'stage')
+    def test_no_publish_before_stage(self):
+        with self.assertRaises(m.Refused):m.prior_mode_inputs(marker('verify'),marker('publish','99'))
+    def test_no_changed_gate(self):
+        p=marker('stage');p['release']['gates']='{}'
+        with self.assertRaises(m.Refused):m.prior_mode_inputs(marker('verify'),p)
+    def test_no_changed_release_id_at_stage(self):
+        with self.assertRaises(m.Refused):m.prior_mode_inputs(marker('verify'),marker('stage','99'))
+    def client(self,f):return m.BoundPRClient(f,f.core,{'source':MAIN,'pr':PR,'gates':{'strict':1,'apt':2}},TREE)
+    def test_missing_association_derived_from_all_jobs(self):
+        f=Fake();c=self.client(f);r=c.api(f'repos/{m.REPO}/actions/runs/1');self.assertEqual(r['pull_requests'][0]['base']['sha'],BASE);self.assertEqual(len(c.proof['strict']['jobs']),3);self.assertEqual(f.runs[1]['pull_requests'],[])
+    def test_no_override_contradictory_association(self):
+        f=Fake();f.runs[1]['pull_requests']=[{'number':99}];c=self.client(f)
+        with self.assertRaises(m.Refused):c.api(f'repos/{m.REPO}/actions/runs/1')
+    def test_wrong_immutable_tree(self):
+        f=Fake();f.obj['tree']['sha']='f'*40;c=self.client(f)
+        with self.assertRaises(m.Refused):c.api(f'repos/{m.REPO}/actions/runs/1')
+    def test_wrong_immutable_parents(self):
+        f=Fake();f.obj['parents']=[{'sha':HEAD},{'sha':BASE}];c=self.client(f)
+        with self.assertRaises(m.Refused):c.api(f'repos/{m.REPO}/actions/runs/1')
+    def test_missing_one_job_proof(self):
+        f=Fake();f.logsmap[3]='';c=self.client(f)
+        with self.assertRaises(m.Refused):c.api(f'repos/{m.REPO}/actions/runs/1')
+    def test_job_red_refused(self):
+        f=Fake();f.jobs[1][2]['conclusion']='failure';c=self.client(f)
+        with self.assertRaises(m.Refused):c.api(f'repos/{m.REPO}/actions/runs/1')
+
+class PriorRun(unittest.TestCase):
+    def make(self,stageid=99,phase='stage'):
+        parent='a'*40;branch='publication/qualified-v0.3.15';chosen='verify' if phase=='verify' else 'stage-or-publish';other='stage-or-publish' if phase=='verify' else 'verify'
+        class Client:
+            def api(self,path):
+                if '/jobs?' in path:return {'jobs':[{'id':1,'name':'preflight','conclusion':'success'},{'id':2,'name':chosen,'conclusion':'success'},{'id':3,'name':other,'conclusion':'skipped'}]}
+                return {'workflow_runs':[{'id':77,'head_sha':parent,'head_branch':branch,'event':'push','path':m.WORKFLOW,'status':'completed','conclusion':'success','head_repository':{'id':m.REPO_ID},'actor':{'id':m.OWNER_ID},'triggering_actor':{'id':m.OWNER_ID},'run_attempt':1}]}
+            def logs(self,id):return f'2026-12-29T00:00:00.0Z PASS exact complete draft left unpublished, numeric release ID {stageid}\n2026-12-29T00:00:01.0Z PASS exact marker phase {phase}'
+        return Client(),parent,branch
+    def test_prior_stage_id(self):c,p,b=self.make();m.previous_run(c,p,b,'stage',99)
+    def test_wrong_prior_stage_id(self):
+        c,p,b=self.make()
+        with self.assertRaises(m.Refused):m.previous_run(c,p,b,'stage',100)
+
+class Bootstrap(unittest.TestCase):
+    def check(self, failure=None):
+        from unittest.mock import patch, Mock
+        import json
+        ref='refs/heads/publication/qualified-v0.3.15'
+        event={'sender':{'id':m.OWNER_ID},'repository':{'id':m.REPO_ID},'after':HEAD,'ref':ref,'deleted':False,'forced':False,'created':True,'before':'0'*40}
+        env={'GITHUB_EVENT_PATH':'event.json','GITHUB_SHA':HEAD,'GITHUB_REF':ref,'GITHUB_REPOSITORY':m.REPO,'GITHUB_REPOSITORY_ID':str(m.REPO_ID),'GITHUB_EVENT_NAME':'push','GITHUB_ACTOR_ID':str(m.OWNER_ID)}
+        raw=marker('verify')
+        if failure=='actor':env['GITHUB_ACTOR_ID']='99'
+        if failure=='force':event['forced']=True
+        if failure=='source':raw['release']['source']='f'*40
+        def read(p):return json.dumps(event if str(p)=='event.json' else raw)
+        def api(path):
+            if path.endswith('/heads/main'):return {'object':{'type':'commit','sha':MAIN}}
+            if path.endswith(ref.removeprefix('refs/')):return {'object':{'type':'commit','sha':HEAD if failure!='ref' else BASE}}
+            if path.endswith('/git/commits/'+MAIN):return {'sha':MAIN,'tree':{'sha':TREE if failure!='tree' else BASE}}
+            raise AssertionError(path)
+        def git(*args):
+            if args==('rev-parse','HEAD'):return HEAD.encode()
+            if args==('rev-parse',MAIN+'^{tree}'):return TREE.encode()
+            if args==('show','-s','--format=%P',HEAD):return (MAIN if failure!='parent' else BASE).encode()
+            raise AssertionError(args)
+        changes={('A',name) for name in m.ADDITIONS}
+        if failure=='diff':changes.add(('M',m.CORE))
+        core=Mock();core.parse_input.return_value={'mode':'verify'}
+        with patch.dict(m.os.environ,env,clear=True),patch.object(m.pathlib.Path,'read_text',read),patch.object(m,'fixed_api',api),patch.object(m,'git',git),patch.object(m,'change_set',return_value=changes),patch.object(m,'load_core',return_value=core) as load:
+            if failure:
+                with self.assertRaises(m.Refused):m.context()
+                load.assert_not_called()
+            else:
+                m.context();load.assert_called_once_with(MAIN)
+    def test_stale_source_no_import(self):self.check('source')
+    def test_wrong_owner_no_import(self):self.check('actor')
+    def test_forced_push_no_import(self):self.check('force')
+    def test_superseded_ref_no_import(self):self.check('ref')
+    def test_wrong_tree_no_import(self):self.check('tree')
+    def test_changed_core_no_import(self):self.check('diff')
+    def test_wrong_parent_no_import(self):self.check('parent')
+    def test_valid_source_loads_once(self):self.check()
