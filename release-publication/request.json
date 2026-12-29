@@ -1,0 +1,12 @@
+{
+  "source_tree": "c5a584184dd4ec8108c893f871756004d51be663",
+  "release": {
+    "mode": "verify",
+    "version": "0.3.15",
+    "source": "71727ea059a139055b6d10a7a83e8265eea9f34b",
+    "pr": "112",
+    "gates": "{\"ordinary\":52540939400,\"coverage\":52540939260,\"safe\":52540939384,\"readiness\":52540939311,\"reboot\":52540939432,\"artifact\":52540939320,\"strict\":52526570796,\"apt\":52526570490}",
+    "release_id": "502623413",
+    "allow_hosted_cgroup_blocker": true
+  }
+}
