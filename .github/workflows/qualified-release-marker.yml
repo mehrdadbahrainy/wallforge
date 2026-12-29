@@ -1,7 +1,7 @@
 name: Qualified release marker
 on:
   push:
-    branches: ['publication/qualified-v*']
+    branches: ['publication/qualified-v0.3.15-r2']
     paths: ['release-publication/request.json']
 permissions: {}
 concurrency:
@@ -26,11 +26,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 ops/release/release_marker.py preflight
   verify:
+    # Exact r2 existing draft was proven visible in stage-token diagnostic.
+    # Wrapper verifies fixed branch/source/gates/ID and refuses non-GET/upload.
     needs: preflight
     if: needs.preflight.outputs.phase == 'verify'
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
       actions: read
       attestations: read
       pull-requests: read

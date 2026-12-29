@@ -142,3 +142,31 @@ class EscapedLog(unittest.TestCase):
         with patch.object(m.subprocess,'run') as run:
             with self.assertRaises(m.Refused):m.fetch_job_logs('99')
             run.assert_not_called()
+
+class ExistingDraftRecovery(unittest.TestCase):
+    def raw(self):
+        r=marker('verify',m.R2_DRAFT);r['source_tree']=m.R2_TREE;r['release']['source']=m.R2_SOURCE;r['release']['gates']=m.json.dumps(m.R2_GATES);r['release']['allow_hosted_cgroup_blocker']=True
+        return r
+    def test_exact_r2(self):self.assertEqual(m.validate_branch('refs/heads/'+m.R2_BRANCH,self.raw()),m.R2_BRANCH)
+    def test_r2_wrong_source_tree_gate_version_pr_id_or_optin(self):
+        for key,value in [('source','a'*40),('gates','{}'),('version','0.3.16'),('pr','111'),('release_id','0'),('allow_hosted_cgroup_blocker',False)]:
+            with self.subTest(key=key):
+                raw=self.raw();raw['release'][key]=value
+                with self.assertRaises(m.Refused):m.validate_branch('refs/heads/'+m.R2_BRANCH,raw)
+        raw=self.raw();raw['source_tree']='a'*40
+        with self.assertRaises(m.Refused):m.validate_branch('refs/heads/'+m.R2_BRANCH,raw)
+    def test_r2_same_draft_phase_proof(self):
+        p=self.raw();r=copy.deepcopy(p);r['release']['mode']='stage';self.assertEqual(m.prior_mode_inputs(p,r),'verify')
+        r['release']['release_id']='0'
+        with self.assertRaises(m.Refused):m.prior_mode_inputs(p,r)
+    def test_verify_no_api_mutation_or_upload(self):
+        from unittest.mock import Mock
+        f=Fake();c=m.BoundPRClient(f,f.core,{'mode':'verify','source':MAIN,'pr':PR,'gates':{'strict':1,'apt':2}},TREE)
+        f.api=Mock();f.upload=Mock()
+        for method in ('POST','PATCH','DELETE'):
+            with self.assertRaises(m.Refused):c.api('releases/99',{},method)
+        with self.assertRaises(m.Refused):c.api('releases/99',{},'GET')
+        with self.assertRaises(m.Refused):c.upload(99,'x',None)
+        f.api.assert_not_called();f.upload.assert_not_called()
+        f.api.return_value={'id':99};self.assertEqual(c.api('releases/99'),{'id':99})
+        f.api.assert_called_once_with('releases/99',None,'GET')

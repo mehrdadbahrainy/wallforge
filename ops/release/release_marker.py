@@ -18,6 +18,11 @@ WORKFLOW='.github/workflows/qualified-release-marker.yml'
 WRAPPER='ops/release/release_marker.py'; CORE='ops/release/verified_release.py'
 MARKER='release-publication/request.json'; ADDITIONS={WORKFLOW,WRAPPER,MARKER}
 MAX_JOB_LOG=32*1024*1024
+R2_BRANCH='publication/qualified-v0.3.15-r2'
+R2_SOURCE='71727ea059a139055b6d10a7a83e8265eea9f34b'
+R2_TREE='c5a584184dd4ec8108c893f871756004d51be663'
+R2_DRAFT='502623413'
+R2_GATES={'ordinary':52540939400,'coverage':52540939260,'safe':52540939384,'readiness':52540939311,'reboot':52540939432,'artifact':52540939320,'strict':52526570796,'apt':52526570490}
 
 class Refused(RuntimeError):pass
 
@@ -56,6 +61,16 @@ def change_set(base,head):
 
 def raw_marker(commit):return json.loads(git('show',f'{commit}:{MARKER}'))
 
+def validate_branch(ref,raw):
+    release=raw['release'];base_branch='publication/qualified-v'+release['version']
+    branch=ref.removeprefix('refs/heads/')
+    require(ref=='refs/heads/'+branch,'wrong publication ref')
+    if branch==R2_BRANCH:
+        require(raw['source_tree']==R2_TREE and release['source']==R2_SOURCE and release['version']=='0.3.15' and release['pr']=='112' and release['release_id']==R2_DRAFT and release['allow_hosted_cgroup_blocker'] is True and json.loads(release['gates'])==R2_GATES,'r2 must reuse exact qualified source, gates and existing draft')
+    else:
+        require(branch in (base_branch,base_branch+'-r1'),'wrong publication branch/version')
+    return branch
+
 def prior_mode_inputs(previous,current):
     require(previous['source_tree']==current['source_tree'],'source tree changed')
     a=copy.deepcopy(previous['release']);b=copy.deepcopy(current['release']); pa=a.pop('mode');pb=b.pop('mode');pi=a.pop('release_id');bi=b.pop('release_id')
@@ -86,10 +101,7 @@ def context():
     require(isinstance(version,str) and re.fullmatch(r'(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})',version) and mode in ('verify','stage','publish'),'invalid version/phase')
     # Fetch-depth=0 includes branch ancestry. No network Git mutation or checkout of another branch.
     require(git('rev-parse','HEAD').decode().strip()==head,'checkout differs from event')
-    base_branch='publication/qualified-v'+version
-    # Retain a failed immutable verify; one explicitly reviewed recovery branch
-    # is allowed without forcing or deleting that history.
-    branch=ref.removeprefix('refs/heads/');require(ref=='refs/heads/'+branch and branch in (base_branch,base_branch+'-r1'),'wrong publication branch/version')
+    branch=validate_branch(ref,raw)
     main=fixed_api(f'repos/{REPO}/git/ref/heads/main')['object'];require(main['type']=='commit' and main['sha']==source,'main moved')
     current=fixed_api(f'repos/{REPO}/git/ref/heads/{branch}')['object'];require(current['type']=='commit' and current['sha']==head,'superseded publication marker')
     obj=fixed_api(f'repos/{REPO}/git/commits/{source}');require(obj['sha']==source and obj['tree']['sha']==raw['source_tree'],'API main tree mismatch')
@@ -127,7 +139,11 @@ class BoundPRClient:
         main=self.d.api(f'repos/{REPO}/git/commits/{i["source"]}');p=self.d.api(f'repos/{REPO}/pulls/{i["pr"]}');require(len(main['parents'])==2 and main['tree']['sha']==tree and p['merged'] and p['merge_commit_sha']==i['source'] and p['head']['repo']['id']==REPO_ID and p['base']['repo']['id']==REPO_ID and p['base']['ref']=='main','wrong historical source/PR');self.base=main['parents'][0]['sha'];self.head=p['head']['sha'];require(main['parents'][1]['sha']==self.head,'wrong exact PR merge ancestry')
         self.paths={f'repos/{REPO}/actions/runs/{i["gates"][k]}':k for k in ('strict','apt')}
     def __getattr__(self,name):return getattr(self.d,name)
+    def upload(self,id,name,p):
+        require(self.i.get('mode')!='verify','verify mode cannot upload')
+        return self.d.upload(id,name,p)
     def api(self,path,payload=None,method='GET'):
+        require(self.i.get('mode')!='verify' or (method=='GET' and payload is None),'verify mode allows GET only')
         result=self.d.api(path,payload,method)
         if path not in self.paths or method!='GET':return result
         key=self.paths[path];id=self.i['gates'][key]; workflow,event,names=self.core.GATES[key];require(result['id']==id and result['head_sha']==self.head and result['head_repository']['id']==REPO_ID and result['event']==event=='pull_request' and result['path']=='.github/workflows/'+workflow and result['status']=='completed' and result['conclusion']=='success','wrong PR run')
