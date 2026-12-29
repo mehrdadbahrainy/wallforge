@@ -1,0 +1,64 @@
+name: Qualified release marker
+on:
+  push:
+    branches: ['publication/qualified-v*']
+    paths: ['release-publication/request.json']
+permissions: {}
+concurrency:
+  group: wallforge-qualified-release-markers
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      phase: ${{ steps.check.outputs.phase }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: check
+        name: Check owner, exact main, append-only marker, prior phase and source bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ops/release/release_marker.py preflight
+  verify:
+    needs: preflight
+    if: needs.preflight.outputs.phase == 'verify'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact qualified release; no mutation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ops/release/release_marker.py verify
+  stage-or-publish:
+    needs: preflight
+    if: needs.preflight.outputs.phase == 'stage' || needs.preflight.outputs.phase == 'publish'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Reverify all exact gates and perform only approved phase
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_PHASE: ${{ needs.preflight.outputs.phase }}
+        run: python3 ops/release/release_marker.py "$EXPECTED_PHASE"
