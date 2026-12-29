@@ -1,0 +1,66 @@
+name: Exact stock Python socket-family diagnostic (no publication)
+on:
+  push:
+    branches: ['diagnostic/jammy-python-socket-family']
+permissions:
+  contents: read
+jobs:
+  socket-family:
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['22.04', '24.04']
+    runs-on: ubuntu-${{ matrix.ubuntu }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reproduce exact fixture argument on stock distribution Python
+        env:
+          EXPECT_UBUNTU: ${{ matrix.ubuntu }}
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "$ID" = ubuntu && test "$VERSION_ID" = "$EXPECT_UBUNTU"
+          /usr/bin/python3 --version
+          dpkg-query -W python3-minimal
+          /usr/bin/python3 -I - <<'PYCODE'
+          import ast, os, pathlib, select, socket, subprocess, sys
+          source=pathlib.Path("tests/e2e/safe-apply-native.py").read_text()
+          assert "str(socket.AF_INET if f==4 else socket.AF_INET6)" in source
+          tree=ast.parse(source)
+          function=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="single_profile_rule_acceptance")
+          values={}
+          for n in function.body:
+              if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id in ("udp_server","udp_client"):
+                  values[n.targets[0].id]=ast.literal_eval(n.value)
+          assert set(values)=={"udp_server","udp_client"}
+          assert "int(sys.argv[1])" in values["udp_server"] and "int(sys.argv[1])" in values["udp_client"]
+          jammy=os.environ["EXPECT_UBUNTU"]=="22.04"
+          for af,address in ((socket.AF_INET,"127.0.0.1"),(socket.AF_INET6,"::1")):
+              print("family",af.name,"legacy argv",repr(str(af)),"numeric argv",repr(str(int(af))),flush=True)
+              for legacy in (True,False):
+                  arg=str(af) if legacy else str(int(af))
+                  with socket.socket(af,socket.SOCK_DGRAM) as reserve:
+                      reserve.bind((address,0))
+                      port=reserve.getsockname()[1]
+                  child=subprocess.Popen([sys.executable,"-u","-c",values["udp_server"],arg,address,str(port)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                  try:
+                      ready,_,_=select.select([child.stdout],[],[],5)
+                      line=child.stdout.readline().strip() if ready else ""
+                      if legacy and jammy:
+                          assert ready and line==""
+                          assert child.wait(timeout=5)!=0
+                          err=child.stderr.read(1024)
+                          print("actual legacy child stderr:",err.strip(),flush=True)
+                          assert "ValueError" in err and "invalid literal for int()" in err and af.name in err
+                      else:
+                          assert ready and line=="ready",(af.name,legacy)
+                          client=subprocess.run([sys.executable,"-c",values["udp_client"],arg,address,str(port)],capture_output=True,text=True,timeout=5)
+                          assert client.returncode==0,(af.name,legacy,client.stderr[:1024])
+                          print("PASS exact fixture child ready and actual loopback UDP echo",af.name,"legacy" if legacy else "numeric",flush=True)
+                  finally:
+                      if child.poll() is None:child.terminate()
+                      child.communicate(timeout=5)
+          PYCODE
