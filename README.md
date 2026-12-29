@@ -5,11 +5,23 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
-> Current source: **unpublished v0.3.15 compatibility-only candidate** for native Ubuntu 22.04 and 24.04 LTS x86_64. Latest published stable is [v0.3.14](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14), qualified for Ubuntu 24.04 only. Do not install the new candidate until both actual hosted native gates qualify. [Compatibility scope and gates](docs/UBUNTU_22_24_COMPATIBILITY_0.3.15.md).
+> This source implements v0.3.15 compatibility for native Ubuntu 22.04 and 24.04 LTS x86_64. Install only from an official public release after checking its `CI-GATES.json`; a source checkout or candidate artifact is not a release. [Compatibility scope and gates](docs/UBUNTU_22_24_COMPATIBILITY_0.3.15.md).
 
-## Install the published stable version on Ubuntu 24.04 LTS x86_64
+## Ubuntu version support
 
-[Stable v0.3.14 download and its English/Persian installation guides](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14). Ubuntu 22.04 support is in development on v0.3.15 only.
+| WallForge release | Ubuntu 22.04 LTS (Jammy) | Ubuntu 24.04 LTS (Noble) |
+| --- | --- | --- |
+| [v0.3.14 (published)](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14) | Not qualified | Qualified |
+| [v0.3.15 (release-gated)](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.15) | Supported only after dual native release qualification | Supported only after dual native release qualification |
+
+Both targets require native Ubuntu x86_64 with systemd; Docker is a distinct limited lab, not an equivalent production target. v0.3.15 targets exact Ubuntu UFW `0.36.1-4ubuntu0.1` on Jammy (VRRP unavailable) and `0.36.2-6` on Noble. Unknown releases fail installer preflight; unknown UFW versions or drift fail closed for affected typed capabilities. For v0.3.15, the official release page and its `CI-GATES.json` must confirm both native validators passed for the same signed package; if the page is not public or the evidence is missing, v0.3.15 is not qualified for installation. No independent security audit or production deployment guarantee.
+
+Versioned v0.3.15 guides: [English](docs/INSTALL_v0.3.15.en.md) · [فارسی](docs/INSTALL_v0.3.15.fa.md) · [Release notes](docs/RELEASE_NOTES_v0.3.15.md). Use the official release assets and checksums when the release is public.
+
+## Install a qualified public release
+
+- [v0.3.14 download and installation guides](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14): Ubuntu 24.04 LTS x86_64 only.
+- [v0.3.15 download and installation guides](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.15): Ubuntu 22.04 and 24.04 LTS x86_64, **only when the official release is public and `CI-GATES.json` confirms dual native qualification**. Do not install an unpublished candidate or use v0.3.14 on Jammy.
 
 > [!WARNING]
 > Not independently security audited. Use a recoverable Ubuntu host and trusted access only. The API listens on loopback HTTPS; never expose it directly on the Internet.

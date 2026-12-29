@@ -70,7 +70,14 @@ jobs:
           cp -a frontend/dist/wallforge/browser/. preview/api/wwwroot/
           sudo apt-get update -qq
           sudo apt-get install -y -qq ${{ matrix.compiler }} libpam0g-dev
-          ${{ matrix.compiler }} -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          if [[ '${{ matrix.guest }}' == 22.04 ]]; then
+            gcc-12 -O2 -dM -E -x c /dev/null | awk '/^#define _FORTIFY_SOURCE / {print; found=1} END{if(!found) print "_FORTIFY_SOURCE not predefined"}' | tee ../evidence/pam-helper-default-fortify.txt
+            pam_flags=(-O2 -Wall -Wextra -Werror -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3)
+            gcc-12 "${pam_flags[@]}" -include features.h -dM -E -x c /dev/null | grep -Fx '#define __USE_FORTIFY_LEVEL 3' | tee ../evidence/pam-helper-effective-fortify.txt
+            gcc-12 "${pam_flags[@]}" -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          else
+            ${{ matrix.compiler }} -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -o preview/wallforge-pam-auth src/WallForge.PamHelper/wallforge-pam-auth.c -lpam
+          fi
           cp ops/pam.d/wallforge preview/pam-wallforge
           cp ops/sudoers.d/wallforge preview/sudoers-wallforge
           cp ops/local-preview/install.sh preview/install.sh
