@@ -7,6 +7,17 @@ WallForge is an early-stage, open-source web application for **safe Ubuntu firew
 
 > Current source: **unpublished v0.3.15 compatibility-only candidate** for native Ubuntu 22.04 and 24.04 LTS x86_64. Latest published stable is [v0.3.14](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14), qualified for Ubuntu 24.04 only. Do not install the new candidate until both actual hosted native gates qualify. [Compatibility scope and gates](docs/UBUNTU_22_24_COMPATIBILITY_0.3.15.md).
 
+## Ubuntu version support
+
+| WallForge release | Ubuntu 22.04 LTS (Jammy) | Ubuntu 24.04 LTS (Noble) |
+| --- | --- | --- |
+| [v0.3.14 (published)](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14) | Not qualified | Qualified |
+| v0.3.15 (candidate) | Target: qualification pending | Target: qualification pending |
+
+Both targets require native Ubuntu x86_64 with systemd; Docker is a distinct limited lab, not an equivalent production target. v0.3.15 targets exact Ubuntu UFW `0.36.1-4ubuntu0.1` on Jammy (VRRP unavailable) and `0.36.2-6` on Noble. Unknown releases fail installer preflight; unknown UFW versions or drift fail closed for affected typed capabilities. v0.3.15 support must not be claimed until the same signed package passes both actual native gates. No independent security audit or production deployment guarantee.
+
+Candidate guides: [English](docs/INSTALL_v0.3.15.en.md) · [فارسی](docs/INSTALL_v0.3.15.fa.md) · [Release notes](docs/RELEASE_NOTES_v0.3.15.md). These are pending published qualification; use the official release files once released.
+
 ## Install the published stable version on Ubuntu 24.04 LTS x86_64
 
 [Stable v0.3.14 download and its English/Persian installation guides](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14). Ubuntu 22.04 support is in development on v0.3.15 only.

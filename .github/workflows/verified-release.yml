@@ -1,0 +1,81 @@
+name: Verify, stage or publish qualified release
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Verify only, stage existing/new draft, or publish previously verified draft
+        type: choice
+        options: [verify, stage, publish]
+        required: true
+      version:
+        description: Exact semantic version (without v)
+        required: true
+        type: string
+      source:
+        description: Exact current main merge commit SHA
+        required: true
+        type: string
+      pr:
+        description: Exact merged qualification pull request number
+        required: true
+        type: string
+      gates:
+        description: JSON mapping fixed gate keys to exact run IDs (see docs)
+        required: true
+        type: string
+      release_id:
+        description: Existing exact draft numeric ID; 0 only for verify or new draft stage
+        required: true
+        default: '0'
+        type: string
+      allow_hosted_cgroup_blocker:
+        description: Explicitly accept exact known pre-app hosted cgroup blocker only
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: wallforge-verified-release
+  cancel-in-progress: false
+jobs:
+  refuse-other-ref:
+    if: github.repository != 'mehrdadbahrainy/wallforge' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: echo "Release dispatch must target the exact main branch"; exit 1
+  verify:
+    if: github.repository == 'mehrdadbahrainy/wallforge' && github.ref == 'refs/heads/main' && inputs.mode == 'verify'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify release without mutation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_INPUT: ${{ toJSON(inputs) }}
+        run: python3 ops/release/verified_release.py
+  stage-or-publish:
+    if: github.repository == 'mehrdadbahrainy/wallforge' && github.ref == 'refs/heads/main' && (inputs.mode == 'stage' || inputs.mode == 'publish')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reverify qualification and perform only the explicitly selected release phase
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_INPUT: ${{ toJSON(inputs) }}
+        run: python3 ops/release/verified_release.py
