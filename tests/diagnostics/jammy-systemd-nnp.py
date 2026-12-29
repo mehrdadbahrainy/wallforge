@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Disposable hosted VM diagnostic only. No production use or authentication policy changes."""
-import ctypes, http.cookiejar, json, os, pathlib, pwd, resource, secrets, ssl, stat, struct, subprocess, sys, urllib.error, urllib.request
+import ctypes, http.cookiejar, json, os, pathlib, pwd, re, resource, secrets, ssl, stat, struct, subprocess, sys, urllib.error, urllib.request
 
 ACCOUNT = "wf-compat-probe"
 SERVICE = "wallforge-api"
@@ -73,11 +73,12 @@ def invoke(props, cmd, *, input=None):
         argv.append("--setenv=" + k + "=" + v)
     return run(argv + cmd, input=input, timeout=60)
 
-def identity(s):
+def identity(s, *, expected_inh=0):
     entry = pwd.getpwnam(SERVICE)
     assert all(int(x) == entry.pw_uid for x in s["Uid"])
     assert all(int(x) == entry.pw_gid for x in s["Gid"])
-    for k in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
+    assert int(s["CapInh"][0], 16) == expected_inh
+    for k in ("CapPrm", "CapEff", "CapAmb"):
         assert int(s[k][0], 16) == 0
     assert s["Seccomp"] == ["2"] and int(s["Seccomp_filters"][0]) > 0
     assert s["Umask"] == ["0077"] and "0" not in s["Groups"]
@@ -120,7 +121,27 @@ def main():
         orig = fields(pid)
         orig_m = mount_flags(pid)
         print("original_api", json.dumps({"fields":orig, "mounts":orig_m}, sort_keys=True), flush=True)
-        identity(orig)
+        identity(orig, expected_inh=(0x200100 if version == "24.04" else 0))
+        if version == "24.04":
+            # Existing Noble process has exactly two inherited bits from systemd setup,
+            # not permitted/effective/ambient authority. Check bounded stock executable
+            # xattrs for a corresponding inheritable-file capability, never execute them.
+            scan = run(["/usr/sbin/getcap", "-r", "/usr", "/opt", "/var/lib/wallforge"], timeout=60)
+            assert len(scan.stdout) <= 65536 and not scan.stderr
+            rows = scan.stdout.decode().splitlines()
+            assert len(rows) <= 512
+            matching = []
+            for row in rows:
+                path, sep, caps = row.partition(" ")
+                assert sep and path.startswith(("/usr/", "/opt/", "/var/lib/wallforge/"))
+                found = False
+                for names, flags in re.findall(r"([a-z0-9_,]+)=([eip]+)", caps):
+                    found = True
+                    if "i" in flags and set(names.split(",")) & {"cap_sys_admin", "cap_setpcap"}:
+                        matching.append(path)
+                assert found
+            print("stock executable file capability inventory", json.dumps({"entries":len(rows), "matching_inheritable_paths":matching}, sort_keys=True))
+            assert not matching, "matching file capability requires independent review"
         root_good = helper(password, sudo=False)
         root_bad = helper(b"invalid-" + password, sudo=False)
         root_status = helper(b"", sudo=False)
@@ -144,7 +165,7 @@ def main():
              ["/usr/bin/python3", "-I", SCRIPT, "--child"], input=password)
         normal_result = json.loads(normal.stdout)
         print("full_user_setup", json.dumps(normal_result, sort_keys=True))
-        identity(normal_result["fields"])
+        identity(normal_result["fields"], expected_inh=(0x200100 if version == "24.04" else 0))
         assert normal_result["fields"]["NoNewPrivs"] == orig["NoNewPrivs"]
         assert normal_result["fields"]["Groups"] == orig["Groups"]
         assert normal_result["mounts"] == orig_m and normal_result["private_tmp"]

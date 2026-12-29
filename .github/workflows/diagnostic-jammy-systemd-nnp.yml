@@ -54,6 +54,8 @@ jobs:
           m() { sudo multipass exec wf-nnp -- "$@"; }
           m cloud-init status --wait
           m bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(uname -m)" = x86_64; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "$EXPECT_UBUNTU"
+          # Read-only absent-unit behavior before install; record exact exit and property.
+          m sudo bash -c 'set +e; systemctl show -p LoadState --value wallforge-api.service; printf "fresh LoadState rc=%s\\n" "$?"; systemctl show -p DropInPaths --value wallforge-api.service; printf "fresh DropInPaths rc=%s\\n" "$?"'
           sudo multipass transfer bundle/wallforge-v0.3.15-linux-x64.tar.gz wf-nnp:/tmp/wf-candidate.tar.gz
           sudo multipass transfer tests/diagnostics/jammy-systemd-nnp.py wf-nnp:/tmp/wf-systemd-nnp-diagnostic.py
           m bash -ec 'mkdir -p /tmp/wf-bundle; tar -xzf /tmp/wf-candidate.tar.gz -C /tmp/wf-bundle; test "$(cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = abba3f69bbf09e9cea78c7e656d5692cd1f14ea6'
