@@ -39,9 +39,12 @@ def verify(c, net, name, port, image):
           and h['NetworkMode'] == name and h.get('PidMode', '') == ''
           and h.get('IpcMode') == 'private' and not h.get('UTSMode')
           and not h.get('UsernsMode'), 'Container namespaces are not the launch contract')
-    for key in ('Binds', 'Mounts', 'VolumesFrom', 'Devices', 'DeviceRequests', 'SecurityOpt', 'CapDrop',
+    for key in ('Binds', 'Mounts', 'VolumesFrom', 'Devices', 'DeviceRequests', 'CapDrop',
                 'ExtraHosts', 'Links', 'GroupAdd', 'Dns', 'DnsOptions', 'DnsSearch'):
         check(not h.get(key), 'Unexpected Docker permission/configuration: ' + key)
+    # Engine 28/API 1.48+ exposes only the container's own private cgroup mount writable.
+    # No other security option (in particular LSM/seccomp override or systempaths unmask).
+    check(h.get('SecurityOpt') == ['writable-cgroups=true'], 'Unexpected Docker security options')
     check(set(c.removeprefix('CAP_') for c in h.get('CapAdd') or []) == {'NET_ADMIN', 'SYS_ADMIN'}, 'Unexpected capability set')
     check(h.get('Tmpfs') == {'/run': 'rw,nosuid,nodev', '/run/lock': 'rw,nosuid,nodev'}
           and all(m['Type'] == 'tmpfs' and m['Destination'] in ('/run', '/run/lock')
@@ -87,6 +90,15 @@ def main():
     check(not os.environ.get('DOCKER_HOST'), 'Explicit remote daemon override is unsupported')
     endpoint = inspect('context', 'inspect')['Endpoints']['docker']['Host']
     check(endpoint.startswith(('unix:///', 'npipe:////./pipe/')), 'Only a local Docker Engine is supported')
+    api = docker('version', '--format', '{{.Server.APIVersion}}', capture=True).strip()
+    try:
+        version = tuple(int(part) for part in api.split('.'))
+    except ValueError:
+        version = ()
+    check(len(version) == 2 and version >= (1, 48),
+          'Requires Docker Engine 28/API 1.48+ for private writable cgroups; no unsafe fallback')
+    check(docker('info', '--format', '{{.CgroupVersion}}', capture=True).strip() == '2',
+          'Requires cgroup v2; no unsafe fallback')
     name = 'wf-writable-' + secrets.token_hex(5)
     url = f'https://127.0.0.1:{args.port}'
     created = False
@@ -100,11 +112,12 @@ def main():
             net = inspect('network', 'inspect', name)
             check(net['Driver'] == 'bridge' and not net.get('Containers'), 'Network is not a new bridge')
             docker('run', '-d', '--name', name, '--hostname', name, '--network', name,
-                   '--cgroupns=private', '--ipc=private', '--cap-add=NET_ADMIN', '--cap-add=SYS_ADMIN',
+                   '--cgroupns=private', '--ipc=private', '--security-opt', 'writable-cgroups=true',
+                   '--cap-add=NET_ADMIN', '--cap-add=SYS_ADMIN',
                    '--tmpfs', '/run:rw,nosuid,nodev', '--tmpfs', '/run/lock:rw,nosuid,nodev',
                    '--stop-signal', 'SIGRTMIN+3', '--restart=no', '-p', f'127.0.0.1:{args.port}:5443',
                    '--entrypoint', '/bin/bash', image, '-c',
-                   'test "$(cat /proc/self/cgroup)" = "0::/" && mount -o remount,rw /sys/fs/cgroup && exec /lib/systemd/systemd')
+                   'test "$(cat /proc/self/cgroup)" = "0::/" && test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs && exec /lib/systemd/systemd')
             created = True
             for _ in range(40):
                 c = inspect('inspect', name)
@@ -116,7 +129,7 @@ def main():
             else:
                 raise RuntimeError('Systemd did not become ready')
             verify(inspect('inspect', name), inspect('network', 'inspect', name), name, args.port, image)
-            docker('exec', name, 'bash', '-ec', 'test "$(cat /proc/1/comm)" = systemd; grep -q "^0::/init.scope" /proc/1/cgroup; install -d -m 0755 /etc/wallforge /bundle')
+            docker('exec', name, 'bash', '-ec', 'test "$(cat /proc/1/comm)" = systemd; grep -q "^0::/init.scope" /proc/1/cgroup; findmnt -rn -o VFS-OPTIONS --mountpoint /sys/fs/cgroup | grep -Eq "(^|,)rw(,|$)"; test -d /sys/fs/cgroup/init.scope; install -d -m 0755 /etc/wallforge /bundle')
             docker('exec', '-i', name, 'bash', '-ec', 'umask 077; cat >/etc/wallforge/docker-writable-lab; chmod 0444 /etc/wallforge/docker-writable-lab',
                    input=f'wallforge-docker-writable-v1 {name}\n')
             docker('cp', str(args.archive.resolve()), name + ':/bundle.tar.gz')
