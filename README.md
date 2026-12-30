@@ -5,6 +5,8 @@
 WallForge is an early-stage, open-source web application for **safe Ubuntu firewall, service and local Linux access management**.
 
 
+> **Latest public release: [v0.3.15](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.15).** For planned features and the fresh Ubuntu preparation path, see the [new product roadmap](docs/PRODUCT_ROADMAP_AFTER_0.3.15.md). Storage is the next v0.4.0 priority; it is not shipped in v0.3.15.
+>
 > This source implements v0.3.15 compatibility for native Ubuntu 22.04 and 24.04 LTS x86_64. Install only from an official public release after checking its `CI-GATES.json`; a source checkout or candidate artifact is not a release. [Compatibility scope and gates](docs/UBUNTU_22_24_COMPATIBILITY_0.3.15.md).
 
 ## Ubuntu version support
@@ -12,7 +14,7 @@ WallForge is an early-stage, open-source web application for **safe Ubuntu firew
 | WallForge release | Ubuntu 22.04 LTS (Jammy) | Ubuntu 24.04 LTS (Noble) |
 | --- | --- | --- |
 | [v0.3.14 (published)](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.14) | Not qualified | Qualified |
-| [v0.3.15 (release-gated)](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.15) | Supported only after dual native release qualification | Supported only after dual native release qualification |
+| [v0.3.15 (published)](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.15) | Qualified in exact native release gates | Qualified in exact native release gates |
 
 Both targets require native Ubuntu x86_64 with systemd; Docker is a distinct limited lab, not an equivalent production target. v0.3.15 targets exact Ubuntu UFW `0.36.1-4ubuntu0.1` on Jammy (VRRP unavailable) and `0.36.2-6` on Noble. Unknown releases fail installer preflight; unknown UFW versions or drift fail closed for affected typed capabilities. For v0.3.15, the official release page and its `CI-GATES.json` must confirm both native validators passed for the same signed package; if the page is not public or the evidence is missing, v0.3.15 is not qualified for installation. No independent security audit or production deployment guarantee.
 
@@ -69,7 +71,7 @@ The owner accepted the previous unpublished local 0.3.1 lab. Those service-disco
 - **Installed systemd services:** combined name/runtime/load/boot filtering, reversible accessible column sorting, counts and reset. See [installed service filters and sorting](docs/SERVICE_INVENTORY_FILTERS.md) and [Issue #20](https://github.com/mehrdadbahrainy/wallforge/issues/20).
 - **Local APT package catalogue:** bounded, admin-only search/page of names, descriptions, installed and candidate versions and verified installed package file evidence; never updates repositories or installs packages. See [catalogue help, prerequisites and limitations](docs/APT_CATALOGUE.md) and [Issue #19](https://github.com/mehrdadbahrainy/wallforge/issues/19).
 
-Existing selected service lifecycle allowlist and default Docker read-only boundary remain unchanged; [#21 opt-in isolated writable lab](docs/DOCKER_LAB_WRITABLE.md) is a separate host-attested experimental mode, with no arbitrary commands or unreviewed installation permissions. See [local candidate version/installation/test checklist](docs/LOCAL_CANDIDATE_0.3.1.md). Previous local 0.3.1 and corrected 0.3.2 were accepted in isolated Windows labs; 0.3.3 was independently accepted locally; 0.3.4 passed distinct actual local acceptance. Latest public release is 0.3.0.
+Existing selected service lifecycle allowlist and default Docker read-only boundary remain unchanged; [#21 opt-in isolated writable lab](docs/DOCKER_LAB_WRITABLE.md) is a separate host-attested experimental mode, with no arbitrary commands or unreviewed installation permissions. See [local candidate version/installation/test checklist](docs/LOCAL_CANDIDATE_0.3.1.md). Previous local 0.3.1 and corrected 0.3.2 were accepted in isolated Windows labs; 0.3.3 was independently accepted locally; 0.3.4 passed distinct actual local acceptance. At that historical candidate checkpoint the latest public release was 0.3.0; the current release is v0.3.15.
 
 Development candidate only: [System information / host Overview (#52)](docs/HOST_OVERVIEW.md) adds an authenticated, read-only scoped CPU, memory, OS, uptime and root filesystem summary. Native and container resource semantics are distinguished; exact installed verification remains pending.
 
