@@ -1,4 +1,5 @@
 """Fail-closed GitHub Actions-only release of previously qualified exact main bytes."""
+import base64
 import datetime
 import hashlib
 import json
@@ -43,6 +44,54 @@ ARTIFACT_PRODUCERS = {
 REQUIRED_ARTIFACTS = {'wallforge-candidate-unpublished'} | {
     f'{kind}-evidence-{d}' for d in DISTROS for kind in ('native-ubuntu','native-storage-upgrade')
 }
+# Fixed, non-configurable exception for ONE separately qualified release-controller merge.
+# Every other leaf path, mode, type and blob id must be byte-identical to the qualified source.
+CONTROLLER_PATHS = frozenset({
+    'ops/release/verified_release.py','tests/release/test_verified_release.py',
+    'docs/VERIFIED_RELEASE_PIPELINE.md','.github/workflows/verified-release.yml',
+    '.github/workflows/release-contract.yml',
+})
+VERIFIED_INPUT_OLD = """      source:
+        description: Exact current main merge commit SHA
+        required: true
+        type: string
+      pr:
+"""
+VERIFIED_INPUT_NEW = """      source:
+        description: Exact qualified main merge commit SHA (package source)
+        required: true
+        type: string
+      controller:
+        description: Exact live main release-controller SHA (equals source for ordinary release)
+        required: true
+        type: string
+      controller_pr:
+        description: Exact merged controller-only PR number or 0 for ordinary release
+        required: true
+        default: '0'
+        type: string
+      controller_contract_run:
+        description: Exact successful controller-main release-contract run ID or 0 for ordinary release
+        required: true
+        default: '0'
+        type: string
+      pr:
+"""
+CONTRACT_TRIGGER_OLD = """      - 'docs/VERIFIED_RELEASE_PIPELINE.md'
+permissions:
+"""
+CONTRACT_TRIGGER_NEW = """      - 'docs/VERIFIED_RELEASE_PIPELINE.md'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/verified-release.yml'
+      - '.github/workflows/release-contract.yml'
+      - 'ops/release/**'
+      - 'tests/release/**'
+      - 'docs/VERIFIED_RELEASE_PIPELINE.md'
+permissions:
+"""
+
 
 
 class Refused(RuntimeError): pass
@@ -84,18 +133,24 @@ def hashfile(path):
     with path.open('rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()
 
 def parse_input(raw):
-    require(isinstance(raw, dict) and set(raw)=={'mode','version','source','pr','gates','release_id','allow_hosted_cgroup_blocker'}, 'unexpected or missing input')
-    mode=raw['mode']; version=raw['version']; source=raw['source']
+    require(isinstance(raw, dict) and set(raw)=={'mode','version','source','controller','controller_pr','controller_contract_run','pr','gates','release_id','allow_hosted_cgroup_blocker'}, 'unexpected or missing input')
+    mode=raw['mode']; version=raw['version']; source=raw['source'];controller=raw['controller']
     require(mode in ('verify','stage','publish'), 'unknown mode')
     require(isinstance(version,str) and re.fullmatch(r'(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})',version), 'invalid stable version')
     require(isinstance(source,str) and re.fullmatch(r'[0-9a-f]{40}',source), 'exact commit required')
+    require(isinstance(controller,str) and re.fullmatch(r'[0-9a-f]{40}',controller),'exact controller commit required')
+    for key in ('controller_pr','controller_contract_run'):
+        require(isinstance(raw[key],str) and re.fullmatch(r'0|[1-9][0-9]{0,18}',raw[key]),'invalid explicit '+key)
+    cp=int(raw['controller_pr']);cg=int(raw['controller_contract_run'])
+    require((controller==source and cp==cg==0) or (controller!=source and cp>0 and cg>0),'controller mode must be explicit')
     require(isinstance(raw['pr'],str) and re.fullmatch(r'[1-9][0-9]{0,12}',raw['pr']), 'exact PR required')
     require(isinstance(raw['release_id'],str) and re.fullmatch(r'0|[1-9][0-9]{0,18}',raw['release_id']), 'invalid release ID')
     ids=json.loads(raw['gates']); require(isinstance(ids,dict) and set(ids)==set(GATES), 'all eight exact run IDs required')
     require(all(type(i) is int and i>0 for i in ids.values()) and len(set(ids.values()))==len(ids), 'invalid/duplicate run IDs')
+    require(controller==source or (cp!=int(raw['pr']) and cg not in ids.values()),'controller proof overlaps original qualification')
     require(type(raw['allow_hosted_cgroup_blocker']) is bool,'explicit blocker boolean required')
     id=int(raw['release_id']); require(mode!='publish' or id>0,'publish needs previously staged draft ID')
-    return dict(mode=mode,version=version,source=source,pr=int(raw['pr']),gates=ids,release_id=id,allow_hosted_cgroup_blocker=raw['allow_hosted_cgroup_blocker'])
+    return dict(mode=mode,version=version,source=source,controller=controller,controller_pr=cp,controller_contract_run=cg,pr=int(raw['pr']),gates=ids,release_id=id,allow_hosted_cgroup_blocker=raw['allow_hosted_cgroup_blocker'])
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl): return None
@@ -130,10 +185,67 @@ class GitHub:
         self.gh('attestation','verify',str(p),'--repo',REPO,'--signer-workflow',f'{REPO}/{PACKAGE_WORKFLOW}','--source-digest',source,'--source-ref','refs/heads/main','--deny-self-hosted-runners',stdout=subprocess.DEVNULL)
 
 class Qualification:
-    def __init__(self,client,i,work,docs):self.c=client;self.i=i;self.work=work;self.docs=docs;self.source=i['source'];self.tag='v'+i['version'];self.tar=f'wallforge-{self.tag}-linux-x64.tar.gz';self.actual_jobs={};self.latest_actual={};self.artifact_proofs=[];self.selected_artifacts={}
+    def __init__(self,client,i,work,docs):
+        self.c=client;self.i=i;self.work=work;self.docs=docs;self.source=i['source'];self.controller=i['controller'];self.tag='v'+i['version'];self.tar=f'wallforge-{self.tag}-linux-x64.tar.gz';self.actual_jobs={};self.latest_actual={};self.artifact_proofs=[];self.selected_artifacts={};self.controller_proof=None;self.source_commit=None
     def main(self):
-        ref=self.c.api(f'repos/{REPO}/git/ref/heads/main')['object'];require(ref['type']=='commit' and ref['sha']==self.source,'main moved')
-        return self.c.api(f'repos/{REPO}/git/commits/{self.source}')
+        ref=self.c.api(f'repos/{REPO}/git/ref/heads/main')['object'];require(ref['type']=='commit' and ref['sha']==self.controller,'main/controller moved')
+        if self.source_commit is None:
+            source=self.c.api(f'repos/{REPO}/git/commits/{self.source}')
+            require(source.get('sha')==self.source,'qualified source commit mismatch')
+            if self.controller==self.source:
+                self.controller_proof={'mode':'same-qualified-source','sha':self.source,'tree':source['tree']['sha']}
+            else:self.controller_proof=self.verify_controller(source)
+            self.source_commit=source
+        return self.source_commit
+    def leaf_tree(self,sha):
+        require(isinstance(sha,str) and re.fullmatch(r'[0-9a-f]{40}',sha),'invalid tree SHA')
+        t=self.c.api(f'repos/{REPO}/git/trees/{sha}?recursive=1');require(t.get('sha')==sha and t.get('truncated') is False and isinstance(t.get('tree'),list) and 0<len(t['tree'])<=10000,'unavailable/truncated controller tree')
+        files={};seen=set()
+        for e in t['tree']:
+            path=e.get('path');mode=e.get('mode');kind=e.get('type');oid=e.get('sha')
+            require(isinstance(path,str) and path and len(path)<=4096 and not path.startswith('/') and all(p not in ('','.','..') for p in path.split('/')) and not any(ord(c)<32 or ord(c)==127 for c in path) and path not in seen,'invalid/duplicate controller tree path')
+            seen.add(path);require(isinstance(oid,str) and re.fullmatch(r'[0-9a-f]{40}',oid),'invalid tree entry object')
+            require((kind=='tree' and mode=='040000') or (kind=='blob' and mode in ('100644','100755','120000')) or (kind=='commit' and mode=='160000'),'invalid tree entry type/mode')
+            if kind!='tree':files[path]=(mode,kind,oid)
+        return files
+    def blob(self,sha):
+        b=self.c.api(f'repos/{REPO}/git/blobs/{sha}')
+        require(b.get('sha')==sha and b.get('encoding')=='base64' and type(b.get('size')) is int and 0<b['size']<=65536 and isinstance(b.get('content'),str) and len(b['content'])<=100000,'invalid controller workflow blob')
+        try:raw=base64.b64decode(b['content'].replace('\n',''),validate=True);text=raw.decode('utf-8')
+        except (ValueError,UnicodeError):raise Refused('invalid controller workflow bytes')
+        require(len(raw)==b['size'] and hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==sha,'controller workflow blob bytes differ')
+        return text
+    def verify_controller(self,source):
+        controller=self.c.api(f'repos/{REPO}/git/commits/{self.controller}')
+        require(controller.get('sha')==self.controller and len(controller.get('parents',[]))==2 and controller['parents'][0]['sha']==self.source,'controller is not one direct merge successor')
+        head=controller['parents'][1]['sha'];number=self.i['controller_pr'];pr=self.c.api(f'repos/{REPO}/pulls/{number}')
+        require(pr.get('number')==number and pr.get('merged') is True and pr.get('merge_commit_sha')==self.controller
+                and pr['base']['ref']=='main' and pr['base']['sha']==self.source
+                and pr['base']['repo']['id']==REPO_ID and pr['base']['repo']['full_name']==REPO
+                and pr['head']['sha']==head and pr['head']['repo']['id']==REPO_ID and pr['head']['repo']['full_name']==REPO,
+                'controller PR ancestry/repository mismatch')
+        head_commit=self.c.api(f'repos/{REPO}/git/commits/{head}')
+        require(head_commit.get('sha')==head and head_commit['tree']['sha']==controller['tree']['sha'],'controller PR/main tree mismatch')
+        before=self.leaf_tree(source['tree']['sha']);after=self.leaf_tree(controller['tree']['sha'])
+        require(set(before)==set(after),'controller added/deleted/renamed leaf path')
+        changed={p for p in before if before[p]!=after[p]}
+        require(changed==CONTROLLER_PATHS,'controller changed unexpected or missing path')
+        for path in changed:
+            require(before[path][:2]==after[path][:2]==('100644','blob') and before[path][2]!=after[path][2],'controller changed path mode/type or not bytes')
+        for path,old,new in (('.github/workflows/verified-release.yml',VERIFIED_INPUT_OLD,VERIFIED_INPUT_NEW),
+                             ('.github/workflows/release-contract.yml',CONTRACT_TRIGGER_OLD,CONTRACT_TRIGGER_NEW)):
+            old_text=self.blob(before[path][2]);new_text=self.blob(after[path][2])
+            require(old_text.count(old)==1 and new_text==old_text.replace(old,new,1),'controller workflow changed beyond fixed input/trigger-only diff: '+path)
+        run_id=self.i['controller_contract_run'];run=self.c.api(f'repos/{REPO}/actions/runs/{run_id}')
+        require(run.get('id')==run_id and run.get('head_sha')==self.controller and run.get('head_repository',{}).get('full_name')==REPO
+                and run.get('event')=='push' and run.get('head_branch')=='main' and run.get('path')=='.github/workflows/release-contract.yml'
+                and run.get('status')=='completed' and run.get('conclusion')=='success','wrong or failed controller-main contract run')
+        jobs,history=self.attempt_jobs(run,'controller-contract',self.controller,{'contract'})
+        require(jobs['contract']['conclusion']=='success','controller contract job failed')
+        return {'mode':'direct-control-only-successor','sha':self.controller,'tree':controller['tree']['sha'],'pr':number,'prHead':head,
+                'qualifiedSource':self.source,'qualifiedSourceTree':source['tree']['sha'],
+                'changedControlBlobs':[{'path':p,'mode':'100644','sourceBlob':before[p][2],'controllerBlob':after[p][2]} for p in sorted(changed)],
+                'contractRun':run_id,'contractJob':jobs['contract']['id'],'contractAttemptHistory':history}
     def lineage(self):
         main=self.main(); p=self.c.api(f'repos/{REPO}/pulls/{self.i["pr"]}');require(p['merged'] and p['merge_commit_sha']==self.source and p['base']['ref']=='main' and p['head']['repo']['full_name']==REPO,'merged PR mismatch')
         head=p['head']['sha'];require(len(main['parents'])==2 and main['parents'][1]['sha']==head,'ancestry not exact merge')
@@ -236,13 +348,19 @@ class Qualification:
                    'producerJobId':p['jobId'],'producerJobName':p['jobName'],'producerAttempt':p['attempt'],
                    'producerConclusion':p['conclusion']}
             by_name.setdefault(name,[]).append(proof)
-        for name in REQUIRED_ARTIFACTS:
-            group=by_name.get(name,[]);success=[m for m in group if m['producerConclusion']=='success']
-            require(len(success)==1 and success[0]['producerJobId']==latest[ARTIFACT_PRODUCERS[name]]['jobId'],
-                    'missing, duplicated or noncurrent successful artifact: '+name)
-            require(all(m['producerConclusion']=='failure' for m in group if m is not success[0]),
-                    'nonselected artifact is not explicitly from a failed producer: '+name)
-            self.selected_artifacts[name]=success[0]
+        for name in sorted(set(by_name) | REQUIRED_ARTIFACTS):
+            group=by_name.get(name,[]);success=[m for m in group if m['producerConclusion']=='success'];producer=latest[ARTIFACT_PRODUCERS[name]]
+            if name in REQUIRED_ARTIFACTS or producer['conclusion']=='success':
+                require(len(success)==1 and success[0]['producerJobId']==producer['jobId'],
+                        'missing, duplicated or noncurrent successful artifact: '+name)
+                require(all(m['producerConclusion']=='failure' for m in group if m is not success[0]),
+                        'nonselected artifact is not explicitly from a failed producer: '+name)
+                success[0]['currentSuccessfulEvidence']=True
+                if name in REQUIRED_ARTIFACTS:self.selected_artifacts[name]=success[0]
+            else:
+                require(producer['jobName'] in CGROUP_STEPS and producer['conclusion']=='failure'
+                        and all(m['producerConclusion']=='failure' for m in group),
+                        'optional evidence is not exclusively from admitted failed producers: '+name)
         self.artifact_proofs=sorted([m for group in by_name.values() for m in group],key=lambda m:(m['name'],m['producerAttempt'],m['id']))
         # Verify the original bytes/digest of every observed artifact, including failed-attempt
         # archives. Never extract failed evidence or substitute it for successful qualification.
@@ -250,7 +368,7 @@ class Qualification:
             aid=proof['id'];p=self.work/f'artifact-{aid}.zip'
             self.c.binary(f'repos/{REPO}/actions/artifacts/{aid}/zip',p)
             require(p.stat().st_size==proof['sizeBytes'] and hashfile(p)==proof['zipSha256'],'downloaded artifact differs: '+proof['name'])
-            proof['selectedForRelease']=self.selected_artifacts.get(proof['name']) is proof
+            proof['selectedForRelease']=self.selected_artifacts.get(proof['name']) is proof;proof.setdefault('currentSuccessfulEvidence',False)
 
     def artifact(self,name,limit):
         require(name in self.selected_artifacts,'required artifact not bound: '+name)
@@ -295,7 +413,7 @@ class Qualification:
         for lang in ('en','fa'):
             name=f'INSTALL-{self.tag}.{lang}.md';src=self.docs/f'INSTALL_{self.tag}.{lang}.md';require(src.is_file() and 0<src.stat().st_size<=65536 and self.tag in src.read_text(),'missing/wrong version guide');target=self.work/name;target.write_bytes(src.read_bytes());assets[name]=target
         notes=self.docs/f'RELEASE_NOTES_{self.tag}.md';require(notes.is_file() and 0<notes.stat().st_size<=65536 and self.tag in notes.read_text(),'missing/wrong release notes');body=notes.read_text()
-        ci={'version':self.i['version'],'mainCommit':self.source,'mainTree':tree,'qualifiedPr':self.i['pr'],'qualifiedPrHead':head,'gates':gates,'package':meta|{'tarSha256':sha,'signedProvenanceVerified':True},'nativeValidators':native,'artifactProducerProofs':self.artifact_proofs,'nativeTargets':list(DISTROS),'independentSecurityAudit':'not claimed','productionDeployment':'not claimed'}
+        ci={'version':self.i['version'],'mainCommit':self.source,'mainTree':tree,'qualifiedPr':self.i['pr'],'qualifiedPrHead':head,'gates':gates,'package':meta|{'tarSha256':sha,'signedProvenanceVerified':True},'nativeValidators':native,'artifactProducerProofs':self.artifact_proofs,'releaseController':self.controller_proof,'nativeTargets':list(DISTROS),'independentSecurityAudit':'not claimed','productionDeployment':'not claimed'}
         p=self.work/'CI-GATES.json';p.write_text(json.dumps(ci,sort_keys=True,indent=2)+'\n');assets[p.name]=p;p=self.work/'SHA256SUMS.txt';p.write_text(''.join(f'{hashfile(assets[n])}  {n}\n' for n in sorted(assets)));assets[p.name]=p
         return assets,body
     def tag_ref(self):
@@ -330,7 +448,7 @@ class Qualification:
 
 def main():
     require(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REF')=='refs/heads/main' and os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch','wrong repository/ref/event')
-    i=parse_input(json.loads(os.environ['RELEASE_INPUT']));require(os.environ.get('GITHUB_SHA')==i['source'],'workflow checkout must be exact current main source')
+    i=parse_input(json.loads(os.environ['RELEASE_INPUT']));require(os.environ.get('GITHUB_SHA')==i['controller'],'workflow checkout must be exact current main controller')
     with tempfile.TemporaryDirectory() as td:
         q=Qualification(GitHub(),i,pathlib.Path(td),pathlib.Path('docs'));assets,body=q.prepare();q.release(assets,body)
 if __name__=='__main__':main()
