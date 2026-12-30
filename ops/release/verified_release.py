@@ -1,5 +1,6 @@
 """Fail-closed GitHub Actions-only release of previously qualified exact main bytes."""
 import base64
+import contextlib
 import datetime
 import hashlib
 import http.client
@@ -8,6 +9,7 @@ import os
 import pathlib
 import re
 import selectors
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -39,6 +41,7 @@ MAX_ATTEMPTS = 8
 MAX_LOG_BYTES = 8 * 1024 * 1024
 MAX_STDERR_BYTES = 64 * 1024
 LOG_TIMEOUT_SECONDS = 60
+BINARY_TIMEOUT_SECONDS = 180
 MAX_TOTAL_ARTIFACT_BYTES = MAX_PACKAGE + 128 * 1024 * 1024
 ARTIFACT_PRODUCERS = {
     'wallforge-candidate-unpublished': 'package',
@@ -194,6 +197,22 @@ def bounded_log_command(argv,env):
         raise Refused('log transport failed') from None
 
 
+@contextlib.contextmanager
+def hard_binary_deadline():
+    # The verifier runs in the main thread of a hosted Linux Actions job.
+    # An independent timer interrupts even continuous trickling headers/body
+    # and final EOF reads, which socket inactivity timeouts alone cannot bound.
+    require(signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),'binary deadline timer already active')
+    def expired(_signum,_frame):raise Refused('binary download deadline exceeded')
+    previous=signal.signal(signal.SIGALRM,expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL,BINARY_TIMEOUT_SECONDS)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL,0)
+        signal.signal(signal.SIGALRM,previous)
+
+
 class GitHub:
     def gh(self,*args,**kw): return subprocess.run(['gh',*args],check=True,**kw)
     def api(self,path,payload=None,method='GET'):
@@ -220,42 +239,46 @@ class GitHub:
         request=urllib.request.Request('https://api.github.com/'+path,headers={
             'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/octet-stream',
             'X-GitHub-Api-Version':'2022-11-28','User-Agent':'WallForge release verification'})
-        deadline=time.monotonic()+180
-        try:
-            try:response=opener.open(request,timeout=30)
-            except urllib.error.HTTPError as error:
-                with error:
-                    require(error.code==302,'binary API response refused')
-                    location=error.headers.get('Location')
-                    require(isinstance(location,str) and 0<len(location)<=8192,'invalid signed binary redirect')
-                    target=urllib.parse.urlsplit(location)
-                    host=target.hostname or ''
-                    require(target.scheme=='https' and target.username is None and target.password is None and
-                            target.port in (None,443) and not target.fragment and
-                            (host in ('release-assets.githubusercontent.com','objects.githubusercontent.com') or
-                             re.fullmatch(r'productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net',host)),
-                            'untrusted signed binary redirect host')
-                # The signed URL is used once, WITHOUT Authorization, cookies,
-                # Referer, or automatic redirects; never log it or raw response.
-                response=opener.open(urllib.request.Request(location,headers={
-                    'Accept':'application/octet-stream','User-Agent':'WallForge release verification'}),timeout=30)
-            with response:
-                require(response.status==200,'binary download response refused')
-                length=response.headers.get('Content-Length')
-                require(length is None or (re.fullmatch(r'[0-9]{1,12}',length) and int(length)==size),'binary length mismatch')
-                require(response.headers.get('Content-Encoding') in (None,'identity'),'unexpected binary encoding')
-                with out.open('wb') as f:
-                    remaining=size
-                    while remaining:
+        deadline=time.monotonic()+BINARY_TIMEOUT_SECONDS
+        with hard_binary_deadline():
+            try:
+                try:response=opener.open(request,timeout=30)
+                except urllib.error.HTTPError as error:
+                    with error:
+                        require(error.code==302,'binary API response refused')
+                        location=error.headers.get('Location')
+                        require(isinstance(location,str) and 0<len(location)<=8192,'invalid signed binary redirect')
+                        target=urllib.parse.urlsplit(location)
+                        host=target.hostname or ''
+                        require(target.scheme=='https' and target.username is None and target.password is None and
+                                target.port in (None,443) and not target.fragment and
+                                (host in ('release-assets.githubusercontent.com','objects.githubusercontent.com') or
+                                 re.fullmatch(r'productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net',host)),
+                                'untrusted signed binary redirect host')
+                    # The signed URL is used once, WITHOUT Authorization, cookies,
+                    # Referer, or automatic redirects; never log it or raw response.
+                    response=opener.open(urllib.request.Request(location,headers={
+                        'Accept':'application/octet-stream','User-Agent':'WallForge release verification'}),timeout=30)
+                with response:
+                    require(response.status==200,'binary download response refused')
+                    length=response.headers.get('Content-Length')
+                    require(length is None or (re.fullmatch(r'[0-9]{1,12}',length) and int(length)==size),'binary length mismatch')
+                    require(response.headers.get('Content-Encoding') in (None,'identity'),'unexpected binary encoding')
+                    with out.open('wb') as f:
+                        remaining=size
+                        while remaining:
+                            require(time.monotonic()<=deadline,'binary download deadline exceeded')
+                            chunk=response.read(min(remaining,65536))
+                            require(0<len(chunk)<=remaining,'truncated/invalid binary download')
+                            f.write(chunk);remaining-=len(chunk)
                         require(time.monotonic()<=deadline,'binary download deadline exceeded')
-                        chunk=response.read(min(remaining,65536))
-                        require(0<len(chunk)<=remaining,'truncated/invalid binary download')
-                        f.write(chunk);remaining-=len(chunk)
-                    require(time.monotonic()<=deadline and not response.read(1),'oversize binary download')
-        except Refused as error:
-            raise Refused(str(error)) from None
-        except (urllib.error.URLError,OSError,ValueError,TypeError,http.client.HTTPException):
-            raise Refused('binary transport failed') from None
+                        extra=response.read(1)
+                        require(time.monotonic()<=deadline,'binary download deadline exceeded')
+                        require(not extra,'oversize binary download')
+            except Refused as error:
+                raise Refused(str(error)) from None
+            except (urllib.error.URLError,OSError,ValueError,TypeError,http.client.HTTPException):
+                raise Refused('binary transport failed') from None
     def logs(self,job):
         require(type(job) is int and 0<job<10**19,'invalid numeric log job')
         # The flag is permitted only here: raw bytes are bounded into memory,

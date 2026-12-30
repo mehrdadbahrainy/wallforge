@@ -7,6 +7,8 @@ import json
 import os
 import pathlib
 import sys
+import signal
+import time
 import tarfile
 import tempfile
 import unittest
@@ -356,3 +358,24 @@ class RawTransport(unittest.TestCase):
             opener.open.side_effect=[self.redirect('https://release-assets.githubusercontent.com/a?sig=secret'),self.redirect('https://objects.githubusercontent.com/b?sig=secret')]
             with self.assertRaises(r.Refused) as exc:r.GitHub().binary(path,out,1)
             self.assertNotIn('secret',str(exc.exception))
+
+    def test_binary_hard_deadline_interrupts_headers_body_and_final_eof(self):
+        class SlowResponse(io.BytesIO):
+            def __init__(self,slow_at):
+                super().__init__(b'x');self.status=200;self.headers={};self.calls=0;self.slow_at=slow_at
+            def read(self,size=-1):
+                self.calls+=1
+                if self.calls==self.slow_at:time.sleep(10)
+                return super().read(size)
+        path=f'repos/{r.REPO}/actions/artifacts/123/zip'
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(r.urllib.request,'build_opener') as builder, mock.patch.dict(os.environ,{'GH_TOKEN':'test-only'}), mock.patch.object(r,'BINARY_TIMEOUT_SECONDS',0.15):
+            out=pathlib.Path(td)/'bytes';opener=builder.return_value
+            old=signal.getsignal(signal.SIGALRM)
+            def slow_headers(*args,**kwargs):time.sleep(10)
+            for effect in (slow_headers,[SlowResponse(1)],[SlowResponse(2)]):
+                opener.open.side_effect=effect;start=time.monotonic()
+                with self.assertRaisesRegex(r.Refused,'deadline'):
+                    r.GitHub().binary(path,out,1)
+                self.assertLess(time.monotonic()-start,3)
+                self.assertEqual(signal.getitimer(signal.ITIMER_REAL),(0.0,0.0))
+                self.assertEqual(signal.getsignal(signal.SIGALRM),old)
