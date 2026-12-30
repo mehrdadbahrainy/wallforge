@@ -9,6 +9,7 @@ test "$(cat /proc/1/cgroup)" = 0::/init.scope
 mode=${1:-}
 test "$#" = 1
 manager_ns=$(readlink /proc/1/ns/mnt)
+[[ "$manager_ns" =~ ^mnt:\[[0-9]+\]$ ]]
 if [[ "$mode" == preflight ]]; then
   tmp_marker=$(mktemp /tmp/wf-ci-effective.XXXXXX)
   home_marker=$(mktemp /home/wf-ci-effective.XXXXXX)
@@ -24,7 +25,8 @@ if [[ "$mode" == preflight ]]; then
       --property=ProtectKernelLogs=true --property=LockPersonality=true \
       /usr/bin/bash -ec '
         test "$(id -u)" = "$1"
-        test "$(readlink /proc/self/ns/mnt)" != "$2"
+        unit_ns=$(readlink /proc/self/ns/mnt)
+        test -n "$unit_ns" && test "$unit_ns" != "$2"
         test ! -e "$3" && test ! -e "$4"
         grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
         for path in /usr /etc /sys/fs/cgroup /proc/sys; do
@@ -39,7 +41,9 @@ elif [[ "$mode" == installed ]]; then
     pid=$(systemctl show -p MainPID --value "$service")
     [[ "$pid" =~ ^[1-9][0-9]*$ ]]
     systemctl is-active --quiet "$service"
-    test "$(readlink "/proc/$pid/ns/mnt")" != "$manager_ns"
+    unit_ns=$(readlink "/proc/$pid/ns/mnt")
+    [[ "$unit_ns" =~ ^mnt:\[[0-9]+\]$ ]]
+    test "$unit_ns" != "$manager_ns"
     python3 - "$pid" "$service" <<'PYPROOF'
 import pathlib, pwd, re, sys
 pid, service=sys.argv[1:]
@@ -55,7 +59,9 @@ for line in pathlib.Path(f"/proc/{pid}/mountinfo").read_text().splitlines():
     mounts.append((p[4],p[5].split(",")))
 def flags(path):
     hits=[(m,f) for m,f in mounts if m=="/" or path==m or path.startswith(m+"/")]
-    return max(hits,key=lambda h:len(h[0]))[1]
+    longest=max(len(m) for m,f in hits)
+    selected=[set(f) for m,f in hits if len(m)==longest]
+    return set.intersection(*selected)
 for path in ("/usr","/sys/fs/cgroup"):
     assert "ro" in flags(path),(service,path,"effective readonly missing")
 assert any(m=="/home" and "ro" in f for m,f in mounts),(service,"effective ProtectHome mount absent")
