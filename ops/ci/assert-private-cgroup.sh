@@ -21,7 +21,7 @@ import json,sys
 c=json.load(sys.stdin)[0]
 h=c["HostConfig"]
 name=sys.argv[1]
-assert c["Name"]=="/"+name and c["State"]["Running"]
+assert c["Name"]=="/"+name and c["State"]["Running"] and c["Config"]["Tty"] and "container=docker" in c["Config"]["Env"]
 assert h["CgroupnsMode"]=="private" and not h["Privileged"] and not h["PidMode"] and not h["UsernsMode"] and not h["UTSMode"]
 assert h.get("SecurityOpt")==["writable-cgroups=true"]
 assert not any(h.get(k) for k in ("Binds","Mounts","VolumesFrom","Devices","DeviceRequests","CapDrop"))

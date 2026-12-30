@@ -38,7 +38,7 @@ def verify(c, net, name, port, image):
     check(not h['Privileged'] and h['CgroupnsMode'] == 'private'
           and h['NetworkMode'] == name and h.get('PidMode', '') == ''
           and h.get('IpcMode') == 'private' and not h.get('UTSMode')
-          and not h.get('UsernsMode'), 'Container namespaces are not the launch contract')
+          and not h.get('UsernsMode') and c['Config']['Tty'], 'Container namespaces/console are not the launch contract')
     for key in ('Binds', 'Mounts', 'VolumesFrom', 'Devices', 'DeviceRequests', 'CapDrop',
                 'ExtraHosts', 'Links', 'GroupAdd', 'Dns', 'DnsOptions', 'DnsSearch'):
         check(not h.get(key), 'Unexpected Docker permission/configuration: ' + key)
@@ -116,13 +116,13 @@ def main():
             docker('network', 'create', '--ipv6', name)
             net = inspect('network', 'inspect', name)
             check(net['Driver'] == 'bridge' and not net.get('Containers'), 'Network is not a new bridge')
-            docker('run', '-d', '--name', name, '--hostname', name, '--network', name,
+            docker('run', '-d', '--tty', '--env', 'container=docker', '--name', name, '--hostname', name, '--network', name,
                    '--cgroupns=private', '--ipc=private', '--security-opt', 'writable-cgroups=true',
                    '--cap-add=NET_ADMIN', '--cap-add=SYS_ADMIN',
                    '--tmpfs', '/run:rw,nosuid,nodev', '--tmpfs', '/run/lock:rw,nosuid,nodev',
                    '--stop-signal', 'SIGRTMIN+3', '--restart=no', '-p', f'127.0.0.1:{args.port}:5443',
                    '--entrypoint', '/bin/bash', image, '-c',
-                   'set -eu; printf "systemd startup cgroup: "; cat /proc/self/cgroup; printf "systemd startup cgroup filesystem: "; stat -fc %T /sys/fs/cgroup; findmnt -rn -o FSTYPE,VFS-OPTIONS,FSROOT --mountpoint /sys/fs/cgroup; test "$(cat /proc/self/cgroup)" = "0::/" || { echo "Private cgroup path check failed" >&2; exit 31; }; test "$(findmnt -rn -o FSTYPE --mountpoint /sys/fs/cgroup)" = cgroup2 || { echo "Private cgroup filesystem check failed" >&2; exit 32; }; findmnt -rn -o VFS-OPTIONS --mountpoint /sys/fs/cgroup | grep -Eq "(^|,)rw(,|$)" || { echo "Private cgroup mount is not writable" >&2; exit 33; }; export SYSTEMD_LOG_TARGET=console; exec /lib/systemd/systemd')
+                   'set -eu; printf "systemd startup cgroup: "; cat /proc/self/cgroup; printf "systemd startup cgroup filesystem: "; stat -fc %T /sys/fs/cgroup; findmnt -rn -o FSTYPE,VFS-OPTIONS,FSROOT --mountpoint /sys/fs/cgroup; test "$(cat /proc/self/cgroup)" = "0::/" || { echo "Private cgroup path check failed" >&2; exit 31; }; test "$(findmnt -rn -o FSTYPE --mountpoint /sys/fs/cgroup)" = cgroup2 || { echo "Private cgroup filesystem check failed" >&2; exit 32; }; findmnt -rn -o VFS-OPTIONS --mountpoint /sys/fs/cgroup | grep -Eq "(^|,)rw(,|$)" || { echo "Private cgroup mount is not writable" >&2; exit 33; }; export SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=info; exec /lib/systemd/systemd')
             created = True
             for _ in range(40):
                 c = inspect('inspect', name)
