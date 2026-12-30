@@ -12,7 +12,6 @@ import { WorkspaceNavigationComponent } from './workspace-navigation.component';
 import {AccountPresentationComponent} from './account-presentation.component';
 import {HeaderEnvironmentComponent} from './header-environment.component';
 import { HostSummaryComponent } from './host-summary.component';
-import { StorageComponent } from './storage.component';
 import { RecentActivityComponent } from './recent-activity.component';
 
 interface Firewall { available: boolean; status: string; rules: string[]; error: string | null; }
@@ -25,7 +24,7 @@ type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services' | 'stora
 @Component({
   selector: 'wf-root',
   standalone: true,
-  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostSummaryComponent, WorkspaceNavigationComponent, PageHeadingComponent, HeaderEnvironmentComponent, AccountPresentationComponent, StorageComponent],
+  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostSummaryComponent, WorkspaceNavigationComponent, PageHeadingComponent, HeaderEnvironmentComponent, AccountPresentationComponent],
   templateUrl: './app.component.html'
 })
 export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {

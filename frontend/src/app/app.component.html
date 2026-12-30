@@ -58,15 +58,10 @@
         <div class="page-heading">@defer(on immediate){<div wfPageHeading [currentView]="currentView()" [mode]="mode"></div>}@placeholder{<div><h1 id="page-title">Loading workspace</h1></div>}@error{<div><h1 id="page-title">Workspace</h1><p role="alert">Page information unavailable.</p></div>}@if(currentView()!=='services' && currentView()!=='storage'){<button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button>}</div>
 
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
-        @if (currentView()==='overview') {
-          @defer (on immediate) {<wf-host-summary [firewallStatus]="firewall()?.status??'unknown'" [ruleCount]="firewall()?.rules?.length??'—'" [userCount]="inventory()?.users?.length??'—'" [role]="session()!.role" [mode]="session()!.mode" />}
+        @if (currentView()==='overview'||currentView()==='storage') {
+          @defer (on immediate) {<wf-host-summary [firewallStatus]="firewall()?.status??'unknown'" [ruleCount]="firewall()?.rules?.length??'—'" [userCount]="inventory()?.users?.length??'—'" [role]="session()!.role" [mode]="session()!.mode" [showStorage]="currentView()==='storage'" (openStorage)="go('storage')" />}
           @placeholder {<p class="state-message" role="status">Loading system information…</p>}
           @error {<p class="alert" role="alert">System information interface could not be loaded. Refresh to retry.</p>}
-        }
-        @if (currentView()==='storage') {
-          @defer(on immediate) {<wf-storage />}
-          @placeholder {<p class="state-message" role="status">Loading storage interface…</p>}
-          @error {<p class="alert" role="alert">Storage interface could not be loaded. Refresh the page to retry.</p>}
         }
         @if (currentView()==='firewall') {
           <wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [firewallAvailable]="firewall()?.available??false" [firewallError]="firewall()?.error??null" [readOnly]="role!=='admin'||mode==='docker-lab'||mode==='restricted'" [token]="csrf" [actor]="session()!.userName" [deploymentMode]="mode??'native'" (changed)="refresh()" />

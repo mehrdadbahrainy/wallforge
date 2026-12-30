@@ -203,6 +203,7 @@ session.MapGet("/host/overview", async (HostOverviewInspector overview, Deployme
 
 session.MapGet("/host/storage", async (HttpContext context, StorageInspector storage, DeploymentMode mode, CancellationToken ct) =>
 {
+    context.Response.Headers.CacheControl = "no-store";
     if (context.Request.QueryString.HasValue) return Results.BadRequest();
     var snapshot = await storage.SampleAsync(mode, ct);
     return snapshot is null ? Results.StatusCode(429) : Results.Ok(snapshot);

@@ -8,6 +8,19 @@ interface Filesystem { deviceId: string; fileSystem: string; source: string|null
 interface Device { name: string; deviceId: string; kind: string; sizeBytes: number|null; parent: string|null; slaves: string[]; mountState: string; }
 interface StorageSnapshot { scope: string; mountState: string; deviceState: string; filesystems: Filesystem[]; devices: Device[]; virtualMounts: number; observedAtUtc: string; }
 
+function validSnapshot(s:StorageSnapshot):boolean {
+  const num=(n:unknown)=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0;
+  const text=(x:unknown)=>typeof x==='string'&&x.length<=4096;
+  if(!s||!['native','container','unknown'].includes(s.scope)||!['observed','unavailable','changed-retry'].includes(s.mountState)||!['observed','unavailable'].includes(s.deviceState)||!Array.isArray(s.filesystems)||!Array.isArray(s.devices)||s.filesystems.length>2048||s.devices.length>512||!num(s.virtualMounts)||!text(s.observedAtUtc))return false;
+  if(s.scope!=='native'&&(s.filesystems.length||s.devices.length||s.mountState!=='unavailable'||s.deviceState!=='unavailable'))return false;
+  if(s.mountState!=='observed'&&s.filesystems.length||s.deviceState!=='observed'&&s.devices.length)return false;
+  return s.filesystems.every(f=>{
+    if(!f||!text(f.deviceId)||!text(f.fileSystem)||!(f.source===null||text(f.source))||!Array.isArray(f.mounts)||!f.mounts.length||f.mounts.length>2048||!f.mounts.every(m=>!!m&&text(m.path)&&text(m.root)&&typeof m.isSystemRoot==='boolean')||!['measured','not-probed','not-visible','unavailable','budget-exhausted'].includes(f.measurementState))return false;
+    const u=f.usage;
+    if(f.measurementState!=='measured') return u===null&&f.measuredAtPath===null;
+    return !!u&&text(f.measuredAtPath)&&f.mounts.some(m=>m.path===f.measuredAtPath)&&[u.totalBytes,u.usedBytes,u.freeBytes,u.availableBytes,u.reservedBytes].every(num)&&u.totalBytes>0&&u.usedBytes+u.freeBytes===u.totalBytes&&u.availableBytes+u.reservedBytes===u.freeBytes&&((u.totalInodes===null&&u.freeInodes===null)||(num(u.totalInodes)&&num(u.freeInodes)&&u.freeInodes! <= u.totalInodes!));
+  })&&s.devices.every(d=>!!d&&text(d.name)&&text(d.deviceId)&&text(d.kind)&&(d.sizeBytes===null||num(d.sizeBytes))&&(d.parent===null||text(d.parent))&&Array.isArray(d.slaves)&&d.slaves.length<=512&&d.slaves.every(text)&&['direct','related','not-observed','unknown'].includes(d.mountState));
+}
 @Component({selector:'wf-storage',standalone:true,styleUrl:'./storage.component.css',template:`
 <section class="panel storage-panel" aria-labelledby="storage-heading">
   <div class="storage-header"><div><h2 id="storage-heading">Mounted storage</h2><p class="muted">Read-only inventory of filesystems and attached block devices. No storage operation is available.</p></div>
@@ -17,7 +30,7 @@ interface StorageSnapshot { scope: string; mountState: string; deviceState: stri
   @if(snapshot(); as s) {
     @if(s.scope!=='native') {<p class="notice">Native host storage inventory is unavailable in this environment. No Docker host devices, backing storage, or container quota are inferred.</p>}
     @else {
-      <p class="muted">Sample: {{timestamp(s.observedAtUtc)}}. Host mount inventory is read from the system manager namespace; capacity is measured only where the service can verify the same local mount. No aggregate sums are inferred.</p>
+      <p class="muted">Sample: {{timestamp(s.observedAtUtc)}}. Host mount inventory is read from the system manager namespace; capacity is measured only where the service can verify the same local mount. No aggregate sums are inferred. Anonymous device mappings may overlap or have unknown backing associations.</p>
       @if(s.mountState!=='observed'){<p class="notice">{{s.mountState==='changed-retry'?'Mount topology changed during this read. Refresh storage to retry.':'Host mount inventory is unavailable or exceeded its safety bounds.'}}</p>}
       @else {
         <p class="muted">{{s.filesystems.length}} displayed filesystem entries. {{s.virtualMounts}} virtual or pseudo mount entries excluded from storage charts (memory-backed and kernel mounts are not physical storage).</p>
@@ -67,7 +80,7 @@ export class StorageComponent implements OnInit,OnDestroy {
     if(this.loading())return;
     this.snapshot.set(null);this.error.set('');this.loading.set(true);
     this.request=this.http.get<StorageSnapshot>('/api/host/storage').pipe(timeout(7000),finalize(()=>this.loading.set(false))).subscribe({
-      next:data=>this.snapshot.set(data),error:(e:unknown)=>this.error.set(e instanceof HttpErrorResponse&&e.status===401
+      next:data=>{if(validSnapshot(data))this.snapshot.set(data);else this.error.set('Storage response unavailable or invalid. Refresh to retry.');},error:(e:unknown)=>this.error.set(e instanceof HttpErrorResponse&&e.status===401
         ?'Session expired. Sign in again to view storage.':e instanceof HttpErrorResponse&&e.status===429
         ?'Another storage read is in progress. Try refresh again.':'Storage information unavailable. Refresh to retry.')});
   }

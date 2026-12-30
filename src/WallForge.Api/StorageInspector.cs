@@ -25,7 +25,8 @@ public sealed partial class StorageInspector
     private readonly SemaphoreSlim sampling = new(1, 1);
     private readonly Func<string, int, string?> read;
     private readonly Func<StorageDevice[]?> devices;
-    private readonly Func<string, CancellationToken, Task<StorageUsage?>> usage;
+    private readonly Func<MountInfo, CancellationToken, Task<StorageUsage?>> usage;
+    private readonly Func<CancellationToken, Task<string>> detectScope;
     // A hard-stalled kernel stat may not die immediately on SIGKILL. Never spawn another probe in that case.
     private Process? stalled;
     public StorageInspector()
@@ -33,10 +34,11 @@ public sealed partial class StorageInspector
         read = ReadBounded;
         devices = ReadDevices;
         usage = ProbeAsync;
+        detectScope = DetectScopeAsync;
     }
     internal StorageInspector(Func<string, int, string?> read, Func<StorageDevice[]?> devices,
-        Func<string, CancellationToken, Task<StorageUsage?>> usage)
-    { this.read = read; this.devices = devices; this.usage = usage; }
+        Func<MountInfo, CancellationToken, Task<StorageUsage?>> usage, Func<CancellationToken, Task<string>>? detectScope = null)
+    { this.read = read; this.devices = devices; this.usage = usage; this.detectScope = detectScope ?? (_ => Task.FromResult("native")); }
 
     public async Task<StorageSnapshot?> SampleAsync(DeploymentMode mode, CancellationToken ct)
     {
@@ -53,6 +55,8 @@ public sealed partial class StorageInspector
     internal async Task<StorageSnapshot> CollectAsync(string scope, CancellationToken ct)
     {
         // Container mounts can borrow host backing devices; a native inventory implies host permission/scope.
+        if (scope == "native")
+            scope = await detectScope(ct);
         if (scope != "native" || read("/proc/1/comm", 32)?.Trim() != "systemd")
             return new(scope == "native" ? "unknown" : scope, "unavailable", "unavailable", [], [], 0, DateTimeOffset.UtcNow);
         var hostRaw = read("/proc/1/mountinfo", MountLimit);
@@ -92,7 +96,7 @@ public sealed partial class StorageInspector
             if (candidate is not null && probeCount < MaxProbes && !sampleDeadline.IsCancellationRequested)
             {
                 probeCount++;
-                try { metrics = await usage(candidate.Path, sampleDeadline.Token); }
+                try { metrics = await usage(service!.Single(s => SameMount(candidate,s)), sampleDeadline.Token); }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
                 if (metrics is not null) state = "measured";
             }
@@ -122,7 +126,7 @@ public sealed partial class StorageInspector
                 if (related.Count == before) break;
             }
             inventory = inventory.Select(d => d with { MountState = mounted.Contains(d.DeviceId) ? "direct" :
-                related.Contains(d.Name) ? "related" : "not-observed" }).ToArray();
+                related.Contains(d.Name) ? "related" : host.Any(m => IsLocal(m.Type) && m.DeviceId.StartsWith("0:",StringComparison.Ordinal)) ? "unknown" : "not-observed" }).ToArray();
         }
         ct.ThrowIfCancellationRequested();
         return new(scope, "observed", inventoryState, rows.ToArray(), inventory ?? [], virtualCount, DateTimeOffset.UtcNow);
@@ -242,16 +246,51 @@ public sealed partial class StorageInspector
             inodes > 0 && freeInodes <= inodes ? inodes : null, inodes > 0 && freeInodes <= inodes ? freeInodes : null);
     }
 
-    private async Task<StorageUsage?> ProbeAsync(string path, CancellationToken ct)
+    private async Task<string> DetectScopeAsync(CancellationToken ct)
+    {
+        if (File.Exists("/run/.containerenv") || File.Exists("/.dockerenv") || File.Exists("/run/systemd/container")) return "container";
+        // Exit 1 and exact 'none' is the documented non-container result; no fallback to PID 1 alone.
+        var result = await RunFixedAsync("/usr/bin/systemd-detect-virt", ["--container"], ct);
+        if (result is { } known && known.Exit == 1 && known.Output == "none") return "native";
+        if (result is { } detected && detected.Exit == 0) return "container";
+        return "unknown";
+    }
+
+    // The fd pins the actual resolved mount. The kernel fdinfo mount ID and st_dev must match
+    // service mountinfo. A covering ancestor, hidden descendant, alias race or symlink cannot
+    // silently attribute another filesystem's statvfs values. This runs as the service user,
+    // with an isolated Python interpreter; it performs no file writes.
+    private const string StatProbe = """
+        import os, sys
+        path, mount, device = sys.argv[1:]
+        fd = os.open(path, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            info = open('/proc/self/fdinfo/'+str(fd), encoding='ascii').read(4096)
+            ids = [line.split()[1] for line in info.splitlines() if line.startswith('mnt_id:')]
+            d = os.fstat(fd).st_dev
+            if ids != [mount] or f'{os.major(d)}:{os.minor(d)}' != device:
+                sys.exit(3)
+            s = os.fstatvfs(fd)
+            print(s.f_frsize,s.f_blocks,s.f_bfree,s.f_bavail,s.f_files,s.f_ffree)
+        finally:
+            os.close(fd)
+        """;
+
+    private async Task<StorageUsage?> ProbeAsync(MountInfo mount, CancellationToken ct)
+    {
+        var result = await RunFixedAsync("/usr/bin/python3", ["-I","-c",StatProbe,mount.Path,mount.Id.ToString(CultureInfo.InvariantCulture),mount.DeviceId],ct);
+        return result is { } sample && sample.Exit == 0 ? ParseStat(sample.Output) : null;
+    }
+
+    private async Task<(int Exit,string Output)?> RunFixedAsync(string executable, string[] arguments, CancellationToken ct)
     {
         if (stalled is not null)
         {
             if (!stalled.HasExited) return null;
             stalled.Dispose(); stalled = null;
         }
-        // Fixed executable and numeric format. Path supplied only by verified mountinfo above, not HTTP inputs.
-        var start = new ProcessStartInfo("/usr/bin/stat") { UseShellExecute=false, RedirectStandardOutput=true, RedirectStandardError=true, CreateNoWindow=true };
-        foreach(var arg in new[]{"--file-system","--format=%S %b %f %a %c %d","--",path}) start.ArgumentList.Add(arg);
+        var start = new ProcessStartInfo(executable) { UseShellExecute=false, RedirectStandardOutput=true, RedirectStandardError=true, CreateNoWindow=true };
+        foreach(var arg in arguments) start.ArgumentList.Add(arg);
         start.Environment.Clear(); start.Environment["LC_ALL"]="C"; start.Environment["PATH"]="/usr/bin:/bin";
         var process = new Process { StartInfo=start };
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -265,7 +304,7 @@ public sealed partial class StorageInspector
             var output = LabServiceInspector.ReadBoundedAsync(process.StandardOutput,limit.Token);
             var error = LabServiceInspector.ReadBoundedAsync(process.StandardError,limit.Token);
             await Task.WhenAll(output,error,process.WaitForExitAsync(limit.Token));
-            return process.ExitCode == 0 && output.Result.Length <= 256 ? ParseStat(output.Result) : null;
+            return output.Result.Length <= 256 ? (process.ExitCode,output.Result.Trim()) : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException) { return null; }
         finally

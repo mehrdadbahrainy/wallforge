@@ -28,14 +28,14 @@ jobs:
             compiler: gcc
           - variant: pooled-response-candidate
             commit: ${{ github.event.pull_request.head.sha }}
-            version: 0.3.15
+            version: 0.4.0
             guest: "24.04"
             runner: ubuntu-24.04
             compiler: gcc
           # No historical Jammy baseline: the immutable baseline installer rejects it.
           - variant: jammy-candidate
             commit: ${{ github.event.pull_request.head.sha }}
-            version: 0.3.15
+            version: 0.4.0
             guest: "22.04"
             runner: ubuntu-22.04
             compiler: gcc-12
@@ -64,7 +64,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
           dotnet --info > ../evidence/dotnet-build-info.txt
           test "$(python3 ops/check-version.py)" = "$EXPECTED_VERSION"
-          dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -o preview/api
+          dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -p:SourceRevisionId="$EXPECTED_SOURCE" -o preview/api
           (cd frontend && npm ci --no-audit --no-fund && npm run build)
           mkdir -p preview/api/wwwroot
           cp -a frontend/dist/wallforge/browser/. preview/api/wwwroot/
@@ -87,7 +87,7 @@ jobs:
           cp tests/e2e/docker-writable-acceptance.py tests/e2e/safe-apply-native.py tests/e2e/package-transactions-native.py tests/e2e/apt-transaction-engine.py preview/
           bash -n preview/install-docker-writable.sh
           cp ops/ubuntu/wallforge-api.service preview/wallforge-api.service
-          if [[ "$EXPECTED_VERSION" == 0.3.15 ]]; then
+          if [[ "$EXPECTED_VERSION" == 0.4.0 ]]; then
             cp ops/ubuntu/wallforge-api-jammy.service tests/e2e/jammy-service-security.py preview/
           fi
           cp ops/agent/wallforge-agent.py ops/agent/wallforge-apt-transactions.py ops/agent/wallforge-package@.service ops/agent/wallforge-agent.service ops/agent/wallforge-recovery.service ops/agent/wallforge-recovery.timer ops/agent/wallforge-boot-recovery.service ops/agent/wallforge-install-package ops/agent/wallforge-install@.service ops/agent/wallforge-boot-policy ops/agent/wallforge-boot-policy@.service preview/

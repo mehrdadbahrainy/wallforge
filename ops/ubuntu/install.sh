@@ -60,6 +60,8 @@ case ${VERSION_ID:-} in
 esac
 [[ $# == 0 ]] || { echo 'No arguments accepted'; exit 1; }
 cd "$(dirname "$(realpath "$0")")"
+test -f VERSION.txt
+test -f SOURCE_COMMIT.txt
 test -x api/WallForge.Api
 test -f api/wwwroot/index.html
 test -f wallforge-api.service
@@ -241,6 +243,44 @@ systemctl enable --now wallforge-agent.service wallforge-recovery.timer
 for i in $(seq 1 30); do [[ -S /run/wallforge-agent/control.sock ]] && break; sleep 1; done
 test -S /run/wallforge-agent/control.sock
 systemctl enable --now wallforge-api.service
+phase_end
+phase_start final-verification
+# No network traffic leaves loopback; certificate and embedded package identity must match.
+# The existing signed package contains both metadata files; no runtime claim of publication.
+if ! /usr/bin/python3 -I - <<'PYVERIFY'
+import http.client, json, pathlib, re, ssl, subprocess, time
+version = pathlib.Path('VERSION.txt').read_text().strip()
+source = pathlib.Path('SOURCE_COMMIT.txt').read_text().strip()
+if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version) or not re.fullmatch(r'[0-9a-f]{40}',source):
+    raise SystemExit('Invalid embedded package identity')
+context = ssl.create_default_context(cafile='/opt/wallforge/tls/localhost.crt')
+deadline=time.monotonic()+35
+while time.monotonic()<deadline:
+    try:
+        # systemctl is-active with several names succeeds if ANY is active; test each explicitly.
+        if all(subprocess.run(['/usr/bin/systemctl','is-active','--quiet',u],timeout=2).returncode==0
+               for u in ('wallforge-api.service','wallforge-agent.service','wallforge-recovery.timer')):
+            conn=http.client.HTTPSConnection('127.0.0.1',5443,timeout=2,context=context)
+            try:
+                conn.request('GET','/api/health')
+                response=conn.getresponse()
+                raw=response.read(4097)
+                data=json.loads(raw) if len(raw)<=4096 else None
+                if response.status==200 and isinstance(data,dict) and data.get('status')=='ok' and data.get('version')==version and data.get('sourceCommit')==source:
+                    print('Verified services and exact loopback HTTPS build identity.')
+                    break
+            finally:
+                conn.close()
+    except (OSError,ValueError,TypeError,subprocess.TimeoutExpired,http.client.HTTPException):
+        pass
+    time.sleep(1)
+else:
+    raise SystemExit('Final verification failed; inspect wallforge-api, wallforge-agent, wallforge-recovery.timer and /api/health.')
+PYVERIFY
+then
+  echo 'WallForge files may already be installed; inspect service logs and local recovery state. Do not retry blindly.' >&2
+  exit 1
+fi
 phase_end
 echo 'WallForge listens only on https://127.0.0.1:5443. No firewall rules or login accounts were changed.'
 echo 'Explicitly authorize an existing local non-system user in wallforge-admin or wallforge-viewer.'
