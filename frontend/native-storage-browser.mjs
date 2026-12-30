@@ -27,6 +27,11 @@ try {
  viewer.on('request',req=>{const p=new URL(req.url());if(p.origin===url.origin&&p.pathname.startsWith('/api/host/')&&req.method()!=='GET')viewerMutations.push(p.pathname);});
  await viewer.goto(url.href);await viewer.locator('#loginName').fill('wf-browser-storage-viewer');await viewer.locator('#loginPassword').fill(viewerPassword);await viewer.getByRole('button',{name:'Sign in',exact:true}).click();
  await viewer.getByRole('button',{name:'Storage',exact:true}).click();await viewer.locator('.storage-card').filter({hasText:'OS / root'}).getByRole('img').waitFor();
- assert.deepEqual(viewerMutations,[]);assert.ok(await viewer.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'storage page narrow layout overflow');
+ assert.deepEqual(viewerMutations,[]);
+ const narrowTable=viewer.getByRole('region',{name:'Attached block device inventory'});await narrowTable.waitFor();
+ const layout=await viewer.evaluate(()=>({viewport:innerWidth,document:document.documentElement.scrollWidth,overflow:[...document.querySelectorAll('wf-storage *')].filter(e=>e.getBoundingClientRect().right>innerWidth+1&&!e.closest('.table-wrap')).map(e=>[e.tagName,e.className,e.getBoundingClientRect().right]).slice(0,8)}));
+ assert.ok(layout.document<=layout.viewport+1,'storage page narrow layout overflow: '+JSON.stringify(layout));
+ const tableLayout=await narrowTable.evaluate(e=>({content:e.scrollWidth,box:e.clientWidth,mode:getComputedStyle(e).overflowX}));
+ assert.ok(tableLayout.content>tableLayout.box&&['auto','scroll'].includes(tableLayout.mode),'narrow device table must remain independently scrollable: '+JSON.stringify(tableLayout));
  console.log('PASS actual installed storage browser: native root + full chart, aliases, unavailable/hidden/stalled remote mounts, block inventory, both roles and narrow viewport, no mutation');
 }finally{await browser.close();}

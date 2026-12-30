@@ -155,13 +155,28 @@ public sealed class StorageInspector
             var separator = Array.IndexOf(parts, "-");
             if (separator < 6 || parts.Length != separator + 4 || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
                 id <= 0 || !ids.Add(id) || !DeviceNumber.IsMatch(parts[2]) || !FsType.IsMatch(parts[separator+1])) return null;
+            var type = parts[separator+1];
             var root = DecodePath(parts[3]); var path = DecodePath(parts[4]);
+            // Kernel nsfs bind mounts may describe their non-directory root as net:[inode]
+            // (also other namespace types) rather than an absolute path. Keep the mountpoint
+            // and identity for duplicate detection, count this known pseudo mount, and never
+            // expose or probe its opaque root. Do not forgive malformed local/other records.
+            if (root is null && type == "nsfs" && path != "/" && IsNamespaceRoot(parts[3])) root = "<namespace>";
             if (root is null || path is null) return null;
             // Do not expose mount options, labels, credentials, server shares or arbitrary remote source strings.
             var source = SafeSource.IsMatch(parts[separator+2]) ? parts[separator+2] : null;
-            result.Add(new(id, parts[2], root, path, parts[separator+1], source));
+            result.Add(new(id, parts[2], root, path, type, source));
         }
         return result.Any(m => m.Path == "/") ? result.ToArray() : null;
+    }
+
+    // Linux nsfs dentry names have a namespace-kind prefix and decimal inode.
+    internal static bool IsNamespaceRoot(string value)
+    {
+        if (value.Length is < 7 or > 48 || !value.EndsWith(']')) return false;
+        int split = value.IndexOf(":[", StringComparison.Ordinal);
+        return split > 0 && (value[..split] is "net" or "mnt" or "uts" or "ipc" or "user" or "pid" or "pid_for_children" or "cgroup" or "time" or "time_for_children")
+            && value.Length > split + 3 && value.AsSpan(split + 2, value.Length - split - 3).IndexOfAnyExceptInRange('0', '9') < 0;
     }
 
     internal static string? DecodePath(string encoded)

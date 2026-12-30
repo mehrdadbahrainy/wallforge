@@ -425,6 +425,11 @@ jobs:
           diff -u upgrade-firewall-before.txt reinstall-firewall-after.txt
           grep -F '[WallForge] DONE final-verification (' previous-reinstall-progress.txt
           ! grep -F '[WallForge] FAILED' previous-reinstall-progress.txt
+          # Earlier exact package storage API proof on both independent upgrade VMs,
+          # including real nsfs and stalled remote; full native/browser gates still run separately.
+          m sudo apt-get install -y --no-install-recommends sshfs
+          sudo multipass transfer tests/e2e/storage-native.py wf-native:/tmp/wf-storage-native.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 -I /tmp/wf-storage-native.py --api-only | tee early-storage-native-evidence.txt
           cp bundle/SHA256SUMS.txt previous-upgrade-SHA256SUMS.txt
           printf 'PASS exact released 0.3.15 to candidate 0.4.0 upgrade: TLS, role groups, firewall and installed build identity preserved\n' | tee previous-upgrade-result.txt
       - uses: actions/upload-artifact@v4
@@ -437,6 +442,7 @@ jobs:
             previous-upgrade-result.txt
             previous-apt-timeout-result.txt
             previous-reinstall-progress.txt
+            early-storage-native-evidence.txt
       - name: Cleanup isolated previous-release upgrade VM
         if: always()
         run: sudo multipass delete --purge wf-native || true

@@ -49,12 +49,28 @@ internal static class StorageTests
             finally { if(child is not null){if(!child.HasExited)child.Kill();child.Dispose();} }
         }
         var noMountInfo = new StorageInspector((path,_)=>path=="/proc/1/comm"?"systemd\n":null,()=>fixture,(_,_)=>throw new InvalidOperationException("invalid mountinfo probe"));
-        verify((await noMountInfo.CollectAsync("native",default)) is {MountState:"unavailable",DeviceState:"observed",Filesystems.Length:0},"missing mountinfo refuses measurements but retains raw inventory");
+        var missingHost=await noMountInfo.CollectAsync("native",default);
+        verify(missingHost is {MountState:"unavailable",DeviceState:"observed",Filesystems.Length:0}&&missingHost.Devices.All(d=>d.MountState=="unknown"),"missing host mountinfo refuses measurements but retains raw inventory without inferring unmounted");
+        var missingService=new StorageInspector((path,_)=>path switch{"/proc/1/comm"=>"systemd\n","/proc/1/mountinfo"=>host,_=>null},()=>fixture,(_,_)=>throw new InvalidOperationException("missing service mountinfo probe"));
+        var partial=await missingService.CollectAsync("native",default);
+        verify(partial.MountState=="observed"&&partial.Filesystems.Any(f=>f.Mounts.Any(m=>m.IsSystemRoot))&&partial.Filesystems.All(f=>f.Usage is null)&&partial.Filesystems.Single(f=>f.DeviceId=="8:1").MeasurementState=="not-visible","host inventory retained when service mountinfo missing; all capacity explicitly unknown");
         var cancelledProbe=new StorageInspector((path,_)=>path switch{"/proc/1/comm"=>"systemd\n","/proc/1/mountinfo"=>host,"/proc/self/mountinfo"=>service,_=>null},()=>fixture,(_,_)=>throw new OperationCanceledException());
         verify((await cancelledProbe.CollectAsync("native",default)).Filesystems.Single(f=>f.DeviceId=="8:1") is {Usage:null,MeasurementState:"unavailable"},"local probe cancellation does not fabricate capacity");
         verify(StorageInspector.ParseMountInfo(host.Replace("2 1 8:2","1 1 8:2")) is null &&
                StorageInspector.ParseMountInfo(host.Replace("8:1","invalid")) is null &&
                StorageInspector.ParseMountInfo(host.Replace("ext4","ext4$")) is null,"malformed mount id, device and type denied");
+        var pseudo = host+"77 1 0:4 net:[4026531234] /run/netns/wf-test rw - nsfs nsfs rw\n";
+        verify(StorageInspector.ParseMountInfo(pseudo)?.Last() is {Type:"nsfs",Root:"<namespace>",Path:"/run/netns/wf-test"},"kernel non-directory namespace mount root retained safely, never displayed as storage");
+        verify(StorageInspector.ParseMountInfo(pseudo.Replace(" - nsfs nsfs"," - ext4 /dev/sdz")) is null &&
+               StorageInspector.ParseMountInfo(pseudo.Replace("net:[4026531234]","net:[bad]")) is null &&
+               StorageInspector.ParseMountInfo(pseudo.Replace("/run/netns/wf-test","/")) is null,"opaque roots permitted only for valid non-root nsfs pseudo mounts");
+        verify(StorageInspector.IsNamespaceRoot("mnt:[4]") && StorageInspector.IsNamespaceRoot("pid_for_children:[123]") &&
+               !StorageInspector.IsNamespaceRoot("bad:[4]") && !StorageInspector.IsNamespaceRoot("net:[]") &&
+               !StorageInspector.IsNamespaceRoot("net:[-1]") && !StorageInspector.IsNamespaceRoot("net:[1") &&
+               !StorageInspector.IsNamespaceRoot(new string('x',100)),"namespace syntax exact and bounded");
+        var namespaceInventory=new StorageInspector((path,_)=>path switch{"/proc/1/comm"=>"systemd\n","/proc/1/mountinfo"=>pseudo,"/proc/self/mountinfo"=>service,_=>null},()=>fixture,(mount,_)=>{if(mount.Type=="nsfs")throw new InvalidOperationException("namespace probe");return Task.FromResult(StorageInspector.ParseStat("4096 100 40 30 80 20"));});
+        var namespaceSample=await namespaceInventory.CollectAsync("native",default);
+        verify(namespaceSample.MountState=="observed"&&namespaceSample.VirtualMounts==2&&namespaceSample.Filesystems.All(f=>f.FileSystem!="nsfs"),"valid namespace pseudo row cannot suppress ordinary capacity or be probed");
         var regexClock=System.Diagnostics.Stopwatch.StartNew();
         var validNames=new[]{"nvme0n1p2","dm-0","cciss!c0d0","md_raid+1","a.b",new string('a',128)};
         var invalidNames=new string?[]{null,"",".","..","a/b","a\\b","bad name","دیسک",new string('a',129),new string('a',20000)+"!"};
