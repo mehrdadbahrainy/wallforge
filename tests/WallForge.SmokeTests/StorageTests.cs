@@ -34,6 +34,9 @@ internal static class StorageTests
             var first=held.SampleAsync(new DeploymentMode(false,false),default);
             verify(await held.SampleAsync(new DeploymentMode(false,false),default) is null,"one storage sample in flight, contention immediately refused");
             pending.SetResult(null); verify(await first is not null,"first storage sample completes");
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            var blocked=await new StorageInspector().RunFixedAsync("/usr/bin/python3",["-I","-c","import time; time.sleep(10)"],default);
+            verify(blocked is null && clock.Elapsed<TimeSpan.FromSeconds(2),"hard child deadline without waiting for pipe EOF");
         }
         var calls=0;
         var moved=new StorageInspector((path,_)=>path switch{"/proc/1/comm"=>"systemd\n","/proc/1/mountinfo"=>++calls==1?host:host.Replace("/alias","/new"),"/proc/self/mountinfo"=>service,_=>null},()=>null,(_,_)=>Task.FromResult<StorageUsage?>(null));

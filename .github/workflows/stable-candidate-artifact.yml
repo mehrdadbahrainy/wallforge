@@ -404,6 +404,8 @@ jobs:
           m getent group wallforge-admin wallforge-viewer > upgrade-groups-before.txt
           m sudo test ! -e /var/lib/wallforge-agent/pending.json
           m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > upgrade-firewall-before.txt
+          sudo multipass transfer tests/e2e/installer-apt-failure-native.py wf-native:/tmp/wf-installer-apt-failure.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 -I /tmp/wf-installer-apt-failure.py | tee previous-apt-timeout-result.txt
           m sudo bash /tmp/wf-candidate/install-ubuntu.sh | tee previous-upgrade-progress.txt
           m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-after.txt
           m getent group wallforge-admin wallforge-viewer > upgrade-groups-after.txt
@@ -414,6 +416,15 @@ jobs:
           m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys,os; v=json.load(sys.stdin); assert v["version"]=="0.4.0" and v["sourceCommit"]==os.environ["GITHUB_SHA"] and v["status"]=="ok"'
           grep -F '[WallForge] DONE final-verification (' previous-upgrade-progress.txt
           ! grep -F '[WallForge] FAILED' previous-upgrade-progress.txt
+          m sudo bash /tmp/wf-candidate/install-ubuntu.sh | tee previous-reinstall-progress.txt
+          m sudo sha256sum /opt/wallforge/tls/localhost.crt > reinstall-cert-after.txt
+          m getent group wallforge-admin wallforge-viewer > reinstall-groups-after.txt
+          m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > reinstall-firewall-after.txt
+          diff -u upgrade-cert-before.txt reinstall-cert-after.txt
+          diff -u upgrade-groups-before.txt reinstall-groups-after.txt
+          diff -u upgrade-firewall-before.txt reinstall-firewall-after.txt
+          grep -F '[WallForge] DONE final-verification (' previous-reinstall-progress.txt
+          ! grep -F '[WallForge] FAILED' previous-reinstall-progress.txt
           cp bundle/SHA256SUMS.txt previous-upgrade-SHA256SUMS.txt
           printf 'PASS exact released 0.3.15 to candidate 0.4.0 upgrade: TLS, role groups, firewall and installed build identity preserved\n' | tee previous-upgrade-result.txt
       - uses: actions/upload-artifact@v4
@@ -424,6 +435,8 @@ jobs:
             previous-upgrade-progress.txt
             previous-upgrade-SHA256SUMS.txt
             previous-upgrade-result.txt
+            previous-apt-timeout-result.txt
+            previous-reinstall-progress.txt
       - name: Cleanup isolated previous-release upgrade VM
         if: always()
         run: sudo multipass delete --purge wf-native || true
@@ -1228,8 +1241,12 @@ jobs:
             sleep 2
           done
           m sudo test -e /run/wf-storage-fixture.ready
+          storage_viewer_password=$(openssl rand -hex 24)
+          echo "::add-mask::$storage_viewer_password"
+          m sudo useradd -M -s /bin/bash -G wallforge-viewer wf-browser-storage-viewer
+          printf 'wf-browser-storage-viewer:%s\n' "$storage_viewer_password" | m sudo chpasswd
           storage_browser_rc=0
-          (cd frontend && timeout 110s env WF_NATIVE_URL="https://127.0.0.1:15443" WF_NATIVE_GUEST_IP="$guest_ip" WF_NATIVE_SPKI="$pin" WF_NATIVE_PASSWORD="$browser_password" node native-storage-browser.mjs) | tee native-storage-browser-results.txt || storage_browser_rc=$?
+          (cd frontend && timeout 110s env WF_NATIVE_URL="https://127.0.0.1:15443" WF_NATIVE_GUEST_IP="$guest_ip" WF_NATIVE_SPKI="$pin" WF_NATIVE_PASSWORD="$browser_password" WF_STORAGE_VIEWER_PASSWORD="$storage_viewer_password" node native-storage-browser.mjs) | tee native-storage-browser-results.txt || storage_browser_rc=$?
           m sudo touch /run/wf-storage-fixture.done
           wait "$storage_fixture_pid"
           test "$storage_browser_rc" = 0

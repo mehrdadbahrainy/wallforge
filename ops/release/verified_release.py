@@ -164,6 +164,9 @@ class Qualification:
                 require(len(names)==1 and z.getinfo(names[0]).file_size<=1024 and z.read(names[0])==original,'previous upgrade manifest mismatch: '+distro)
                 evidence=[n for n in z.namelist() if n.endswith('previous-upgrade-result.txt')]
                 require(len(evidence)==1 and z.getinfo(evidence[0]).file_size<=1024 and 'PASS exact released 0.3.15 to candidate 0.4.0 upgrade:' in z.read(evidence[0]).decode(),'previous upgrade evidence missing: '+distro)
+                for name,marker in (('previous-apt-timeout-result.txt','PASS actual isolated APT HTTP timeout'),('previous-reinstall-progress.txt','[WallForge] DONE final-verification (')):
+                    evidence=[n for n in z.namelist() if n.endswith('/'+name) or n==name]
+                    require(len(evidence)==1 and z.getinfo(evidence[0]).file_size<=65536 and marker in z.read(evidence[0]).decode(),'APT timeout/reinstall evidence missing: '+distro+' '+name)
             native.append(nmeta|{'previousReleaseUpgrade':umeta})
         assets={self.tar:tar}
         for lang in ('en','fa'):

@@ -22,5 +22,11 @@ try {
  assert.equal(await restricted.getByRole('img').count(),0);assert.equal(await obscured.getByRole('img').count(),0);
  await panel.getByText('No mount observed',{exact:true}).first().waitFor();
  assert.ok(await panel.locator('tbody tr').count()>0);assert.deepEqual(requests,[['GET','',null]]);assert.deepEqual(mutations,[]);
- console.log('PASS actual installed storage browser: native root + full chart, aliases, unavailable/hidden/stalled remote mounts, block inventory, no mutation');
+ const viewerPassword=process.env.WF_STORAGE_VIEWER_PASSWORD;assert.ok(viewerPassword?.length>=24);
+ const viewer=await browser.newPage({viewport:{width:390,height:844}}),viewerMutations=[];
+ viewer.on('request',req=>{const p=new URL(req.url());if(p.origin===url.origin&&p.pathname.startsWith('/api/host/')&&req.method()!=='GET')viewerMutations.push(p.pathname);});
+ await viewer.goto(url.href);await viewer.locator('#loginName').fill('wf-browser-storage-viewer');await viewer.locator('#loginPassword').fill(viewerPassword);await viewer.getByRole('button',{name:'Sign in',exact:true}).click();
+ await viewer.getByRole('button',{name:'Storage',exact:true}).click();await viewer.locator('.storage-card').filter({hasText:'OS / root'}).getByRole('img').waitFor();
+ assert.deepEqual(viewerMutations,[]);assert.ok(await viewer.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'storage page narrow layout overflow');
+ console.log('PASS actual installed storage browser: native root + full chart, aliases, unavailable/hidden/stalled remote mounts, block inventory, both roles and narrow viewport, no mutation');
 }finally{await browser.close();}

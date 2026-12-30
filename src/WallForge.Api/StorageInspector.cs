@@ -282,7 +282,7 @@ public sealed partial class StorageInspector
         return result is { } sample && sample.Exit == 0 ? ParseStat(sample.Output) : null;
     }
 
-    private async Task<(int Exit,string Output)?> RunFixedAsync(string executable, string[] arguments, CancellationToken ct)
+    internal async Task<(int Exit,string Output)?> RunFixedAsync(string executable, string[] arguments, CancellationToken ct)
     {
         if (stalled is not null)
         {
@@ -296,6 +296,7 @@ public sealed partial class StorageInspector
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromMilliseconds(350));
         bool started = false;
+        Task? aggregate = null;
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -303,15 +304,18 @@ public sealed partial class StorageInspector
             started = true;
             var output = LabServiceInspector.ReadBoundedAsync(process.StandardOutput,limit.Token);
             var error = LabServiceInspector.ReadBoundedAsync(process.StandardError,limit.Token);
-            await Task.WhenAll(output,error,process.WaitForExitAsync(limit.Token));
+            aggregate=Task.WhenAll(output,error,process.WaitForExitAsync(limit.Token));
+            // Do not rely on every underlying pipe cancellation settling before the hard deadline.
+            await aggregate.WaitAsync(limit.Token);
             return output.Result.Length <= 256 ? (process.ExitCode,output.Result.Trim()) : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException) { return null; }
         finally
         {
+            if (aggregate is not null) _ = aggregate.ContinueWith(static task => { _ = task.Exception; }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted|TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             if (started && !process.HasExited)
             {
-                try { process.Kill(entireProcessTree:true); } catch (Exception ex) when(ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                try { process.Kill(); } catch (Exception ex) when(ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
                 if (!process.HasExited) stalled = process;
             }
             if (stalled != process) process.Dispose();
