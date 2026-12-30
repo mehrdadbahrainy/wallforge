@@ -9,9 +9,14 @@ wf_vm_root=/home/ubuntu/wf-ci
 m() { sudo multipass exec "$wf_vm" -- "$@"; }
 wf_vm_cleanup() {
   if [[ "$wf_vm_created" == 1 ]]; then
-    if sudo multipass list --format json | python3 -c 'import json,sys; raise SystemExit(0 if any(x["name"]=="wf-docker-ci" for x in json.load(sys.stdin)["list"]) else 1)'; then
+    local listing present
+    listing=$(sudo multipass list --format json) || return 1
+    present=$(python3 -c 'import json,sys; print("yes" if any(x["name"]=="wf-docker-ci" for x in json.load(sys.stdin)["list"]) else "no")' <<<"$listing") || return 1
+    if [[ "$present" == yes ]]; then
       sudo multipass delete --purge "$wf_vm" || return 1
     fi
+    listing=$(sudo multipass list --format json) || return 1
+    python3 -c 'import json,sys; assert not any(x["name"]=="wf-docker-ci" for x in json.load(sys.stdin)["list"])' <<<"$listing" || return 1
     wf_vm_created=0
   fi
 }
@@ -23,6 +28,11 @@ wf_vm_copy() {
   m mkdir -p "$wf_vm_root/$(dirname "$dest")"
   sudo multipass transfer "$src" "$wf_vm:$wf_vm_root/$dest"
   test "$(m sha256sum "$wf_vm_root/$dest" | cut -d' ' -f1)" = "$hash"
+}
+wf_vm_kernel_diag() {
+  if [[ "$wf_vm_created" == 1 ]]; then
+    m sudo journalctl -k --no-pager -n 300 | grep -E 'apparmor="DENIED".*profile="docker-default"' | tail -n 30 || true
+  fi
 }
 wf_vm_prepare() {
   bash ops/ci/install-multipass.sh
@@ -46,5 +56,6 @@ wf_vm_prepare() {
   m sudo docker version
   test -z "$(m sudo docker ps -aq)"
   wf_vm_copy ops/ci/assert-private-cgroup.sh ops/ci/assert-private-cgroup.sh
+  wf_vm_copy ops/ci/assert-effective-unit-sandbox.sh ops/ci/assert-effective-unit-sandbox.sh
   m sudo env GITHUB_ACTIONS=true bash "$wf_vm_root/ops/ci/assert-private-cgroup.sh" --engine
 }

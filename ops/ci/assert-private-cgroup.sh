@@ -25,8 +25,8 @@ assert c["Name"]=="/"+name and c["State"]["Running"] and c["Config"]["Tty"] and 
 assert h["CgroupnsMode"]=="private" and not h["Privileged"] and not h["PidMode"] and not h["UsernsMode"] and not h["UTSMode"]
 assert h.get("SecurityOpt")==["writable-cgroups=true"]
 assert not any(h.get(k) for k in ("Binds","Mounts","VolumesFrom","Devices","DeviceRequests","CapDrop"))
-caps=set(v.removeprefix("CAP_") for v in h["CapAdd"])
-assert caps==({"SYS_ADMIN"} if name=="wf-systemd-lab-ci" else {"SYS_ADMIN","NET_ADMIN"})
+caps=set(v.removeprefix("CAP_") for v in (h.get("CapAdd") or []))
+assert caps==(set() if name=="wf-systemd-lab-ci" else {"NET_ADMIN"})
 assert h["NetworkMode"]==("wf-systemd-lab-ci-net" if name=="wf-systemd-lab-ci" else name)
 assert all(m["Type"]=="tmpfs" and m["Destination"] in ("/run","/run/lock") for m in c.get("Mounts",[]))
 assert "/proc/sys" in h["ReadonlyPaths"] and "/proc/kcore" in h["MaskedPaths"]
@@ -45,6 +45,7 @@ test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
 findmnt -rn -o VFS-OPTIONS --mountpoint /sys/fs/cgroup | grep -Eq "(^|,)rw(,|$)"
 test -d /sys/fs/cgroup/init.scope
 grep -Eq "^Seccomp:[[:space:]]+2$" /proc/1/status
+cap=$(awk "/^CapEff:/{print \$2}" /proc/1/status); test -n "$cap"; test "$((16#$cap & (1<<21)))" = 0
 test ! -S /var/run/docker.sock
 '
 pid=$(docker inspect --format '{{.State.Pid}}' "$name")
@@ -64,4 +65,8 @@ host_inode=$(stat -Lc '%i' /sys/fs/cgroup)
 inside_inode=$(docker exec "$name" stat -Lc '%i' /sys/fs/cgroup)
 test "$delegated_inode" = "$inside_inode"
 test "$host_inode" != "$inside_inode"
-printf 'PASS exact private cgroup v2 subtree: namespace and root inode match only delegated container subtree; default seccomp/LSM, no host binds, no privileges or additional capabilities.\n'
+printf 'PASS exact private cgroup v2 subtree: namespace and root inode match only delegated container subtree; default seccomp/LSM, no host binds, no SYS_ADMIN or additional unapproved capabilities.\n'
+proof="$(dirname "$0")/assert-effective-unit-sandbox.sh"
+test -f "$proof"
+docker cp "$proof" "$name:/run/wf-ci-effective-sandbox.sh"
+docker exec -e WALLFORGE_CI_SANDBOX_PROOF=1 "$name" bash /run/wf-ci-effective-sandbox.sh preflight

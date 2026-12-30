@@ -24,6 +24,7 @@ jobs:
           bash -n ops/ci/install-multipass.sh
           bash -n ops/ci/assert-private-cgroup.sh
           bash -n ops/ci/provision-docker-vm.sh
+          bash -n ops/ci/assert-effective-unit-sandbox.sh
           bash tests/e2e/ci-multipass-retry.sh
       - name: Build candidate once
         run: |
@@ -186,6 +187,7 @@ jobs:
             if [[ "$wf_vm_created" == 1 && "$rc" -ne 0 ]]; then
               m sudo docker logs --tail 100 wf-systemd-lab-ci || true
               m sudo docker inspect --format '{{.State.Status}} {{.State.Error}} {{.State.ExitCode}}' wf-systemd-lab-ci || true
+              wf_vm_kernel_diag
             fi
             if ! wf_vm_cleanup; then rc=1; fi
             exit "$rc"
@@ -202,7 +204,7 @@ jobs:
           m sudo docker build -t wf-systemd-lab-ci "$wf_vm_root/image"
           m sudo docker network create wf-systemd-lab-ci-net
           # Pseudo-tty supplies the private console only; no extra capability, LSM opt or bind.
-          m sudo docker run -d --tty --env container=docker --name wf-systemd-lab-ci --hostname wf-systemd-lab-ci --network wf-systemd-lab-ci-net --cgroupns=private --security-opt writable-cgroups=true --cap-add=SYS_ADMIN --tmpfs /run:rw,nosuid,nodev --tmpfs /run/lock:rw,nosuid,nodev --stop-signal SIGRTMIN+3 -p 127.0.0.1:16443:5443 --entrypoint /bin/bash wf-systemd-lab-ci -c 'set -eu; printf "systemd startup cgroup: "; cat /proc/self/cgroup; printf "systemd startup cgroup filesystem: "; stat -fc %T /sys/fs/cgroup; findmnt -rn -o FSTYPE,VFS-OPTIONS,FSROOT --mountpoint /sys/fs/cgroup; test "$(cat /proc/self/cgroup)" = "0::/" || { echo "Private cgroup path check failed" >&2; exit 31; }; test "$(findmnt -rn -o FSTYPE --mountpoint /sys/fs/cgroup)" = cgroup2 || { echo "Private cgroup filesystem check failed" >&2; exit 32; }; findmnt -rn -o VFS-OPTIONS --mountpoint /sys/fs/cgroup | grep -Eq "(^|,)rw(,|$)" || { echo "Private cgroup mount is not writable" >&2; exit 33; }; export SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=info; exec /lib/systemd/systemd'
+          m sudo docker run -d --tty --env container=docker --name wf-systemd-lab-ci --hostname wf-systemd-lab-ci --network wf-systemd-lab-ci-net --cgroupns=private --security-opt writable-cgroups=true --tmpfs /run:rw,nosuid,nodev --tmpfs /run/lock:rw,nosuid,nodev --stop-signal SIGRTMIN+3 -p 127.0.0.1:16443:5443 --entrypoint /bin/bash wf-systemd-lab-ci -c 'set -eu; printf "systemd startup cgroup: "; cat /proc/self/cgroup; printf "systemd startup cgroup filesystem: "; stat -fc %T /sys/fs/cgroup; findmnt -rn -o FSTYPE,VFS-OPTIONS,FSROOT --mountpoint /sys/fs/cgroup; test "$(cat /proc/self/cgroup)" = "0::/" || { echo "Private cgroup path check failed" >&2; exit 31; }; test "$(findmnt -rn -o FSTYPE --mountpoint /sys/fs/cgroup)" = cgroup2 || { echo "Private cgroup filesystem check failed" >&2; exit 32; }; findmnt -rn -o VFS-OPTIONS --mountpoint /sys/fs/cgroup | grep -Eq "(^|,)rw(,|$)" || { echo "Private cgroup mount is not writable" >&2; exit 33; }; export SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=info; exec /lib/systemd/systemd'
           ready=0
           for i in $(seq 1 30); do
             if m sudo docker exec wf-systemd-lab-ci systemctl list-units --all --type=service --no-pager >/dev/null 2>&1; then ready=1;break;fi
@@ -274,6 +276,7 @@ jobs:
           source ops/ci/provision-docker-vm.sh
           cleanup_writable() {
             rc=$?
+            if [[ "$rc" -ne 0 ]]; then wf_vm_kernel_diag; fi
             if ! wf_vm_cleanup; then rc=1; fi
             exit "$rc"
           }
