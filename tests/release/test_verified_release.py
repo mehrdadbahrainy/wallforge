@@ -1,3 +1,4 @@
+import base64
 import copy
 import hashlib
 import importlib.util
@@ -10,16 +11,18 @@ import unittest
 import zipfile
 
 spec=importlib.util.spec_from_file_location('release',pathlib.Path(__file__).parents[2]/'ops/release/verified_release.py');r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
-SOURCE='a'*40;HEAD='b'*40;TREE='c'*40; VERSION='0.4.0'; TAG='v'+VERSION
+SOURCE='a'*40;HEAD='b'*40;TREE='c'*40;CONTROLLER='f'*40;CONTROL_HEAD='e'*40;CONTROL_TREE='1'*40;CONTROL_PR=456;CONTROL_RUN=77; VERSION='0.4.0'; TAG='v'+VERSION
 
 def raw(mode='verify',release_id='0'):
-    return dict(mode=mode,version=VERSION,source=SOURCE,pr='123',gates=json.dumps({k:i+1 for i,k in enumerate(r.GATES)}),release_id=release_id,allow_hosted_cgroup_blocker=False)
+    return dict(mode=mode,version=VERSION,source=SOURCE,controller=SOURCE,controller_pr='0',controller_contract_run='0',pr='123',gates=json.dumps({k:i+1 for i,k in enumerate(r.GATES)}),release_id=release_id,allow_hosted_cgroup_blocker=False)
 
 class Fake:
     def __init__(self,work):
-        self.work=work;self.state=None;self.tag=None;self.mutations=[];self.download={};self.pr={'merged':True,'merge_commit_sha':SOURCE,'base':{'ref':'main'},'head':{'sha':HEAD,'repo':{'full_name':r.REPO}}};self.source=SOURCE;self.tree=TREE;self.runs={};self.jobs={};self.log='';self.artifacts=[];self.attest_ok=True
+        self.work=work;self.state=None;self.tag=None;self.mutations=[];self.download={};self.pr={'merged':True,'merge_commit_sha':SOURCE,'base':{'ref':'main'},'head':{'sha':HEAD,'repo':{'full_name':r.REPO}}};self.source=SOURCE;self.tree=TREE;self.runs={};self.jobs={};self.prior_attempts={};self.latest_override={};self.extra_commits={};self.trees={};self.blobs={};self.controller_pr=None;self.log='';self.artifacts=[];self.attest_ok=True
         for key,(path,event,names) in r.GATES.items():
-            id=json.loads(raw()['gates'])[key];self.runs[id]=dict(id=id,head_sha=SOURCE if event=='push' else HEAD,head_repository={'full_name':r.REPO},head_branch='main',event=event,path='.github/workflows/'+path,status='completed',conclusion='success',pull_requests=[{'number':123,'head':{'sha':HEAD,'repo':{'id':r.REPO_ID}},'base':{'ref':'main','sha':'d'*40,'repo':{'id':r.REPO_ID}}}] if event=='pull_request' else []);self.jobs[id]=[dict(id=id*1000+i,name=n,status='completed',conclusion='success',steps=[]) for i,n in enumerate(sorted(names))]
+            id=json.loads(raw()['gates'])[key];sha=SOURCE if event=='push' else HEAD
+            self.runs[id]=dict(id=id,head_sha=sha,head_repository={'full_name':r.REPO},head_branch='main',event=event,path='.github/workflows/'+path,status='completed',conclusion='success',run_attempt=1,run_started_at='2026-01-01T00:00:00Z',updated_at='2026-01-01T00:00:20Z',pull_requests=[{'number':123,'head':{'sha':HEAD,'repo':{'id':r.REPO_ID}},'base':{'ref':'main','sha':'d'*40,'repo':{'id':r.REPO_ID}}}] if event=='pull_request' else [])
+            self.jobs[id]=[dict(id=id*1000+i,run_id=id,run_attempt=1,head_sha=sha,name=n,status='completed',conclusion='success',started_at='2026-01-01T00:00:01Z',completed_at='2026-01-01T00:00:10Z',steps=[]) for i,n in enumerate(sorted(names))]
         tar=work/'fixture.tar.gz'
         with tarfile.open(tar,'w:gz') as t:
             for n,v in [('SOURCE_COMMIT.txt',SOURCE),('VERSION.txt',VERSION)]:
@@ -28,18 +31,66 @@ class Fake:
         for d in r.DISTROS:
             self.add_artifact('native-ubuntu-evidence-'+d,{'native-validated-SHA256SUMS.txt':self.manifest,'storage-native-evidence.txt':b'PASS native storage admin:\nPASS native storage viewer:\nstalled remote not probed\nPASS actual kernel namespace pseudo mount present\nPASS deterministic storage fixture cleanup','native-storage-browser-results.txt':b'PASS actual installed storage browser: stalled remote','native-install-progress.txt':b'[WallForge] DONE final-verification (1s)\nVerified services and exact loopback HTTPS build identity.'})
             self.add_artifact('native-storage-upgrade-evidence-'+d,{'previous-upgrade-SHA256SUMS.txt':self.manifest,'previous-upgrade-result.txt':b'PASS exact released 0.3.15 to candidate 0.4.0 upgrade:','previous-apt-timeout-result.txt':b'PASS actual isolated APT HTTP timeout','previous-reinstall-progress.txt':b'[WallForge] DONE final-verification (1s)','early-storage-native-evidence.txt':b'PASS deterministic storage fixture cleanup'})
-    def add_artifact(self,name,members):
-        p=self.work/(name+'-fixture.zip');id=len(self.artifacts)+50
+    def add_artifact(self,name,members,created='2026-01-01T00:00:05Z'):
+        id=len(self.artifacts)+50;p=self.work/(str(id)+'-fixture.zip')
         with zipfile.ZipFile(p,'w') as z:
             for n,b in members.items():z.writestr(n,b)
-        run=json.loads(raw()['gates'])['artifact'];self.artifacts.append(dict(id=id,name=name,expired=False,workflow_run={'id':run,'head_sha':SOURCE},size_in_bytes=p.stat().st_size,digest='sha256:'+r.hashfile(p)));self.download[f'repos/{r.REPO}/actions/artifacts/{id}/zip']=p.read_bytes()
+        run=json.loads(raw()['gates'])['artifact'];self.artifacts.append(dict(id=id,name=name,expired=False,workflow_run={'id':run,'head_sha':SOURCE,'repository_id':r.REPO_ID,'head_repository_id':r.REPO_ID,'head_branch':'main'},created_at=created,updated_at=created,size_in_bytes=p.stat().st_size,digest='sha256:'+r.hashfile(p)));self.download[f'repos/{r.REPO}/actions/artifacts/{id}/zip']=p.read_bytes()
+        return self.artifacts[-1]
+    def retry_job(self,key,name,first_conclusion='failure'):
+        run=json.loads(raw()['gates'])[key];self.runs[run]['conclusion']='success' if first_conclusion=='success' else 'failure'
+        first=next(j for j in self.jobs[run] if j['name']==name);first['conclusion']=first_conclusion
+        self.prior_attempts[(run,1)]=(copy.deepcopy(self.runs[run]),copy.deepcopy(self.jobs[run]))
+        self.runs[run].update(run_attempt=2,run_started_at='2026-01-01T00:00:21Z',updated_at='2026-01-01T00:00:40Z',conclusion='success')
+        self.jobs[run]=[dict(j,id=j['id']+100000,run_attempt=2) for j in self.jobs[run]]
+        actual=next(j for j in self.jobs[run] if j['name']==name)
+        actual.update(conclusion='success',started_at='2026-01-01T00:00:22Z',completed_at='2026-01-01T00:00:35Z')
+        return first,actual
+    def blob(self,text):
+        raw=text.encode();sha=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+        self.blobs[sha]={'sha':sha,'encoding':'base64','size':len(raw),'content':base64.b64encode(raw).decode()};return sha
+    def install_controller(self):
+        self.source=CONTROLLER
+        before=[];after=[]
+        for path in sorted(r.CONTROLLER_PATHS):
+            if path=='.github/workflows/verified-release.yml':
+                old='name: fixture\non:\n  workflow_dispatch:\n    inputs:\n'+r.VERIFIED_INPUT_OLD+'jobs:\n  verify:\n    run: python3 ops/release/verified_release.py\n'
+                new=old.replace(r.VERIFIED_INPUT_OLD,r.VERIFIED_INPUT_NEW)
+            elif path=='.github/workflows/release-contract.yml':
+                old='name: fixture\non:\n  pull_request:\n    paths:\n'+r.CONTRACT_TRIGGER_OLD+'  contents: read\njobs:\n  contract:\n    run: python3 -m unittest discover -s tests/release -v\n'
+                new=old.replace(r.CONTRACT_TRIGGER_OLD,r.CONTRACT_TRIGGER_NEW)
+            else:old=path+' original';new=path+' updated'
+            before.append(dict(path=path,mode='100644',type='blob',sha=self.blob(old)))
+            after.append(dict(path=path,mode='100644',type='blob',sha=self.blob(new)))
+        for path,mode in [('src/WallForge.Api/Program.cs','100644'),('ops/ubuntu/install.sh','100755'),('docs/RELEASE_NOTES_v0.4.0.md','100644'),('docs/INSTALL_v0.4.0.en.md','100644'),('docs/INSTALL_v0.4.0.fa.md','100644')]:
+            e=dict(path=path,mode=mode,type='blob',sha=self.blob(path+' unchanged'));before.append(e);after.append(copy.deepcopy(e))
+        self.trees[TREE]={'sha':TREE,'truncated':False,'tree':before}
+        self.trees[CONTROL_TREE]={'sha':CONTROL_TREE,'truncated':False,'tree':after}
+        self.extra_commits[CONTROLLER]={'sha':CONTROLLER,'tree':{'sha':CONTROL_TREE},'parents':[{'sha':SOURCE},{'sha':CONTROL_HEAD}]}
+        self.extra_commits[CONTROL_HEAD]={'sha':CONTROL_HEAD,'tree':{'sha':CONTROL_TREE},'parents':[{'sha':SOURCE}]}
+        self.controller_pr={'number':CONTROL_PR,'merged':True,'merge_commit_sha':CONTROLLER,'base':{'ref':'main','sha':SOURCE,'repo':{'id':r.REPO_ID,'full_name':r.REPO}},'head':{'sha':CONTROL_HEAD,'repo':{'id':r.REPO_ID,'full_name':r.REPO}}}
+        self.runs[CONTROL_RUN]=dict(id=CONTROL_RUN,head_sha=CONTROLLER,head_repository={'full_name':r.REPO},head_branch='main',event='push',path='.github/workflows/release-contract.yml',status='completed',conclusion='success',run_attempt=1,run_started_at='2026-01-01T01:00:00Z',updated_at='2026-01-01T01:00:20Z')
+        self.jobs[CONTROL_RUN]=[dict(id=CONTROL_RUN*1000,run_id=CONTROL_RUN,run_attempt=1,head_sha=CONTROLLER,name='contract',status='completed',conclusion='success',started_at='2026-01-01T01:00:01Z',completed_at='2026-01-01T01:00:10Z',steps=[])]
     def api(self,path,payload=None,method='GET'):
         p=path.removeprefix(f'repos/{r.REPO}/')
         if p=='git/ref/heads/main':return {'object':{'sha':self.source,'type':'commit'}}
-        if p.startswith('git/commits/'):return {'tree':{'sha':self.tree},'parents':[{'sha':'d'*40},{'sha':HEAD}]}
+        if p.startswith('git/commits/'):
+            sha=p.split('/')[2]
+            if sha in self.extra_commits:return self.extra_commits[sha]
+            return {'sha':sha,'tree':{'sha':self.tree},'parents':[{'sha':'d'*40},{'sha':HEAD}]}
+        if p.startswith('git/trees/'):return self.trees[p.split('/')[2].split('?')[0]]
+        if p.startswith('git/blobs/'):return self.blobs[p.split('/')[2]]
         if p=='pulls/123':return self.pr
+        if p==f'pulls/{CONTROL_PR}':return self.controller_pr
         if p.startswith('actions/runs/'):
-            id=int(p.split('/')[2]);return {'jobs':self.jobs[id]} if '/jobs' in p else {'artifacts':self.artifacts} if '/artifacts' in p else self.runs[id]
+            parts=p.split('/');id=int(parts[2])
+            if '/attempts/' in p:
+                attempt=int(parts[4]);detail,jobs=self.prior_attempts.get((id,attempt),(self.runs[id],self.jobs[id]))
+                return {'total_count':len(jobs),'jobs':jobs} if '/jobs' in p else detail
+            if '/jobs' in p:
+                jobs=self.latest_override.get(id,self.jobs[id]);return {'total_count':len(jobs),'jobs':jobs}
+            if '/artifacts' in p:return {'total_count':len(self.artifacts),'artifacts':self.artifacts}
+            return self.runs[id]
         if p=='releases' and method=='POST':
             self.mutations.append(('create',));self.state=dict(payload,id=99,assets=[],html_url='https://example.invalid');return copy.deepcopy(self.state)
         if p=='releases/99' and method=='PATCH':
@@ -72,6 +123,103 @@ class Contract(unittest.TestCase):
     def test_missing_jammy(self):self.f.jobs[6]=[j for j in self.f.jobs[6] if j['name']!='native-ubuntu (22.04)'];self.refuse(self.q())
     def test_wrong_artifact(self):self.f.artifacts[0]['workflow_run']['head_sha']='e'*40;self.refuse(self.q())
     def test_missing_native_evidence(self):self.f.artifacts.pop();self.refuse(self.q())
+    def native_retry(self,first_conclusion='failure'):
+        first,actual=self.f.retry_job('artifact','native-ubuntu (24.04)',first_conclusion)
+        proof=next(a for a in self.f.artifacts if a['name']=='native-ubuntu-evidence-24.04')
+        proof['created_at']=proof['updated_at']='2026-01-01T00:00:30Z'
+        failed=self.f.add_artifact(proof['name'],{'failed-log.txt':b'original failed evidence'})
+        return first,actual,failed,proof
+    def test_failed_duplicate_bound_retained_and_checksum_verified(self):
+        first,actual,failed,proof=self.native_retry();q=self.q();assets,body=q.prepare();q.release(assets,body)
+        ci=json.loads(assets['CI-GATES.json'].read_text())
+        rows=[m for m in ci['artifactProducerProofs'] if m['name']==proof['name']]
+        self.assertEqual(len(rows),2)
+        original=next(m for m in rows if m['id']==failed['id']);selected=next(m for m in rows if m['id']==proof['id'])
+        self.assertEqual((original['producerJobId'],original['producerAttempt'],original['producerConclusion'],original['selectedForRelease']),(first['id'],1,'failure',False))
+        self.assertEqual((selected['producerJobId'],selected['producerAttempt'],selected['producerConclusion'],selected['selectedForRelease']),(actual['id'],2,'success',True))
+        self.assertEqual(original['zipSha256'],failed['digest'][7:]);self.assertEqual(selected['zipSha256'],proof['digest'][7:])
+        self.assertEqual(ci['package']['producerAttempt'],1)
+        self.assertEqual(ci['gates']['artifact']['attemptHistory'][0]['conclusion'],'failure')
+        self.assertFalse(self.f.mutations)
+    def test_two_successful_same_name_artifacts_refuse(self):self.native_retry('success');self.refuse(self.q())
+    def test_unbound_artifact_interval_refuses(self):
+        first,actual,failed,proof=self.native_retry();failed['created_at']=failed['updated_at']='2026-01-01T00:00:20Z';self.refuse(self.q())
+    def test_duplicate_same_producer_refuses(self):
+        self.native_retry();self.f.add_artifact('native-ubuntu-evidence-24.04',{'again':b'duplicate'});self.refuse(self.q())
+    def test_corrupted_failed_archive_refuses(self):
+        first,actual,failed,proof=self.native_retry();self.f.download[f'repos/{r.REPO}/actions/artifacts/{failed["id"]}/zip']=b'corrupt';self.refuse(self.q())
+    def test_artifact_wrong_repository_or_branch_refuses(self):
+        a=self.f.artifacts[0];a['workflow_run']['head_branch']='feature';self.refuse(self.q())
+    def test_unknown_artifact_refuses(self):
+        self.f.add_artifact('unspecified-evidence',{'unknown':b'unknown'});self.refuse(self.q())
+    def test_inherited_job_fingerprint_mismatch_refuses(self):
+        self.native_retry();j=next(j for j in self.f.jobs[6] if j['name']=='package');j['steps']=[{'name':'not original step','conclusion':'success'}];self.refuse(self.q())
+    def test_latest_attempt_mismatch_refuses(self):
+        self.native_retry();self.f.latest_override[6]=copy.deepcopy(self.f.jobs[6]);self.f.latest_override[6][0]['id']+=1;self.refuse(self.q())
+    def test_strict_baseline_original_failure_visible_after_successful_retry(self):
+        failed,success=self.f.retry_job('strict','accepted-baseline-38 native independent samples')
+        q=self.q();assets,body=q.prepare();ci=json.loads(assets['CI-GATES.json'].read_text())
+        history=ci['gates']['strict']['attemptHistory'];self.assertEqual([x['conclusion'] for x in history],['failure','success'])
+        jobs=[next(j for j in a['jobs'] if j['name']==failed['name']) for a in history]
+        self.assertEqual([(j['producerJobId'],j['conclusion']) for j in jobs],[(failed['id'],'failure'),(success['id'],'success')])
+        self.assertFalse(self.f.mutations)
+    def optional_retry(self,first_conclusion='failure'):
+        name='native-package-transactions (24.04)';artifact='native-package-transactions-evidence-24.04'
+        self.f.retry_job('artifact',name,first_conclusion)
+        self.f.add_artifact(artifact,{'first.txt':b'prior'})
+        self.f.add_artifact(artifact,{'latest.txt':b'latest'},created='2026-01-01T00:00:30Z')
+    def test_optional_duplicate_success_refuses(self):self.optional_retry('success');self.refuse(self.q())
+    def test_optional_nonfailure_duplicate_refuses(self):self.optional_retry('cancelled');self.refuse(self.q())
+    def test_optional_failed_duplicate_retained(self):
+        self.optional_retry();q=self.q();assets,_=q.prepare();ci=json.loads(assets['CI-GATES.json'].read_text())
+        rows=[m for m in ci['artifactProducerProofs'] if m['name']=='native-package-transactions-evidence-24.04']
+        self.assertEqual(len(rows),2);self.assertEqual(sum(m['currentSuccessfulEvidence'] for m in rows),1);self.assertFalse(any(m['selectedForRelease'] for m in rows))
+    def test_optional_current_success_missing_refuses(self):
+        self.optional_retry();self.f.artifacts.pop();self.refuse(self.q())
+    def test_optional_failed_cgroup_only_failure_outputs(self):
+        self.f.retry_job('artifact','validate','failure')
+        j=next(j for j in self.f.jobs[6] if j['name']=='validate');j['conclusion']='failure';j['steps']=[{'name':r.CGROUP_STEPS['validate'],'conclusion':'failure'}];self.f.runs[6]['conclusion']='failure'
+        prior,next_attempt=[self.f.add_artifact('exact-candidate-validation-evidence',{'diagnostic':b'blocked'},created=t) for t in ('2026-01-01T00:00:05Z','2026-01-01T00:00:30Z')]
+        self.f.log='##[endgroup]\n'+r.CGROUP+'\n       dmesg(1) may have more information after failed mount system call.\nexited  32\n##[error]Process completed with exit code 1.'
+        q=self.q(allow_hosted_cgroup_blocker=True);assets,_=q.prepare();ci=json.loads(assets['CI-GATES.json'].read_text());rows=[m for m in ci['artifactProducerProofs'] if m['name']==prior['name']];self.assertEqual(len(rows),2);self.assertTrue(all(m['producerConclusion']=='failure' and not m['selectedForRelease'] for m in rows))
+    def controller_q(self,mode='verify',id='0',**kwargs):
+        options=dict(controller=CONTROLLER,controller_pr=str(CONTROL_PR),controller_contract_run=str(CONTROL_RUN));options.update(kwargs);return self.q(mode,id,**options)
+    def test_explicit_direct_controller_stage_publish_original_source(self):
+        self.f.install_controller();q=self.controller_q('stage');a,b=q.prepare();q.release(a,b)
+        ci=json.loads(a['CI-GATES.json'].read_text());proof=ci['releaseController']
+        self.assertEqual((ci['mainCommit'],proof['sha'],proof['qualifiedSource'],proof['contractRun']),(SOURCE,CONTROLLER,SOURCE,CONTROL_RUN))
+        self.assertEqual({x['path'] for x in proof['changedControlBlobs']},r.CONTROLLER_PATHS)
+        self.assertEqual(self.f.state['target_commitish'],SOURCE)
+        p=self.controller_q('publish','99');a,b=p.prepare();p.release(a,b)
+        self.assertEqual(self.f.tag,SOURCE);self.assertEqual(self.f.source,CONTROLLER)
+    def test_controller_product_change_refuses(self):
+        self.f.install_controller();entry=next(x for x in self.f.trees[CONTROL_TREE]['tree'] if x['path']=='src/WallForge.Api/Program.cs');entry['sha']=self.f.blob('malicious product change');self.refuse(self.controller_q())
+    def test_controller_new_or_deleted_path_refuses(self):
+        self.f.install_controller();self.f.trees[CONTROL_TREE]['tree'].append(dict(path='new-file',mode='100644',type='blob',sha=self.f.blob('new')));self.refuse(self.controller_q())
+    def test_controller_mode_change_refuses(self):
+        self.f.install_controller();entry=next(x for x in self.f.trees[CONTROL_TREE]['tree'] if x['path']=='ops/release/verified_release.py');entry['mode']='100755';self.refuse(self.controller_q())
+    def test_controller_truncated_tree_refuses(self):
+        self.f.install_controller();self.f.trees[CONTROL_TREE]['truncated']=True;self.refuse(self.controller_q())
+    def test_controller_not_direct_successor_refuses(self):
+        self.f.install_controller();self.f.extra_commits[CONTROLLER]['parents'][0]['sha']='0'*40;self.refuse(self.controller_q())
+    def test_controller_wrong_pr_base_refuses(self):
+        self.f.install_controller();self.f.controller_pr['base']['sha']='0'*40;self.refuse(self.controller_q())
+    def test_controller_wrong_contract_run_refuses(self):
+        self.f.install_controller();self.f.runs[CONTROL_RUN]['event']='pull_request';self.refuse(self.controller_q())
+    def test_controller_contract_failed_refuses(self):
+        self.f.install_controller();self.f.runs[CONTROL_RUN]['conclusion']='failure';self.refuse(self.controller_q())
+    def test_controller_workflow_beyond_fixed_diff_refuses(self):
+        self.f.install_controller();entry=next(x for x in self.f.trees[CONTROL_TREE]['tree'] if x['path']=='.github/workflows/verified-release.yml')
+        original=base64.b64decode(self.f.blobs[entry['sha']]['content']).decode();entry['sha']=self.f.blob(original.replace('python3 ops/release/verified_release.py','malicious command'));self.refuse(self.controller_q())
+    def test_controller_ordinary_requires_zero_and_successor_requires_explicit(self):
+        x=raw();x['controller_pr']='123'
+        with self.assertRaises(r.Refused):r.parse_input(x)
+        x=raw();x['controller']=CONTROLLER
+        with self.assertRaises(r.Refused):r.parse_input(x)
+    def test_controller_live_main_moved_before_mutation_refuses(self):
+        self.f.install_controller();q=self.controller_q('stage');a,b=q.prepare();self.f.source='0'*40
+        with self.assertRaises(r.Refused):q.release(a,b)
+        self.assertFalse(self.f.mutations)
     def test_wrong_version(self):self.refuse(self.q(version='0.3.16'))
     def test_attestation_refused(self):self.f.attest_ok=False;self.refuse(self.q())
     def test_verified_read_only(self):q=self.q();a,b=q.prepare();q.release(a,b);self.assertEqual(len(a),5);self.assertFalse(self.f.mutations)

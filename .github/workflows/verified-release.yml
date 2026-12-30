@@ -12,8 +12,22 @@ on:
         required: true
         type: string
       source:
-        description: Exact current main merge commit SHA
+        description: Exact qualified main merge commit SHA (package source)
         required: true
+        type: string
+      controller:
+        description: Exact live main release-controller SHA (equals source for ordinary release)
+        required: true
+        type: string
+      controller_pr:
+        description: Exact merged controller-only PR number or 0 for ordinary release
+        required: true
+        default: '0'
+        type: string
+      controller_contract_run:
+        description: Exact successful controller-main release-contract run ID or 0 for ordinary release
+        required: true
+        default: '0'
         type: string
       pr:
         description: Exact merged qualification pull request number
