@@ -16,7 +16,7 @@ public sealed record StorageDevice(string Name, string DeviceId, string Kind, lo
     string? Parent, string[] Slaves, string MountState);
 
 /// <summary>Unprivileged read-only inventory. Never accepts a client path or probes across a container boundary.</summary>
-public sealed partial class StorageInspector
+public sealed class StorageInspector
 {
     internal const int MaxMounts = 2048, MaxDevices = 512, MaxProbes = 128;
     private const int MountLimit = 1024 * 1024;
@@ -32,7 +32,7 @@ public sealed partial class StorageInspector
     public StorageInspector()
     {
         read = ReadBounded;
-        devices = ReadDevices;
+        devices = () => ReadDevices();
         usage = ProbeAsync;
         detectScope = DetectScopeAsync;
     }
@@ -136,10 +136,11 @@ public sealed partial class StorageInspector
     private static bool SameMount(MountInfo a, MountInfo b) => a.DeviceId == b.DeviceId && a.Type == b.Type && a.Root == b.Root && a.Path == b.Path;
     private static bool IsLocal(string type) => type is "ext2" or "ext3" or "ext4" or "xfs" or "btrfs" or "vfat" or "exfat" or "ntfs3" or "f2fs" or "zfs" or "bcachefs" or "jfs" or "reiserfs" or "squashfs";
     private static bool IsVirtual(string type) => type is "proc" or "sysfs" or "devtmpfs" or "devpts" or "tmpfs" or "cgroup" or "cgroup2" or "mqueue" or "hugetlbfs" or "debugfs" or "tracefs" or "securityfs" or "pstore" or "configfs" or "efivarfs" or "bpf" or "autofs" or "ramfs" or "binfmt_misc" or "fusectl" or "nsfs" or "rpc_pipefs";
-    [GeneratedRegex(@"\A[0-9]{1,10}:[0-9]{1,10}\z", RegexOptions.CultureInvariant)] private static partial Regex DeviceNumber();
-    [GeneratedRegex(@"\A[A-Za-z0-9_.!+\-]{1,128}\z", RegexOptions.CultureInvariant)] private static partial Regex DeviceName();
-    [GeneratedRegex(@"\A[A-Za-z0-9_.+\-]{1,64}\z", RegexOptions.CultureInvariant)] private static partial Regex FsType();
-    [GeneratedRegex(@"\A/dev/[A-Za-z0-9_.+!\-/]{1,240}\z", RegexOptions.CultureInvariant)] private static partial Regex SafeSource();
+    private static readonly Regex DeviceNumber = new(@"\A[0-9]{1,10}:[0-9]{1,10}\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex DeviceName = new(@"\A[A-Za-z0-9_.!+\-]{1,128}\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex FsType = new(@"\A[A-Za-z0-9_.+\-]{1,64}\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex SafeSource = new(@"\A/dev/[A-Za-z0-9_.+!\-/]{1,240}\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    internal static bool IsSafeDeviceName(string? name) => name is not null && DeviceName.IsMatch(name) && name is not "." and not "..";
 
     internal static MountInfo[]? ParseMountInfo(string? raw)
     {
@@ -153,11 +154,11 @@ public sealed partial class StorageInspector
             var parts = line.Split(' ');
             var separator = Array.IndexOf(parts, "-");
             if (separator < 6 || parts.Length != separator + 4 || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
-                id <= 0 || !ids.Add(id) || !DeviceNumber().IsMatch(parts[2]) || !FsType().IsMatch(parts[separator+1])) return null;
+                id <= 0 || !ids.Add(id) || !DeviceNumber.IsMatch(parts[2]) || !FsType.IsMatch(parts[separator+1])) return null;
             var root = DecodePath(parts[3]); var path = DecodePath(parts[4]);
             if (root is null || path is null) return null;
             // Do not expose mount options, labels, credentials, server shares or arbitrary remote source strings.
-            var source = SafeSource().IsMatch(parts[separator+2]) ? parts[separator+2] : null;
+            var source = SafeSource.IsMatch(parts[separator+2]) ? parts[separator+2] : null;
             result.Add(new(id, parts[2], root, path, parts[separator+1], source));
         }
         return result.Any(m => m.Path == "/") ? result.ToArray() : null;
@@ -184,7 +185,7 @@ public sealed partial class StorageInspector
         return path.Split('/').Any(s => s is "." or "..") ? null : path;
     }
 
-    private static string? ReadBounded(string path, int max)
+    internal static string? ReadBounded(string path, int max)
     {
         try
         {
@@ -202,27 +203,27 @@ public sealed partial class StorageInspector
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException) { return null; }
     }
 
-    private static StorageDevice[]? ReadDevices()
+    internal static StorageDevice[]? ReadDevices(Func<IEnumerable<string>>? enumerate = null)
     {
         try
         {
-            var paths = Directory.EnumerateDirectories("/sys/class/block").Take(MaxDevices + 1).ToArray();
+            var paths = (enumerate?.Invoke() ?? Directory.EnumerateDirectories("/sys/class/block")).Take(MaxDevices + 1).ToArray();
             if (paths.Length > MaxDevices) return null;
             var output = new List<StorageDevice>();
             foreach (var path in paths)
             {
                 var name = Path.GetFileName(path);
-                if (!DeviceName().IsMatch(name) || name is "." or "..") return null;
+                if (!IsSafeDeviceName(name)) return null;
                 var id = ReadBounded(path + "/dev", 64)?.Trim();
-                if (id is null || !DeviceNumber().IsMatch(id)) return null;
+                if (id is null || !DeviceNumber.IsMatch(id)) return null;
                 var partition = File.Exists(path + "/partition");
                 var size = BoundedNumber(ReadBounded(path + "/size", 64)?.Trim());
                 long? bytes = size is long s && s <= MaxExact / 512 ? s * 512 : null;
                 var parent = partition ? (new DirectoryInfo(path).ResolveLinkTarget(true) as DirectoryInfo)?.Parent?.Name : null;
-                if (parent is not null && (!DeviceName().IsMatch(parent) || parent is "." or "..")) return null;
+                if (parent is not null && !IsSafeDeviceName(parent)) return null;
                 var slavesPath = path + "/slaves";
                 var slaves = Directory.Exists(slavesPath) ? Directory.EnumerateDirectories(slavesPath).Take(MaxDevices+1).Select(Path.GetFileName).ToArray() : [];
-                if (slaves.Length > MaxDevices || slaves.Any(s => s is null || !DeviceName().IsMatch(s) || s is "." or "..")) return null;
+                if (slaves.Length > MaxDevices || slaves.Any(s => !IsSafeDeviceName(s))) return null;
                 var kind = partition ? "partition" : name.StartsWith("dm-",StringComparison.Ordinal) ? "mapped" :
                     name.StartsWith("md",StringComparison.Ordinal) ? "raid" : name.StartsWith("loop",StringComparison.Ordinal) ? "loop" :
                     name.StartsWith("ram",StringComparison.Ordinal) || name.StartsWith("zram",StringComparison.Ordinal) ? "memory" : "disk";
@@ -251,6 +252,10 @@ public sealed partial class StorageInspector
         if (File.Exists("/run/.containerenv") || File.Exists("/.dockerenv") || File.Exists("/run/systemd/container")) return "container";
         // Exit 1 and exact 'none' is the documented non-container result; no fallback to PID 1 alone.
         var result = await RunFixedAsync("/usr/bin/systemd-detect-virt", ["--container"], ct);
+        return ScopeFromDetection(result);
+    }
+    internal static string ScopeFromDetection((int Exit,string Output)? result)
+    {
         if (result is { } known && known.Exit == 1 && known.Output == "none") return "native";
         if (result is { } detected && detected.Exit == 0) return "container";
         return "unknown";
@@ -282,13 +287,17 @@ public sealed partial class StorageInspector
         return result is { } sample && sample.Exit == 0 ? ParseStat(sample.Output) : null;
     }
 
+    internal static bool IsProbeStalled(ref Process? process)
+    {
+        if (process is null) return false;
+        if (!process.HasExited) return true;
+        process.Dispose(); process = null;
+        return false;
+    }
+
     internal async Task<(int Exit,string Output)?> RunFixedAsync(string executable, string[] arguments, CancellationToken ct)
     {
-        if (stalled is not null)
-        {
-            if (!stalled.HasExited) return null;
-            stalled.Dispose(); stalled = null;
-        }
+        if (IsProbeStalled(ref stalled)) return null;
         var start = new ProcessStartInfo(executable) { UseShellExecute=false, RedirectStandardOutput=true, RedirectStandardError=true, CreateNoWindow=true };
         foreach(var arg in arguments) start.ArgumentList.Add(arg);
         start.Environment.Clear(); start.Environment["LC_ALL"]="C"; start.Environment["PATH"]="/usr/bin:/bin";

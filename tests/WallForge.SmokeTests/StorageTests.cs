@@ -36,8 +36,42 @@ internal static class StorageTests
             pending.SetResult(null); verify(await first is not null,"first storage sample completes");
             var clock=System.Diagnostics.Stopwatch.StartNew();
             var blocked=await new StorageInspector().RunFixedAsync("/usr/bin/python3",["-I","-c","import time; time.sleep(10)"],default);
-            verify(blocked is null && clock.Elapsed<TimeSpan.FromSeconds(2),"hard child deadline without waiting for pipe EOF");
+            verify(blocked is null && clock.Elapsed>=TimeSpan.FromMilliseconds(250) && clock.Elapsed<TimeSpan.FromSeconds(2),"hard child deadline without waiting for pipe EOF");
+            var childInfo=new System.Diagnostics.ProcessStartInfo("/usr/bin/python3"){UseShellExecute=false};
+            foreach(var arg in new[]{"-I","-c","import time; time.sleep(10)"}) childInfo.ArgumentList.Add(arg);
+            System.Diagnostics.Process? child=System.Diagnostics.Process.Start(childInfo);
+            try
+            {
+                verify(child is not null && StorageInspector.IsProbeStalled(ref child),"live previously stalled child prevents a second probe");
+                child!.Kill(); await child.WaitForExitAsync();
+                verify(!StorageInspector.IsProbeStalled(ref child)&&child is null,"exited stalled child is reaped before next read");
+            }
+            finally { if(child is not null){if(!child.HasExited)child.Kill();child.Dispose();} }
         }
+        var noMountInfo = new StorageInspector((path,_)=>path=="/proc/1/comm"?"systemd\n":null,()=>fixture,(_,_)=>throw new InvalidOperationException("invalid mountinfo probe"));
+        verify((await noMountInfo.CollectAsync("native",default)) is {MountState:"unavailable",DeviceState:"observed",Filesystems.Length:0},"missing mountinfo refuses measurements but retains raw inventory");
+        var cancelledProbe=new StorageInspector((path,_)=>path switch{"/proc/1/comm"=>"systemd\n","/proc/1/mountinfo"=>host,"/proc/self/mountinfo"=>service,_=>null},()=>fixture,(_,_)=>throw new OperationCanceledException());
+        verify((await cancelledProbe.CollectAsync("native",default)).Filesystems.Single(f=>f.DeviceId=="8:1") is {Usage:null,MeasurementState:"unavailable"},"local probe cancellation does not fabricate capacity");
+        verify(StorageInspector.ParseMountInfo(host.Replace("2 1 8:2","1 1 8:2")) is null &&
+               StorageInspector.ParseMountInfo(host.Replace("8:1","invalid")) is null &&
+               StorageInspector.ParseMountInfo(host.Replace("ext4","ext4$")) is null,"malformed mount id, device and type denied");
+        var regexClock=System.Diagnostics.Stopwatch.StartNew();
+        var validNames=new[]{"nvme0n1p2","dm-0","cciss!c0d0","md_raid+1","a.b",new string('a',128)};
+        var invalidNames=new string?[]{null,"",".","..","a/b","a\\b","bad name","دیسک",new string('a',129),new string('a',20000)+"!"};
+        verify(validNames.All(StorageInspector.IsSafeDeviceName)&&invalidNames.All(n=>!StorageInspector.IsSafeDeviceName(n)),"device name exact positive/negative and adversarial lengths");
+        verify(StorageInspector.ParseMountInfo(host.Replace("8:1","4294967295:4294967295")) is not null &&
+               StorageInspector.ParseMountInfo(host.Replace("8:1","42949672950:1")) is null &&
+               StorageInspector.ParseMountInfo(host.Replace("8:1",new string('8',20000)+":1")) is null &&
+               StorageInspector.ParseMountInfo(host.Replace("ext4",new string('x',65))) is null &&
+               StorageInspector.ParseMountInfo(host.Replace("ext4","fuse.sshfs")) is not null,"device/type syntax exact and adversarial input bounded");
+        verify(StorageInspector.ParseMountInfo(host.Replace("/dev/sda1","/dev/mapper/wf-foo+."))?.First().Source=="/dev/mapper/wf-foo+." &&
+               StorageInspector.ParseMountInfo(host.Replace("/dev/sda1","user@server:/secret"))?.First().Source is null &&
+               StorageInspector.ParseMountInfo(host.Replace("/dev/sda1","/dev/"+new string('a',241)))?.First().Source is null &&
+               StorageInspector.ParseMountInfo(host.Replace("/dev/sda1","/dev/"+new string('a',20000)+"@"))?.First().Source is null &&
+               regexClock.Elapsed<TimeSpan.FromSeconds(2),"equivalent source acceptance/redaction and bounded adversarial regex");
+        verify(StorageInspector.ReadBounded(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"),"absent"),32) is null,"read failure explicit");
+        verify(StorageInspector.ReadDevices(()=>throw new IOException("fixture disappeared")) is null,"device enumeration failure explicit");
+        verify(StorageInspector.ScopeFromDetection((1,"none"))=="native"&&StorageInspector.ScopeFromDetection((0,"lxc"))=="container"&&StorageInspector.ScopeFromDetection((2,"error"))=="unknown"&&StorageInspector.ScopeFromDetection(null)=="unknown","container detection does not infer a native scope on errors");
         var calls=0;
         var moved=new StorageInspector((path,_)=>path switch{"/proc/1/comm"=>"systemd\n","/proc/1/mountinfo"=>++calls==1?host:host.Replace("/alias","/new"),"/proc/self/mountinfo"=>service,_=>null},()=>null,(_,_)=>Task.FromResult<StorageUsage?>(null));
         verify((await moved.CollectAsync("native",default)) is {MountState:"changed-retry",DeviceState:"unavailable",Filesystems.Length:0},"topology changed invalidates all measurements");
