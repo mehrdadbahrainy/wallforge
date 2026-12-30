@@ -122,7 +122,7 @@ def main():
                    '--tmpfs', '/run:rw,nosuid,nodev', '--tmpfs', '/run/lock:rw,nosuid,nodev',
                    '--stop-signal', 'SIGRTMIN+3', '--restart=no', '-p', f'127.0.0.1:{args.port}:5443',
                    '--entrypoint', '/bin/bash', image, '-c',
-                   'test "$(cat /proc/self/cgroup)" = "0::/" && test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs && exec /lib/systemd/systemd')
+                   'set -eu; printf "systemd startup cgroup: "; cat /proc/self/cgroup; printf "systemd startup cgroup filesystem: "; stat -fc %T /sys/fs/cgroup; findmnt -rn -o FSTYPE,VFS-OPTIONS,FSROOT --mountpoint /sys/fs/cgroup; test "$(cat /proc/self/cgroup)" = "0::/" || { echo "Private cgroup path check failed" >&2; exit 31; }; test "$(findmnt -rn -o FSTYPE --mountpoint /sys/fs/cgroup)" = cgroup2 || { echo "Private cgroup filesystem check failed" >&2; exit 32; }; findmnt -rn -o VFS-OPTIONS --mountpoint /sys/fs/cgroup | grep -Eq "(^|,)rw(,|$)" || { echo "Private cgroup mount is not writable" >&2; exit 33; }; export SYSTEMD_LOG_TARGET=console; exec /lib/systemd/systemd')
             created = True
             for _ in range(40):
                 c = inspect('inspect', name)
@@ -172,6 +172,7 @@ def main():
         except Exception:
             if created:
                 subprocess.run(['docker','logs','--tail','50',name],check=False)
+                subprocess.run(['docker','inspect','--format','{{.State.Status}} {{.State.Error}} {{.State.ExitCode}}',name],check=False)
                 subprocess.run(['docker','stop',name],check=False)
             print('Lab did not pass; only newly created resources retained for diagnostics: ' + name)
             raise
