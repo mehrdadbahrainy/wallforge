@@ -261,7 +261,7 @@ jobs:
           sha=$(cut -d' ' -f1 bundle/SHA256SUMS.txt)
           test -z "$(docker ps -aq)"
           bash ops/ci/assert-private-cgroup.sh --engine
-          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.4.0-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance | tee writable-docker-evidence.txt
+          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.4.0-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance --ci-host-proof | tee writable-docker-evidence.txt
           name=$(docker ps --format '{{.Names}}')
           [[ "$name" =~ ^wf-writable-[a-f0-9]{10}$ ]]
           bash ops/ci/assert-private-cgroup.sh "$name" | tee writable-private-cgroup-evidence.txt

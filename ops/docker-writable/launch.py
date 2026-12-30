@@ -79,6 +79,8 @@ def main():
     parser.add_argument('--port', type=int, default=5843)
     parser.add_argument('--confirm-disposable', action='store_true', required=True)
     parser.add_argument('--acceptance', action='store_true', help='Run mutation/recovery acceptance in fresh lab; leave it for inspection')
+    parser.add_argument('--ci-host-proof', action='store_true',
+                        help='GitHub-hosted CI only: prove private cgroup subtree on the actual Docker host before installation')
     args = parser.parse_args()
     check(1024 <= args.port <= 65535, 'Invalid host-loopback port')
     check(hashlib.sha256(args.archive.read_bytes()).hexdigest() == args.sha256.lower(), 'Archive integrity mismatch')
@@ -88,6 +90,9 @@ def main():
               'Expected unpublished versioned build VERSION 0.4.0')
     import os
     check(not os.environ.get('DOCKER_HOST'), 'Explicit remote daemon override is unsupported')
+    if args.ci_host_proof:
+        check(args.acceptance and os.environ.get('GITHUB_ACTIONS') == 'true' and os.name == 'posix',
+              'Host proof is reserved for hosted acceptance')
     endpoint = inspect('context', 'inspect')['Endpoints']['docker']['Host']
     check(endpoint.startswith(('unix:///', 'npipe:////./pipe/')), 'Only a local Docker Engine is supported')
     api = docker('version', '--format', '{{.Server.APIVersion}}', capture=True).strip()
@@ -129,6 +134,12 @@ def main():
             else:
                 raise RuntimeError('Systemd did not become ready')
             verify(inspect('inspect', name), inspect('network', 'inspect', name), name, args.port, image)
+            if args.ci_host_proof:
+                # Only the fixed checked-out CI proof script and generated fixture name.
+                # This runs BEFORE copying/installing the candidate or any acceptance writes.
+                proof = pathlib.Path(__file__).resolve().parents[1] / 'ci' / 'assert-private-cgroup.sh'
+                check(proof.is_file(), 'Hosted private cgroup proof script is absent')
+                subprocess.run(['/usr/bin/bash', str(proof), name], check=True)
             docker('exec', name, 'bash', '-ec', 'test "$(cat /proc/1/comm)" = systemd; grep -q "^0::/init.scope" /proc/1/cgroup; findmnt -rn -o VFS-OPTIONS --mountpoint /sys/fs/cgroup | grep -Eq "(^|,)rw(,|$)"; test -d /sys/fs/cgroup/init.scope; install -d -m 0755 /etc/wallforge /bundle')
             docker('exec', '-i', name, 'bash', '-ec', 'umask 077; cat >/etc/wallforge/docker-writable-lab; chmod 0444 /etc/wallforge/docker-writable-lab',
                    input=f'wallforge-docker-writable-v1 {name}\n')
