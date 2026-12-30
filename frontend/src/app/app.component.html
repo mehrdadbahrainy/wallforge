@@ -36,7 +36,7 @@
         <input id="loginPassword" type="password" name="password" autocomplete="current-password" required [ngModel]="loginPassword()" (ngModelChange)="loginPassword.set($event)">
         <button class="button primary" type="submit" [disabled]="busy()"> {{ busy() ? 'Verifying…' : 'Sign in' }}</button>
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
-        <p class="hint">v0.3.15 — local candidate. Root sign-in is disabled. HTTPS is required.</p>
+        <p class="hint">v0.4.0 — versioned build. Verify provenance on GitHub. No root login. HTTPS required.</p>
       </form>
     </main>
   } @else if (!lifecycle.verified() || !csrf) {
@@ -52,42 +52,42 @@
     <div class="workspace">
       @defer(on immediate){<nav wfWorkspaceNavigation class="sidebar" aria-label="Main navigation" [currentView]="currentView()" [role]="role" (navigate)="go($event)"></nav>}
       @placeholder{<nav class="sidebar" aria-label="Main navigation"><p role="status">Loading navigation…</p></nav>}
-      @error{<nav class="sidebar" aria-label="Main navigation"><p role="alert">Navigation unavailable. Refresh to retry.</p></nav>}
+      @error{<nav class="sidebar" aria-label="Main navigation"><p role="alert">Navigation unavailable. Refresh.</p></nav>}
       <main #mainContent class="content" tabindex="0" aria-labelledby="page-title">
         <div class="content-inner">
-        <div class="page-heading">@defer(on immediate){<div wfPageHeading [currentView]="currentView()" [mode]="mode"></div>}@placeholder{<div><h1 id="page-title">Loading workspace</h1></div>}@error{<div><h1 id="page-title">Workspace</h1><p role="alert">Page information unavailable.</p></div>}@if(currentView()!=='services'){<button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button>}</div>
+        <div class="page-heading">@defer(on immediate){<div wfPageHeading [currentView]="currentView()" [mode]="mode"></div>}@placeholder{<div><h1 id="page-title">Loading workspace</h1></div>}@error{<div><h1 id="page-title">Workspace</h1><p role="alert">Page unavailable.</p></div>}@if(currentView()!=='services' && currentView()!=='storage'){<button type="button" class="button outline" (click)="refresh()" [disabled]="busy()">Refresh</button>}</div>
 
         @if (error()) { <p class="alert" role="alert">{{ error() }}</p> }
-        @if (currentView()==='overview') {
-          @defer (on immediate) {<wf-host-summary [firewallStatus]="firewall()?.status??'unknown'" [ruleCount]="firewall()?.rules?.length??'—'" [userCount]="inventory()?.users?.length??'—'" [role]="session()!.role" [mode]="session()!.mode" />}
-          @placeholder {<p class="state-message" role="status">Loading system information…</p>}
-          @error {<p class="alert" role="alert">System information interface could not be loaded. Refresh to retry.</p>}
+        @if (currentView()==='overview'||currentView()==='storage') {
+          @defer (on immediate) {<wf-host-summary [firewallStatus]="firewall()?.status??'unknown'" [ruleCount]="firewall()?.rules?.length??'—'" [userCount]="inventory()?.users?.length??'—'" [role]="session()!.role" [mode]="session()!.mode" [showStorage]="currentView()==='storage'" (openStorage)="go('storage')" />}
+          @placeholder {<p class="state-message" role="status">Loading host view…</p>}
+          @error {<p class="alert" role="alert">Host view unavailable. Refresh to retry.</p>}
         }
         @if (currentView()==='firewall') {
           <wf-safe-apply [rules]="firewall()?.rules??[]" [firewallState]="firewall()?.status??'unknown'" [firewallAvailable]="firewall()?.available??false" [firewallError]="firewall()?.error??null" [readOnly]="role!=='admin'||mode==='docker-lab'||mode==='restricted'" [token]="csrf" [actor]="session()!.userName" [deploymentMode]="mode??'native'" (changed)="refresh()" />
         }
         @if (currentView()==='users') {
           @defer (on immediate) {<wf-local-inventory [inventory]="inventory()" />}
-          @placeholder {<p class="state-message" role="status">Loading local account interface…</p>}
-          @error {<p class="alert" role="alert">Account interface could not be loaded. Refresh the page to retry.</p>}
+          @placeholder {<p class="state-message" role="status">Loading accounts…</p>}
+          @error {<p class="alert" role="alert">Account view unavailable. Refresh to retry.</p>}
         }
         @if(currentView()==='services' && role==='admin'){
           @defer (on immediate) {<wf-service-management [token]="csrf" [deploymentMode]="mode??'native'" />}
-          @placeholder {<p class="state-message" role="status">Loading service interface…</p>}
-          @error {<p class="alert" role="alert">Service interface could not be loaded. Refresh the page before retrying.</p>}
+          @placeholder {<p class="state-message" role="status">Loading services…</p>}
+          @error {<p class="alert" role="alert">Service view unavailable. Refresh to retry.</p>}
         }
         @if (currentView()==='activity' && role==='admin') {
           @defer (on immediate) {<wf-recent-activity [events]="events()" />}
-          @placeholder {<p class="state-message" role="status">Loading recent event interface…</p>}
-          @error {<p class="alert" role="alert">Recent event interface could not be loaded. Refresh the page to retry.</p>}
+          @placeholder {<p class="state-message" role="status">Loading activity…</p>}
+          @error {<p class="alert" role="alert">Activity view unavailable. Refresh to retry.</p>}
           @if(mode==='docker-lab'||mode==='restricted'){<p class="notice">Persistent firewall audit unavailable in this read-only environment.</p>}
           @else {
             @defer (on immediate) {<wf-safe-apply-history />}
-            @placeholder {<p class="state-message" role="status">Loading persistent firewall audit…</p>}
-            @error {<p class="alert" role="alert">Firewall audit interface could not be loaded. Refresh the page to retry.</p>}
+            @placeholder {<p class="state-message" role="status">Loading audit…</p>}
+            @error {<p class="alert" role="alert">Audit view unavailable. Refresh to retry.</p>}
           }
         }
-        <footer>WallForge v0.3.15 — local candidate · Open source · Safety-first server management</footer>
+        <footer>WallForge v0.4.0 — versioned build · Open source</footer>
         </div>
       </main>
     </div>

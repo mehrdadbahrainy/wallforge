@@ -22,8 +22,8 @@ jobs:
       - name: Build candidate once
         run: |
           set -euo pipefail
-          test "$(python3 ops/check-version.py)" = "0.3.15"
-          dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -o preview/api
+          test "$(python3 ops/check-version.py)" = "0.4.0"
+          dotnet publish src/WallForge.Api/WallForge.Api.csproj -c Release -r linux-x64 --self-contained true -p:SourceRevisionId="$GITHUB_SHA" -o preview/api
           (cd frontend && npm ci --no-audit --no-fund && npm run build)
           mkdir -p preview/api/wwwroot
           cp -a frontend/dist/wallforge/browser/. preview/api/wwwroot/
@@ -55,13 +55,13 @@ jobs:
           test -x preview/api/WallForge.Api
           test -f preview/api/wwwroot/index.html
           printf '%s\n' "$GITHUB_SHA" > preview/SOURCE_COMMIT.txt
-          tar -czf wallforge-v0.3.15-linux-x64.tar.gz -C preview .
-          sha256sum wallforge-v0.3.15-linux-x64.tar.gz > SHA256SUMS.txt
+          tar -czf wallforge-v0.4.0-linux-x64.tar.gz -C preview .
+          sha256sum wallforge-v0.4.0-linux-x64.tar.gz > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: wallforge-candidate-unpublished
           path: |
-            wallforge-v0.3.15-linux-x64.tar.gz
+            wallforge-v0.4.0-linux-x64.tar.gz
             SHA256SUMS.txt
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -131,9 +131,9 @@ jobs:
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           mkdir -p unpacked
-          tar -xzf bundle/wallforge-v0.3.15-linux-x64.tar.gz -C unpacked
+          tar -xzf bundle/wallforge-v0.4.0-linux-x64.tar.gz -C unpacked
           test "$(cat unpacked/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
-          test "$(cat unpacked/VERSION.txt)" = "0.3.15"
+          test "$(cat unpacked/VERSION.txt)" = "0.4.0"
           dotnet publish tests/WallForge.LinuxIntegration/WallForge.LinuxIntegration.csproj -c Release -r linux-x64 --self-contained true -o harness
           docker run -d --name wf-ci --cap-add NET_ADMIN -p 127.0.0.1:16444:5443 -v "$PWD/unpacked:/bundle:ro" -v "$PWD/harness:/tmp/wallforge-validation-integration:ro" -v "$PWD/tests/e2e:/tests:ro" ubuntu:24.04 sleep infinity
           trap 'docker rm -f wf-ci' EXIT
@@ -159,7 +159,7 @@ jobs:
           echo "::add-mask::$apt_browser_password"
           printf 'wf-apt-browser-admin:%s\n' "$apt_browser_password" | docker exec -i wf-ci chpasswd
           docker cp wf-ci:/opt/wallforge/tls/localhost.crt /tmp/wf-apt-lab-ca.crt
-          curl --cacert /tmp/wf-apt-lab-ca.crt --fail --silent https://127.0.0.1:16444/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.15" and v["channel"]=="local-candidate"'
+          curl --cacert /tmp/wf-apt-lab-ca.crt --fail --silent https://127.0.0.1:16444/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.4.0" and v["channel"]=="versioned-build" and v["sourceCommit"]==__import__("os").environ["GITHUB_SHA"]'
           apt_pin="$(openssl x509 -in /tmp/wf-apt-lab-ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)"
           (cd frontend && npm ci --no-audit --no-fund && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
           (cd frontend && WF_APT_LAB_URL=https://127.0.0.1:16444 WF_APT_LAB_SPKI="$apt_pin" WF_APT_LAB_PASSWORD="$apt_browser_password" node apt-catalogue-installed-browser.mjs) | tee apt-catalogue-docker-browser-results.txt
@@ -247,7 +247,7 @@ jobs:
           echo "::add-mask::$browser_password"
           printf 'wf-docker-browser-admin:%s\n' "$browser_password" | docker exec -i wf-systemd-lab-ci chpasswd
           docker cp wf-systemd-lab-ci:/opt/wallforge/tls/localhost.crt /tmp/wf-lab-ca.crt
-          curl --cacert /tmp/wf-lab-ca.crt --fail --silent https://127.0.0.1:16443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.3.15" and v["channel"]=="local-candidate"'
+          curl --cacert /tmp/wf-lab-ca.crt --fail --silent https://127.0.0.1:16443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.4.0" and v["channel"]=="versioned-build" and v["sourceCommit"]==__import__("os").environ["GITHUB_SHA"]'
           pin="$(openssl x509 -in /tmp/wf-lab-ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)"
           (cd frontend && npm ci --no-audit --no-fund && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
           (cd frontend && WF_LAB_URL=https://127.0.0.1:16443 WF_LAB_SPKI="$pin" WF_LAB_PASSWORD="$browser_password" node docker-lab-browser.mjs) | tee docker-lab-browser-evidence.txt
@@ -280,7 +280,7 @@ jobs:
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           sha=$(cut -d' ' -f1 bundle/SHA256SUMS.txt)
-          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.3.15-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance | tee writable-docker-evidence.txt
+          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.4.0-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance | tee writable-docker-evidence.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -357,6 +357,96 @@ jobs:
         if: always()
         run: sudo multipass delete --purge wf-native || true
 
+  native-storage-upgrade:
+    runs-on: ubuntu-24.04
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04"]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wallforge-candidate-unpublished
+          path: bundle
+      - name: Exact released v0.3.15 to candidate upgrade on disposable native guest
+        env:
+          WF_EXPECT_UBUNTU: ${{ matrix.ubuntu }}
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.3.15/wallforge-v0.3.15-linux-x64.tar.gz -o prior.tar.gz
+          echo '06f205e289a926bf5fb6cc4ee6f3aace11983ea707a6ab0a6e5bdf1a80067a83  prior.tar.gz' | sha256sum -c
+          sudo snap install multipass
+          sudo snap start multipass.multipassd
+          for i in $(seq 1 60); do
+            if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list >/dev/null; then break; fi
+            sleep 5
+          done
+          sudo multipass launch "$WF_EXPECT_UBUNTU" --name wf-native --cpus 2 --memory 2G --disk 8G
+          m() { sudo multipass exec wf-native -- "$@"; }
+          m cloud-init status --wait
+          m bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(uname -m)" = x86_64; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "$WF_EXPECT_UBUNTU"
+          sudo multipass transfer prior.tar.gz wf-native:/tmp/wf-prior.tar.gz
+          sudo multipass transfer bundle/wallforge-v0.4.0-linux-x64.tar.gz wf-native:/tmp/wf-candidate.tar.gz
+          sha=$(cut -d' ' -f1 bundle/SHA256SUMS.txt)
+          m bash -ec "echo '$sha  /tmp/wf-candidate.tar.gz' | sha256sum -c; mkdir -p /tmp/wf-candidate /tmp/wf-prior; tar -xzf /tmp/wf-candidate.tar.gz -C /tmp/wf-candidate; tar -xzf /tmp/wf-prior.tar.gz -C /tmp/wf-prior"
+          test "$(m cat /tmp/wf-prior/SOURCE_COMMIT.txt)" = 71727ea059a139055b6d10a7a83e8265eea9f34b
+          test "$(m cat /tmp/wf-prior/VERSION.txt)" = 0.3.15
+          test "$(m cat /tmp/wf-candidate/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          test "$(m cat /tmp/wf-candidate/VERSION.txt)" = 0.4.0
+          m sudo bash /tmp/wf-prior/install-ubuntu.sh
+          m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1' | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"]=="0.3.15"'
+          m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-before.txt
+          m sudo useradd -M -s /bin/bash -G wallforge-admin wf-upgrade-admin
+          m getent group wallforge-admin wallforge-viewer > upgrade-groups-before.txt
+          m sudo test ! -e /var/lib/wallforge-agent/pending.json
+          m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > upgrade-firewall-before.txt
+          sudo multipass transfer tests/e2e/installer-apt-failure-native.py wf-native:/tmp/wf-installer-apt-failure.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 -I /tmp/wf-installer-apt-failure.py | tee previous-apt-timeout-result.txt
+          m sudo bash /tmp/wf-candidate/install-ubuntu.sh | tee previous-upgrade-progress.txt
+          m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-after.txt
+          m getent group wallforge-admin wallforge-viewer > upgrade-groups-after.txt
+          m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > upgrade-firewall-after.txt
+          diff -u upgrade-cert-before.txt upgrade-cert-after.txt
+          diff -u upgrade-groups-before.txt upgrade-groups-after.txt
+          diff -u upgrade-firewall-before.txt upgrade-firewall-after.txt
+          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys,os; v=json.load(sys.stdin); assert v["version"]=="0.4.0" and v["sourceCommit"]==os.environ["GITHUB_SHA"] and v["status"]=="ok"'
+          grep -F '[WallForge] DONE final-verification (' previous-upgrade-progress.txt
+          ! grep -F '[WallForge] FAILED' previous-upgrade-progress.txt
+          m sudo bash /tmp/wf-candidate/install-ubuntu.sh | tee previous-reinstall-progress.txt
+          m sudo sha256sum /opt/wallforge/tls/localhost.crt > reinstall-cert-after.txt
+          m getent group wallforge-admin wallforge-viewer > reinstall-groups-after.txt
+          m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > reinstall-firewall-after.txt
+          diff -u upgrade-cert-before.txt reinstall-cert-after.txt
+          diff -u upgrade-groups-before.txt reinstall-groups-after.txt
+          diff -u upgrade-firewall-before.txt reinstall-firewall-after.txt
+          grep -F '[WallForge] DONE final-verification (' previous-reinstall-progress.txt
+          ! grep -F '[WallForge] FAILED' previous-reinstall-progress.txt
+          # Earlier exact package storage API proof on both independent upgrade VMs,
+          # including real nsfs and stalled remote; full native/browser gates still run separately.
+          m sudo apt-get install -y --no-install-recommends sshfs
+          sudo multipass transfer tests/e2e/storage-native.py wf-native:/tmp/wf-storage-native.py
+          m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 -I /tmp/wf-storage-native.py --api-only | tee early-storage-native-evidence.txt
+          cp bundle/SHA256SUMS.txt previous-upgrade-SHA256SUMS.txt
+          printf 'PASS exact released 0.3.15 to candidate 0.4.0 upgrade: TLS, role groups, firewall and installed build identity preserved\n' | tee previous-upgrade-result.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-storage-upgrade-evidence-${{ matrix.ubuntu }}
+          path: |
+            previous-upgrade-progress.txt
+            previous-upgrade-SHA256SUMS.txt
+            previous-upgrade-result.txt
+            previous-apt-timeout-result.txt
+            previous-reinstall-progress.txt
+            early-storage-native-evidence.txt
+      - name: Cleanup isolated previous-release upgrade VM
+        if: always()
+        run: sudo multipass delete --purge wf-native || true
+
   native-ubuntu:
     runs-on: ubuntu-24.04
     needs: package
@@ -403,6 +493,7 @@ jobs:
             if [[ -n "${d1_gate_pid:-}" ]]; then kill "$d1_gate_pid" 2>/dev/null || true; fi
             if [[ -n "${native_services_pid:-}" ]]; then kill "$native_services_pid" 2>/dev/null || true; fi
             if [[ -n "${native_apply_pid:-}" ]]; then kill "$native_apply_pid" 2>/dev/null || true; fi
+            if [[ -n "${storage_fixture_pid:-}" ]] && kill -0 "$storage_fixture_pid" 2>/dev/null; then m sudo touch /run/wf-storage-fixture.done || true; wait "$storage_fixture_pid" || true; fi
             if [ "$rc" -ne 0 ]; then
               m sudo journalctl -u wallforge-agent -u wallforge-recovery -u wallforge-boot-recovery --no-pager -n 120 | tee safe-apply-journal.txt || true
               m sudo systemctl status wallforge-agent wallforge-recovery.timer wallforge-api --no-pager || true
@@ -414,9 +505,9 @@ jobs:
           trap collect_failure EXIT
           m cloud-init status --wait
           m bash -ec ' . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = "$1"; test "$(uname -m)" = x86_64; test "$(cat /proc/1/comm)" = systemd; test ! -f /.dockerenv' _ "$WF_EXPECT_UBUNTU"
-          sudo multipass transfer bundle/wallforge-v0.3.15-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.3.15-linux-x64.tar.gz
+          sudo multipass transfer bundle/wallforge-v0.4.0-linux-x64.tar.gz wf-native:/tmp/wallforge-v0.4.0-linux-x64.tar.gz
           sudo multipass transfer bundle/SHA256SUMS.txt wf-native:/tmp/SHA256SUMS.txt
-          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.3.15-linux-x64.tar.gz -C wf-bundle'
+          m bash -c 'cd /tmp && sha256sum -c SHA256SUMS.txt && mkdir -p wf-bundle && tar -xzf wallforge-v0.4.0-linux-x64.tar.gz -C wf-bundle'
           test "$(m cat /tmp/wf-bundle/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           # The released v0.3.14 is immutable and qualified only for Noble.
           curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.3.14/wallforge-v0.3.14-linux-x64.tar.gz -o old-v0.3.14.tar.gz
@@ -448,13 +539,15 @@ jobs:
             diff -u old-installer-before.txt old-installer-after.txt
             m sudo bash -ec 'test ! -e /opt/wallforge && test ! -e /var/lib/wallforge-agent && ! getent group wallforge-admin && ! getent group wallforge-viewer && ! getent passwd wallforge-api'
             m sudo bash /tmp/wf-bundle/install-ubuntu.sh
-            m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1' | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"]=="0.3.15"'
+            m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1' | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"]=="0.4.0"'
             m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py fresh | tee jammy-service-security.txt
           fi
-          # Upgrade Noble .14 -> .15 or reinstall Jammy .15; preserve TLS and role groups.
+          # Upgrade Noble .14 -> .4.0 or reinstall Jammy .4.0; preserve TLS and role groups.
           m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-before.txt
           m getent group wallforge-admin wallforge-viewer > upgrade-groups-before.txt
-          m sudo bash /tmp/wf-bundle/install-ubuntu.sh
+          m sudo bash /tmp/wf-bundle/install-ubuntu.sh | tee native-install-progress.txt
+          for phase in preflight package-index runtime-dependencies service-accounts safe-stop-and-recovery install-files-and-units start-services final-verification; do grep -F "[WallForge] START $phase" native-install-progress.txt; grep -F "[WallForge] DONE $phase (" native-install-progress.txt; done
+          ! grep -F "[WallForge] FAILED" native-install-progress.txt
           m sudo sha256sum /opt/wallforge/tls/localhost.crt > upgrade-cert-after.txt
           m getent group wallforge-admin wallforge-viewer > upgrade-groups-after.txt
           diff -u upgrade-cert-before.txt upgrade-cert-after.txt
@@ -465,7 +558,7 @@ jobs:
           m sudo systemctl is-enabled wallforge-api
           m sudo systemctl show wallforge-api -p User -p ExecMainPID
           m sudo bash -c 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
-          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"] == "0.3.15" and v["channel"]=="local-candidate"'
+          m sudo curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"] == "0.4.0" and v["channel"]=="versioned-build" and v["sourceCommit"]==__import__("os").environ["GITHUB_SHA"]'
           if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
             m sudo python3 -I /tmp/wf-bundle/jammy-service-security.py reinstall | tee -a jammy-service-security.txt
           fi
@@ -1093,7 +1186,7 @@ jobs:
           if [[ "$WF_EXPECT_UBUNTU" == 22.04 ]]; then
             # Jammy clears /tmp on reboot; preserve only the exact packaged
             # test script in a root-private persistent disposable fixture.
-            jammy_probe_sha=$(tar -xOzf bundle/wallforge-v0.3.15-linux-x64.tar.gz ./jammy-service-security.py | sha256sum | cut -d' ' -f1)
+            jammy_probe_sha=$(tar -xOzf bundle/wallforge-v0.4.0-linux-x64.tar.gz ./jammy-service-security.py | sha256sum | cut -d' ' -f1)
             [[ "$jammy_probe_sha" =~ ^[0-9a-f]{64}$ ]]
             test "$(m sudo sha256sum /tmp/wf-bundle/jammy-service-security.py | cut -d' ' -f1)" = "$jammy_probe_sha"
             m sudo bash -ec 'test ! -e /var/tmp/wf-jammy-service-security; test ! -L /var/tmp/wf-jammy-service-security; install -d -o root -g root -m 0700 /var/tmp/wf-jammy-service-security; install -o root -g root -m 0600 /tmp/wf-bundle/jammy-service-security.py /var/tmp/wf-jammy-service-security/probe.py'
@@ -1144,6 +1237,27 @@ jobs:
           m sudo useradd -m -s /bin/bash -G wallforge-admin wf-browser-admin
           printf 'wf-browser-admin:%s\n' "$browser_password" | m sudo chpasswd
           (cd frontend && WF_EXPECT_P0=1 WF_EXPECT_P1=1 WF_EXPECT_P2A=1 WF_NATIVE_URL="https://127.0.0.1:15443" WF_NATIVE_GUEST_IP="$guest_ip" WF_NATIVE_SPKI="$pin" WF_NATIVE_PASSWORD="$browser_password" node native-safe-apply-browser.mjs) | tee native-browser-results.txt
+          m sudo apt-get install -y --no-install-recommends sshfs
+          sudo multipass transfer tests/e2e/storage-native.py wf-native:/tmp/wf-storage-native.py
+          (m sudo env WALLFORGE_DISPOSABLE_VM=1 python3 -I /tmp/wf-storage-native.py | tee storage-native-evidence.txt) &
+          storage_fixture_pid=$!
+          for attempt in $(seq 1 60); do
+            if m sudo test -e /run/wf-storage-fixture.ready; then break; fi
+            if ! kill -0 "$storage_fixture_pid" 2>/dev/null; then wait "$storage_fixture_pid"; exit 1; fi
+            sleep 2
+          done
+          m sudo test -e /run/wf-storage-fixture.ready
+          storage_viewer_password=$(openssl rand -hex 24)
+          echo "::add-mask::$storage_viewer_password"
+          m sudo useradd -M -s /bin/bash -G wallforge-viewer wf-browser-storage-viewer
+          printf 'wf-browser-storage-viewer:%s\n' "$storage_viewer_password" | m sudo chpasswd
+          storage_browser_rc=0
+          (cd frontend && timeout 110s env WF_NATIVE_URL="https://127.0.0.1:15443" WF_NATIVE_GUEST_IP="$guest_ip" WF_NATIVE_SPKI="$pin" WF_NATIVE_PASSWORD="$browser_password" WF_STORAGE_VIEWER_PASSWORD="$storage_viewer_password" node native-storage-browser.mjs) | tee native-storage-browser-results.txt || storage_browser_rc=$?
+          m sudo touch /run/wf-storage-fixture.done
+          wait "$storage_fixture_pid"
+          test "$storage_browser_rc" = 0
+          m sudo bash -ec 'for i in $(seq 1 30); do if curl --cacert /opt/wallforge/tls/localhost.crt -fsS https://127.0.0.1:5443/api/health; then exit 0; fi; sleep 2; done; exit 1'
+
           m sudo sha256sum /etc/ufw/user.rules /etc/ufw/user6.rules > native-idle-firewall-before.txt
           (cd frontend && WF_NATIVE_URL="https://127.0.0.1:15443" WF_NATIVE_GUEST_IP="$guest_ip" WF_NATIVE_SPKI="$pin" WF_NATIVE_PASSWORD="$browser_password" node native-session-idle-browser.mjs) | tee native-session-idle-results.txt
           m sudo test ! -e /var/lib/wallforge-agent/pending.json
@@ -1206,6 +1320,9 @@ jobs:
             wf-perf-native.json
             safe-apply-journal.txt
             native-browser-results.txt
+            native-storage-browser-results.txt
+            storage-native-evidence.txt
+            native-install-progress.txt
             native-p2b-browser-results.txt
             native-p2c-browser-results.txt
             native-d1-*-browser-results.txt

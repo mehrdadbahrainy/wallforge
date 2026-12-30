@@ -1,10 +1,11 @@
-import { Component, input, ViewEncapsulation } from '@angular/core';
+import { Component, input, output, ViewEncapsulation } from '@angular/core';
 import { HostOverviewComponent } from './host-overview.component';
+import { StorageComponent } from './storage.component';
 
 @Component({
   selector:'wf-host-summary',
   standalone:true,encapsulation:ViewEncapsulation.None,
-  imports:[HostOverviewComponent],
+  imports:[HostOverviewComponent, StorageComponent],
   templateUrl:'./host-summary.component.html',styleUrl:'./host-summary.component.css'
 })
 export class HostSummaryComponent {
@@ -13,4 +14,6 @@ export class HostSummaryComponent {
   readonly userCount = input.required<number|string>();
   readonly role = input.required<string>();
   readonly mode = input.required<string>();
+  readonly showStorage = input(false);
+  readonly openStorage = output<void>();
 }

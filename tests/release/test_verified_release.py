@@ -10,7 +10,7 @@ import unittest
 import zipfile
 
 spec=importlib.util.spec_from_file_location('release',pathlib.Path(__file__).parents[2]/'ops/release/verified_release.py');r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
-SOURCE='a'*40;HEAD='b'*40;TREE='c'*40; VERSION='0.3.15'; TAG='v'+VERSION
+SOURCE='a'*40;HEAD='b'*40;TREE='c'*40; VERSION='0.4.0'; TAG='v'+VERSION
 
 def raw(mode='verify',release_id='0'):
     return dict(mode=mode,version=VERSION,source=SOURCE,pr='123',gates=json.dumps({k:i+1 for i,k in enumerate(r.GATES)}),release_id=release_id,allow_hosted_cgroup_blocker=False)
@@ -25,7 +25,9 @@ class Fake:
             for n,v in [('SOURCE_COMMIT.txt',SOURCE),('VERSION.txt',VERSION)]:
                 m=tarfile.TarInfo('./'+n);d=v.encode();m.size=len(d);t.addfile(m,io.BytesIO(d))
         self.tar=tar;self.manifest=(r.hashfile(tar)+f'  wallforge-{TAG}-linux-x64.tar.gz\n').encode();self.add_artifact('wallforge-candidate-unpublished',{'wallforge-'+TAG+'-linux-x64.tar.gz':tar.read_bytes(),'SHA256SUMS.txt':self.manifest})
-        for d in r.DISTROS:self.add_artifact('native-ubuntu-evidence-'+d,{'native-validated-SHA256SUMS.txt':self.manifest})
+        for d in r.DISTROS:
+            self.add_artifact('native-ubuntu-evidence-'+d,{'native-validated-SHA256SUMS.txt':self.manifest,'storage-native-evidence.txt':b'PASS native storage admin:\nPASS native storage viewer:\nstalled remote not probed\nPASS actual kernel namespace pseudo mount present\nPASS deterministic storage fixture cleanup','native-storage-browser-results.txt':b'PASS actual installed storage browser: stalled remote','native-install-progress.txt':b'[WallForge] DONE final-verification (1s)\nVerified services and exact loopback HTTPS build identity.'})
+            self.add_artifact('native-storage-upgrade-evidence-'+d,{'previous-upgrade-SHA256SUMS.txt':self.manifest,'previous-upgrade-result.txt':b'PASS exact released 0.3.15 to candidate 0.4.0 upgrade:','previous-apt-timeout-result.txt':b'PASS actual isolated APT HTTP timeout','previous-reinstall-progress.txt':b'[WallForge] DONE final-verification (1s)','early-storage-native-evidence.txt':b'PASS deterministic storage fixture cleanup'})
     def add_artifact(self,name,members):
         p=self.work/(name+'-fixture.zip');id=len(self.artifacts)+50
         with zipfile.ZipFile(p,'w') as z:

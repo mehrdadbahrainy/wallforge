@@ -19,7 +19,7 @@ interface SystemUser { userName: string; uid: number; gid: number; home: string;
 interface SystemGroup { name: string; gid: number; members: string[]; }
 interface UserSnapshot { users: SystemUser[]; groups: SystemGroup[]; }
 interface Audit { when: string; event: string; actor: string; }
-type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services';
+type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services' | 'storage';
 
 @Component({
   selector: 'wf-root',

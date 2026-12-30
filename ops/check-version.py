@@ -10,5 +10,7 @@ manifest=json.loads((root/'frontend/package.json').read_text(encoding='utf-8'))
 lock=json.loads((root/'frontend/package-lock.json').read_text(encoding='utf-8'))
 assert api==manifest['version']==lock['version']==lock['packages']['']['version']==version, 'API/frontend/lock versions differ from VERSION'
 html=(root/'frontend/src/app/app.component.html').read_text(encoding='utf-8')
-assert f'v{version} — local candidate' in html, 'UI must label this version local candidate'
+sidebar=(root/'frontend/src/app/workspace-navigation.component.html').read_text(encoding='utf-8')
+assert f'v{version} — versioned build' in html and f'v{version} — versioned build' in sidebar, 'UI build version differs from VERSION'
+assert 'local candidate' not in html and 'local candidate' not in sidebar, 'UI must not assume publication channel'
 print(version)
