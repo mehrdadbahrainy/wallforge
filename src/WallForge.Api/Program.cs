@@ -32,6 +32,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<SessionRegistry>();
 builder.Services.AddSingleton<UfwInspector>();
 builder.Services.AddSingleton<HostOverviewInspector>();
+builder.Services.AddSingleton<StorageInspector>();
 builder.Services.AddSingleton(DeploymentMode.Detect(builder.Configuration["WALLFORGE_DOCKER_LAB_READONLY"], builder.Configuration["WALLFORGE_DOCKER_LAB_WRITABLE"]));
 builder.Services.AddSingleton<LabServiceInspector>();
 builder.Services.AddSingleton<AptCatalogueInspector>();
@@ -108,7 +109,12 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet("/api/health", () => Results.Ok(new { status = "ok", version = typeof(DeploymentMode).Assembly.GetName().Version?.ToString(3) ?? "unknown", channel = "local-candidate" }));
+var buildAssembly = typeof(DeploymentMode).Assembly;
+var buildInfo = buildAssembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute),false)
+    .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion;
+var buildSource = buildInfo?.Split('+').LastOrDefault();
+if (buildSource is null || buildSource.Length != 40 || !buildSource.All(c => char.IsAsciiHexDigit(c))) buildSource = null;
+app.MapGet("/api/health", () => Results.Ok(new { status = "ok", version = buildAssembly.GetName().Version?.ToString(3) ?? "unknown", channel = "versioned-build", sourceCommit = buildSource }));
 
 app.MapGet("/api/auth/csrf", async (HttpContext context, IAntiforgery antiforgery, SessionRegistry registry) =>
 {
@@ -193,6 +199,13 @@ session.MapGet("/host/overview", async (HostOverviewInspector overview, Deployme
 {
     var sample = await overview.SampleAsync(mode, ct);
     return sample is null ? Results.StatusCode(429) : Results.Ok(sample);
+});
+
+session.MapGet("/host/storage", async (HttpContext context, StorageInspector storage, DeploymentMode mode, CancellationToken ct) =>
+{
+    if (context.Request.QueryString.HasValue) return Results.BadRequest();
+    var snapshot = await storage.SampleAsync(mode, ct);
+    return snapshot is null ? Results.StatusCode(429) : Results.Ok(snapshot);
 });
 
 session.MapGet("/host/firewall", async (HttpContext context, UfwInspector ufw, AuditStore audit, CancellationToken ct) =>

@@ -12,6 +12,7 @@ import { WorkspaceNavigationComponent } from './workspace-navigation.component';
 import {AccountPresentationComponent} from './account-presentation.component';
 import {HeaderEnvironmentComponent} from './header-environment.component';
 import { HostSummaryComponent } from './host-summary.component';
+import { StorageComponent } from './storage.component';
 import { RecentActivityComponent } from './recent-activity.component';
 
 interface Firewall { available: boolean; status: string; rules: string[]; error: string | null; }
@@ -19,12 +20,12 @@ interface SystemUser { userName: string; uid: number; gid: number; home: string;
 interface SystemGroup { name: string; gid: number; members: string[]; }
 interface UserSnapshot { users: SystemUser[]; groups: SystemGroup[]; }
 interface Audit { when: string; event: string; actor: string; }
-type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services';
+type View = 'overview' | 'firewall' | 'users' | 'activity' | 'services' | 'storage';
 
 @Component({
   selector: 'wf-root',
   standalone: true,
-  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostSummaryComponent, WorkspaceNavigationComponent, PageHeadingComponent, HeaderEnvironmentComponent, AccountPresentationComponent],
+  imports: [FormsModule, SafeApplyComponent, SafeApplyHistoryComponent, ServiceManagementComponent, LocalInventoryComponent, RecentActivityComponent, HostSummaryComponent, WorkspaceNavigationComponent, PageHeadingComponent, HeaderEnvironmentComponent, AccountPresentationComponent, StorageComponent],
   templateUrl: './app.component.html'
 })
 export class AppComponent implements OnInit, AfterViewChecked, OnDestroy {

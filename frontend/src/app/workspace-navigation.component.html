@@ -1,9 +1,10 @@
         <p class="nav-heading">Workspace</p>
         <button aria-label="Overview" [attr.aria-current]="currentView()==='overview' ? 'page' : null" [class.selected]="currentView()==='overview'" (click)="navigate.emit('overview')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#overview"/></svg> <span>Overview</span></button>
+        <button aria-label="Storage" [attr.aria-current]="currentView()==='storage' ? 'page' : null" [class.selected]="currentView()==='storage'" (click)="navigate.emit('storage')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#storage"/></svg> <span>Storage</span></button>
         <button aria-label="Firewall" [attr.aria-current]="currentView()==='firewall' ? 'page' : null" [class.selected]="currentView()==='firewall'" (click)="navigate.emit('firewall')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#firewall"/></svg> <span>Firewall</span></button>
         <button aria-label="Local users" [attr.aria-current]="currentView()==='users' ? 'page' : null" [class.selected]="currentView()==='users'" (click)="navigate.emit('users')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#users"/></svg> <span>Local users</span></button>
         @if (role() === 'admin') {
           <button aria-label="Services" [attr.aria-current]="currentView()==='services' ? 'page' : null" [class.selected]="currentView()==='services'" (click)="navigate.emit('services')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#services"/></svg> <span>Services</span></button>
           <button aria-label="Activity" [attr.aria-current]="currentView()==='activity' ? 'page' : null" [class.selected]="currentView()==='activity'" (click)="navigate.emit('activity')"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/ui/icons.svg#activity"/></svg> <span>Activity</span></button>
         }
-        <p class="nav-note">v0.3.15 — local candidate</p>
+        <p class="nav-note">v0.4.0 — versioned build</p>
