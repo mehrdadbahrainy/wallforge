@@ -24,3 +24,11 @@ Only after independent complete stage verification and explicit publication auth
 ## CI-only qualification
 
 `Release publication contract (no mutation)` runs isolated tests on a PR, using fake GitHub API/transport and artifact fixtures; no token or release mutation. Real build attestation and manual release stages are required on future exact main, not claimed from mocks. This workflow does not replace the standard native, resource, security or recovery gates.
+
+## Re-run evidence and duplicate artifact names
+
+The release controller must inspect every immutable GitHub run attempt for each required gate. A later GitHub attempt can contain inherited job rows whose IDs change but whose original execution intervals and exact step records remain unchanged. Such a row must uniquely match a prior actual execution; an ambiguous, missing or overlapping identity is refused. The currently reported gate jobs must match the final attempt, and all mandatory latest jobs must succeed (except the existing explicit, exact pre-application hosted cgroup limitation). Previous failed attempts and original producer IDs are recorded in CI-GATES.json, not rewritten as passes.
+
+Each artifact has an explicitly mapped expected producer job name. Its exact source/repository/run identity, SHA-256, size and creation/update interval must uniquely bind to an actual producer execution. The controller downloads and hashes every observed artifact, including failed-attempt evidence, and retains their metadata and producer attempt/job/conclusion in the release qualification record for the signed package source. A required release artifact must come from exactly one successful actual producer that matches the final gate job; every same-name nonselected artifact must come from an explicitly failed producer. Multiple successful outputs, unknown names, unbound/ambiguous intervals, repeated outputs from one producer, expired/corrupt artifacts, or missing proof cause refusal. Failed archives are never used as native validation, never deleted, and their evidence remains visible in CI-GATES.json.
+
+This is evidence binding only. The exact current main merge/source, required job outcomes, artifact version/source, native checksum and acceptance markers, signed main provenance, and explicit cgroup exception rules are unchanged. No release mutation occurs if any check fails.
