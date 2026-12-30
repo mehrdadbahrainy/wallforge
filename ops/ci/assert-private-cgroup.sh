@@ -68,5 +68,4 @@ test "$host_inode" != "$inside_inode"
 printf 'PASS exact private cgroup v2 subtree: namespace and root inode match only delegated container subtree; default seccomp/LSM, no host binds, no SYS_ADMIN or additional unapproved capabilities.\n'
 proof="$(dirname "$0")/assert-effective-unit-sandbox.sh"
 test -f "$proof"
-docker cp "$proof" "$name:/run/wf-ci-effective-sandbox.sh"
-docker exec -e WALLFORGE_CI_SANDBOX_PROOF=1 "$name" bash /run/wf-ci-effective-sandbox.sh preflight
+docker exec -i -e WALLFORGE_CI_SANDBOX_PROOF=1 "$name" bash -s -- preflight < "$proof"

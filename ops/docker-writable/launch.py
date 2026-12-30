@@ -154,14 +154,16 @@ def main():
             reach(url, cert)
             if args.acceptance:
                 if args.ci_host_proof:
-                    docker('exec', '-e', 'WALLFORGE_CI_SANDBOX_PROOF=1', name, 'bash', '/run/wf-ci-effective-sandbox.sh', 'installed')
+                    docker('exec', '-i', '-e', 'WALLFORGE_CI_SANDBOX_PROOF=1', name, 'bash', '-s', '--', 'installed',
+                           input=proof.with_name('assert-effective-unit-sandbox.sh').read_text(encoding='utf-8'))
                 docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/docker-writable-acceptance.py')
                 reach(url, cert)
                 docker('restart', name)
                 reach(url, cert)
                 if args.ci_host_proof:
                     subprocess.run(['/usr/bin/bash', str(proof), name], check=True)
-                    docker('exec', '-e', 'WALLFORGE_CI_SANDBOX_PROOF=1', name, 'bash', '/run/wf-ci-effective-sandbox.sh', 'installed')
+                    docker('exec', '-i', '-e', 'WALLFORGE_CI_SANDBOX_PROOF=1', name, 'bash', '-s', '--', 'installed',
+                           input=proof.with_name('assert-effective-unit-sandbox.sh').read_text(encoding='utf-8'))
                 docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/docker-writable-acceptance.py', 'post-restart')
                 docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/package-transactions-native.py')
                 reach(url, cert)
@@ -169,7 +171,8 @@ def main():
                 reach(url, cert)
                 if args.ci_host_proof:
                     subprocess.run(['/usr/bin/bash', str(proof), name], check=True)
-                    docker('exec', '-e', 'WALLFORGE_CI_SANDBOX_PROOF=1', name, 'bash', '/run/wf-ci-effective-sandbox.sh', 'installed')
+                    docker('exec', '-i', '-e', 'WALLFORGE_CI_SANDBOX_PROOF=1', name, 'bash', '-s', '--', 'installed',
+                           input=proof.with_name('assert-effective-unit-sandbox.sh').read_text(encoding='utf-8'))
                 docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/package-transactions-native.py', 'post-ssh-restart')
                 reach(url, cert)
             verify(inspect('inspect', name), inspect('network','inspect',name), name, args.port, image, args.ci_host_proof)
