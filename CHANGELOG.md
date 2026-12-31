@@ -1,5 +1,18 @@
 # Changelog
 
+## [v0.4.0 — released 2026-12-31 UTC](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.4.0)
+
+### Added
+- Read-only Storage page and Overview summary: attached disks and partitions, logical volumes, root and supported mounted filesystems with per-filesystem total/used/available capacity; attached/unmounted inventory shown separately without fabricated usage, distinct unsupported/unknown capacity, no misleading aggregate or disk mutation.
+
+### Changed
+- Installer phase progress and failure messages, elapsed status and bounded final service/pinned HTTPS package-identity verification. No change to protected SSH/UFW handling. No new disk-management mutation; installer still writes required package files. Use the exact official signed package.
+
+### Qualification and known limitations
+- Native Ubuntu 22.04 and 24.04 LTS x86_64/systemd fresh installed acceptance, Storage/browser, upgrade from public v0.3.15 and package transaction gates passed for exact source `ea507b3759ad1fd4d893611b9b33390392a0a7cc`. [Candidate evidence](https://github.com/mehrdadbahrainy/wallforge/actions/runs/52868924601); [verified publication](https://github.com/mehrdadbahrainy/wallforge/actions/runs/52988975771). Archive SHA256 `c80a2f65aeb6743b716ff1b19ecc1952db376a5b916ac870cbd6f7a5141f7747`.
+- Two Docker systemd jobs failed before application start on hosted read-only cgroup remount; neither is a pass. Native qualification does not imply Docker parity, production qualification or independent security audit. No ICMP/SCTP, routing, disk format/mount/resize/repair or deletion capability added.
+- Earlier candidate entries below are historical records; their release-state labels describe those checkpoints, not the current release.
+
 ## [Proposed consolidated v0.3.14 — unpublished, exact final qualification pending]
 
 - Includes all previously integrated service/package/overview and firewall P0/P1/P2A/P2B/P2C/A1/D1/A2 work, server-authoritative idle session and recovery controls. Native A2/preceding combined exact #108 passed its full hosted installed acceptance and both strict comparison arms.
