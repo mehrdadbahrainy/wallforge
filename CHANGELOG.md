@@ -6,7 +6,7 @@
 - Read-only Storage page and Overview summary: attached disks and partitions, logical volumes, root and supported mounted filesystems with per-filesystem total/used/available capacity; attached/unmounted inventory shown separately without fabricated usage, distinct unsupported/unknown capacity, no misleading aggregate or disk mutation.
 
 ### Changed
-- Installer phase progress and failure messages, elapsed status and bounded final service/pinned HTTPS package-identity verification. No change to protected SSH/UFW handling or new disk writes. Use the exact official signed package.
+- Installer phase progress and failure messages, elapsed status and bounded final service/pinned HTTPS package-identity verification. No change to protected SSH/UFW handling. No new disk-management mutation; installer still writes required package files. Use the exact official signed package.
 
 ### Qualification and known limitations
 - Native Ubuntu 22.04 and 24.04 LTS x86_64/systemd fresh installed acceptance, Storage/browser, upgrade from public v0.3.15 and package transaction gates passed for exact source `ea507b3759ad1fd4d893611b9b33390392a0a7cc`. [Candidate evidence](https://github.com/mehrdadbahrainy/wallforge/actions/runs/52868924601); [verified publication](https://github.com/mehrdadbahrainy/wallforge/actions/runs/52988975771). Archive SHA256 `c80a2f65aeb6743b716ff1b19ecc1952db376a5b916ac870cbd6f7a5141f7747`.
