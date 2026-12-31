@@ -19,6 +19,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Verify bounded Snap Store retry contract
+        run: |
+          bash -n ops/ci/install-multipass.sh
+          bash -n ops/ci/assert-private-cgroup.sh
+          bash -n ops/ci/provision-docker-vm.sh
+          bash -n ops/ci/assert-effective-unit-sandbox.sh
+          bash tests/e2e/ci-multipass-retry.sh
       - name: Build candidate once
         run: |
           set -euo pipefail
@@ -113,7 +120,7 @@ jobs:
   validate:
     runs-on: ubuntu-24.04
     needs: package
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -170,88 +177,73 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Runner preparation only: match Docker Desktop's confirmed cgroupfs driver.
-          # Never reconfigure a developer/production daemon or stop unrelated containers.
-          test "${GITHUB_ACTIONS:-}" = true
-          test -z "$(docker ps -aq)"
-          config_changed=0
-          config_existed=0
-          config_backup="$(mktemp)"
+          # Stock distro Docker inside a fresh hosted native VM; the normal runner daemon
+          # remains untouched. Previous non-systemd acceptance above is unchanged.
+          source ops/ci/provision-docker-vm.sh
+          relay_pid=''
           cleanup_lab() {
             rc=$?
-            if [[ "$rc" -ne 0 ]]; then
-              docker logs --tail 80 wf-systemd-lab-ci || true
-              docker inspect --format '{{.State.Status}} {{.State.Error}} {{.State.ExitCode}}' wf-systemd-lab-ci || true
+            if [[ -n "$relay_pid" ]]; then kill "$relay_pid" 2>/dev/null || true; fi
+            if [[ "$wf_vm_created" == 1 && "$rc" -ne 0 ]]; then
+              m sudo docker logs --tail 100 wf-systemd-lab-ci || true
+              m sudo docker inspect --format '{{.State.Status}} {{.State.Error}} {{.State.ExitCode}}' wf-systemd-lab-ci || true
+              wf_vm_kernel_diag
             fi
-            docker rm -f wf-systemd-lab-ci >/dev/null 2>&1 || true
-            docker network rm wf-systemd-lab-ci-net >/dev/null 2>&1 || true
-            if [[ "$config_changed" == 1 ]]; then
-              if [[ "$config_existed" == 1 ]]; then sudo cp --preserve=mode,ownership "$config_backup" /etc/docker/daemon.json; else sudo rm -f /etc/docker/daemon.json; fi
-              sudo systemctl restart docker.service
-            fi
-            sudo rm -f "$config_backup"
-            return "$rc"
+            if ! wf_vm_cleanup; then rc=1; fi
+            exit "$rc"
           }
           trap cleanup_lab EXIT
-          docker info --format 'Initial cgroup driver: {{.CgroupDriver}}'
-          if [[ "$(docker info --format '{{.CgroupDriver}}')" != cgroupfs ]]; then
-            if sudo test -f /etc/docker/daemon.json; then
-              sudo cp --preserve=mode,ownership /etc/docker/daemon.json "$config_backup"
-              config_existed=1
-            fi
-            config_changed=1
-            sudo python3 - <<'PYCONFIG'
-          import json, pathlib
-          p=pathlib.Path('/etc/docker/daemon.json')
-          c=json.loads(p.read_text()) if p.exists() else {}
-          c['exec-opts']=[x for x in c.get('exec-opts',[]) if not x.startswith('native.cgroupdriver=')]+['native.cgroupdriver=cgroupfs']
-          p.parent.mkdir(parents=True,exist_ok=True)
-          p.write_text(json.dumps(c,indent=2)+'\n')
-          PYCONFIG
-            sudo dockerd --validate --config-file /etc/docker/daemon.json
-            sudo systemctl restart docker.service
-            for i in $(seq 1 30); do if docker info >/dev/null 2>&1; then break; fi; sleep 1; done
-          fi
-          test "$(docker info --format '{{.CgroupDriver}}')" = cgroupfs
-          test -z "$(docker ps -aq)"
-          mkdir -p /tmp/wf-systemd-image
-          cat >/tmp/wf-systemd-image/Dockerfile <<'DOCKERFILE'
-          FROM ubuntu:24.04
-          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv ca-certificates openssl python3 dbus
-          DOCKERFILE
-          docker build -t wf-systemd-lab-ci /tmp/wf-systemd-image
-          docker network create wf-systemd-lab-ci-net
-          # SYS_ADMIN is used only for the PRIVATE cgroup v2 mount required by systemd PID1.
-          # No privileged container, host network, host binds, Docker socket or loosened AppArmor.
-          docker run -d --name wf-systemd-lab-ci --hostname wf-systemd-lab-ci --network wf-systemd-lab-ci-net --cgroupns=private --cap-add=SYS_ADMIN --tmpfs /run:rw,nosuid,nodev --tmpfs /run/lock:rw,nosuid,nodev --stop-signal SIGRTMIN+3 -p 127.0.0.1:16443:5443 --entrypoint /bin/bash wf-systemd-lab-ci -c 'test "$(cat /proc/self/cgroup)" = "0::/" && mount -o remount,rw /sys/fs/cgroup && exec /lib/systemd/systemd'
+          wf_vm_prepare
+          wf_vm_copy bundle/wallforge-v0.4.0-linux-x64.tar.gz bundle/wallforge-v0.4.0-linux-x64.tar.gz
+          wf_vm_copy bundle/SHA256SUMS.txt bundle/SHA256SUMS.txt
+          wf_vm_copy tests/e2e/docker-lab-services.py tests/docker-lab-services.py
+          wf_vm_copy tests/e2e/apt_catalogue_checks.py tests/apt_catalogue_checks.py
+          m bash -ec 'cd "$1/bundle" && sha256sum -c SHA256SUMS.txt' _ "$wf_vm_root"
+          m mkdir -p "$wf_vm_root/image"
+          printf '%s\n' 'FROM ubuntu:24.04' 'RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv ca-certificates openssl python3 dbus' | m tee "$wf_vm_root/image/Dockerfile" >/dev/null
+          m sudo docker build -t wf-systemd-lab-ci "$wf_vm_root/image"
+          m sudo docker network create wf-systemd-lab-ci-net
+          # Pseudo-tty supplies the private console only; no extra capability, LSM opt or bind.
+          m sudo docker run -d --tty --env container=docker --name wf-systemd-lab-ci --hostname wf-systemd-lab-ci --network wf-systemd-lab-ci-net --cgroupns=private --security-opt writable-cgroups=true --tmpfs /run:rw,nosuid,nodev --tmpfs /run/lock:rw,nosuid,nodev --stop-signal SIGRTMIN+3 -p 127.0.0.1:16443:5443 --entrypoint /bin/bash wf-systemd-lab-ci -c 'set -eu; printf "systemd startup cgroup: "; cat /proc/self/cgroup; printf "systemd startup cgroup filesystem: "; stat -fc %T /sys/fs/cgroup; findmnt -rn -o FSTYPE,VFS-OPTIONS,FSROOT --mountpoint /sys/fs/cgroup; test "$(cat /proc/self/cgroup)" = "0::/" || { echo "Private cgroup path check failed" >&2; exit 31; }; test "$(findmnt -rn -o FSTYPE --mountpoint /sys/fs/cgroup)" = cgroup2 || { echo "Private cgroup filesystem check failed" >&2; exit 32; }; findmnt -rn -o VFS-OPTIONS --mountpoint /sys/fs/cgroup | grep -Eq "(^|,)rw(,|$)" || { echo "Private cgroup mount is not writable" >&2; exit 33; }; export SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=info; exec /lib/systemd/systemd'
           ready=0
           for i in $(seq 1 30); do
-            if docker exec wf-systemd-lab-ci systemctl list-units --all --type=service --no-pager >/dev/null 2>&1; then ready=1;break;fi
-            if [[ "$(docker inspect --format '{{.State.Running}}' wf-systemd-lab-ci)" != true ]]; then break;fi
+            if m sudo docker exec wf-systemd-lab-ci systemctl list-units --all --type=service --no-pager >/dev/null 2>&1; then ready=1;break;fi
+            if [[ "$(m sudo docker inspect --format '{{.State.Running}}' wf-systemd-lab-ci)" != true ]]; then break;fi
             sleep 1
           done
           test "$ready" = 1
-          docker exec wf-systemd-lab-ci bash -c 'test "$(cat /proc/1/comm)" = systemd && grep -q "^0::/init.scope" /proc/1/cgroup && systemctl list-units --all --type=service --no-pager'
-          docker inspect wf-systemd-lab-ci | python3 -c 'import json,sys; c=json.load(sys.stdin)[0]; h=c["HostConfig"]; assert not h["Privileged"] and h["CgroupnsMode"]=="private" and h["NetworkMode"]=="wf-systemd-lab-ci-net" and not h.get("Binds") and all(m["Type"]=="tmpfs" for m in c["Mounts"])'
-          docker exec wf-systemd-lab-ci mkdir -p /bundle
-          docker cp unpacked/. wf-systemd-lab-ci:/bundle/
-          docker cp tests/e2e/docker-lab-services.py wf-systemd-lab-ci:/tmp/docker-lab-services.py
-          docker cp tests/e2e/apt_catalogue_checks.py wf-systemd-lab-ci:/tmp/apt_catalogue_checks.py
-          docker exec wf-systemd-lab-ci bash -c 'useradd -m -s /bin/bash wfadmin; printf "wfadmin:%s\n" "$(openssl rand -hex 24)" | chpasswd'
-          # API and PAM helper remain unprivileged except the pre-existing fixed auth/read-only UFW broker.
-          docker exec wf-systemd-lab-ci bash /bundle/install.sh
-          docker exec -d wf-systemd-lab-ci bash /opt/wallforge/start.sh
-          docker exec -e WALLFORGE_DISPOSABLE_LAB=1 wf-systemd-lab-ci python3 /tmp/docker-lab-services.py systemd | tee docker-lab-services-evidence.txt
-          docker exec wf-systemd-lab-ci useradd -M -s /bin/bash -G wallforge-admin wf-docker-browser-admin
+          m sudo docker exec wf-systemd-lab-ci bash -c 'test "$(cat /proc/1/comm)" = systemd && grep -q "^0::/init.scope" /proc/1/cgroup && systemctl list-units --all --type=service --no-pager'
+          m sudo env GITHUB_ACTIONS=true bash "$wf_vm_root/ops/ci/assert-private-cgroup.sh" wf-systemd-lab-ci | tee docker-private-cgroup-evidence.txt
+          sha=$(cut -d' ' -f1 bundle/SHA256SUMS.txt)
+          m sudo docker cp "$wf_vm_root/bundle/wallforge-v0.4.0-linux-x64.tar.gz" wf-systemd-lab-ci:/bundle.tar.gz
+          m sudo docker exec wf-systemd-lab-ci bash -ec 'echo "$1  /bundle.tar.gz" | sha256sum -c; mkdir -p /bundle; tar -xzf /bundle.tar.gz -C /bundle; test "$(cat /bundle/SOURCE_COMMIT.txt)" = "$2"; test "$(cat /bundle/VERSION.txt)" = 0.4.0' _ "$sha" "$GITHUB_SHA"
+          m sudo docker cp "$wf_vm_root/tests/docker-lab-services.py" wf-systemd-lab-ci:/tmp/docker-lab-services.py
+          m sudo docker cp "$wf_vm_root/tests/apt_catalogue_checks.py" wf-systemd-lab-ci:/tmp/apt_catalogue_checks.py
+          m sudo docker exec wf-systemd-lab-ci bash -c 'useradd -m -s /bin/bash wfadmin; printf "wfadmin:%s\n" "$(openssl rand -hex 24)" | chpasswd'
+          m sudo docker exec wf-systemd-lab-ci bash /bundle/install.sh
+          m sudo docker exec -d wf-systemd-lab-ci bash /opt/wallforge/start.sh
+          m sudo docker exec -e WALLFORGE_DISPOSABLE_LAB=1 wf-systemd-lab-ci python3 /tmp/docker-lab-services.py systemd | tee docker-lab-services-evidence.txt
+          m sudo docker exec wf-systemd-lab-ci useradd -M -s /bin/bash -G wallforge-admin wf-docker-browser-admin
           browser_password="$(openssl rand -hex 24)"
           echo "::add-mask::$browser_password"
-          printf 'wf-docker-browser-admin:%s\n' "$browser_password" | docker exec -i wf-systemd-lab-ci chpasswd
-          docker cp wf-systemd-lab-ci:/opt/wallforge/tls/localhost.crt /tmp/wf-lab-ca.crt
-          curl --cacert /tmp/wf-lab-ca.crt --fail --silent https://127.0.0.1:16443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.4.0" and v["channel"]=="versioned-build" and v["sourceCommit"]==__import__("os").environ["GITHUB_SHA"]'
+          printf 'wf-docker-browser-admin:%s\n' "$browser_password" | m sudo docker exec -i wf-systemd-lab-ci chpasswd
+          m sudo docker cp wf-systemd-lab-ci:/opt/wallforge/tls/localhost.crt /tmp/wf-lab-ca.crt
+          sudo multipass transfer "$wf_vm:/tmp/wf-lab-ca.crt" /tmp/wf-lab-ca.crt
+          # Source-restricted relay on the guest's private VM interface, runner side stays loopback.
+          guest_ip=$(sudo multipass info "$wf_vm" --format json | jq -r --arg vm "$wf_vm" '.info[$vm].ipv4[0]')
+          host_ip=$(ip route get "$guest_ip" | awk '{for(i=1;i<=NF;i++)if($i=="src"){print $(i+1);exit}}')
+          python3 -c 'import ipaddress,sys; a,b=map(ipaddress.ip_address,sys.argv[1:]); assert a.version==b.version==4 and a.is_private and b.is_private and a!=b and not a.is_loopback and not b.is_loopback' "$guest_ip" "$host_ip"
+          m sudo systemd-run --unit=wf-docker-browser-relay --collect --uid=ubuntu /usr/bin/socat "TCP4-LISTEN:16443,bind=$guest_ip,reuseaddr,fork,range=$host_ip/32" TCP4:127.0.0.1:16443
+          sudo apt-get install -y --no-install-recommends socat
+          socat TCP4-LISTEN:16443,bind=127.0.0.1,reuseaddr,fork "TCP4:$guest_ip:16443" &
+          relay_pid=$!
+          curl --noproxy '*' --cacert /tmp/wf-lab-ca.crt --retry 5 --retry-connrefused --fail --silent https://127.0.0.1:16443/api/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["version"]=="0.4.0" and v["channel"]=="versioned-build" and v["sourceCommit"]==__import__("os").environ["GITHUB_SHA"]'
           pin="$(openssl x509 -in /tmp/wf-lab-ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)"
           (cd frontend && npm ci --no-audit --no-fund && npm install --no-save --package-lock=false playwright@1.58.2 && npx playwright install --with-deps chromium)
           (cd frontend && WF_LAB_URL=https://127.0.0.1:16443 WF_LAB_SPKI="$pin" WF_LAB_PASSWORD="$browser_password" node docker-lab-browser.mjs) | tee docker-lab-browser-evidence.txt
+          unset browser_password
           (cd bundle && sha256sum -c SHA256SUMS.txt)
+          m bash -ec 'cd "$1/bundle" && sha256sum -c SHA256SUMS.txt' _ "$wf_vm_root"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -262,12 +254,13 @@ jobs:
             apt-catalogue-docker-browser-results.txt
             docker-lab-services-evidence.txt
             docker-lab-browser-evidence.txt
+            docker-private-cgroup-evidence.txt
           if-no-files-found: error
 
   writable-docker:
     runs-on: ubuntu-24.04
     needs: package
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -280,12 +273,31 @@ jobs:
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           sha=$(cut -d' ' -f1 bundle/SHA256SUMS.txt)
-          python3 ops/docker-writable/launch.py --archive bundle/wallforge-v0.4.0-linux-x64.tar.gz --sha256 "$sha" --port 5843 --confirm-disposable --acceptance | tee writable-docker-evidence.txt
+          source ops/ci/provision-docker-vm.sh
+          cleanup_writable() {
+            rc=$?
+            if [[ "$rc" -ne 0 ]]; then wf_vm_kernel_diag; fi
+            if ! wf_vm_cleanup; then rc=1; fi
+            exit "$rc"
+          }
+          trap cleanup_writable EXIT
+          wf_vm_prepare
+          wf_vm_copy bundle/wallforge-v0.4.0-linux-x64.tar.gz bundle/wallforge-v0.4.0-linux-x64.tar.gz
+          wf_vm_copy bundle/SHA256SUMS.txt bundle/SHA256SUMS.txt
+          wf_vm_copy ops/docker-writable/launch.py ops/docker-writable/launch.py
+          m bash -ec 'cd "$1/bundle" && sha256sum -c SHA256SUMS.txt' _ "$wf_vm_root"
+          m sudo env GITHUB_ACTIONS=true python3 "$wf_vm_root/ops/docker-writable/launch.py" --archive "$wf_vm_root/bundle/wallforge-v0.4.0-linux-x64.tar.gz" --sha256 "$sha" --port 5843 --confirm-disposable --acceptance --ci-host-proof | tee writable-docker-evidence.txt
+          name=$(m sudo docker ps --format '{{.Names}}')
+          [[ "$name" =~ ^wf-writable-[a-f0-9]{10}$ ]]
+          m sudo env GITHUB_ACTIONS=true bash "$wf_vm_root/ops/ci/assert-private-cgroup.sh" "$name" | tee writable-private-cgroup-evidence.txt
+          m bash -ec 'cd "$1/bundle" && sha256sum -c SHA256SUMS.txt' _ "$wf_vm_root"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: writable-docker-evidence
-          path: writable-docker-evidence.txt
+          path: |
+            writable-docker-evidence.txt
+            writable-private-cgroup-evidence.txt
 
   native-package-transactions:
     runs-on: ubuntu-24.04
@@ -308,7 +320,7 @@ jobs:
         run: |
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
-          sudo snap install multipass
+          bash ops/ci/install-multipass.sh
           sudo snap start multipass.multipassd
           for i in $(seq 1 60); do
             if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list >/dev/null; then break; fi
@@ -379,7 +391,7 @@ jobs:
           (cd bundle && sha256sum -c SHA256SUMS.txt)
           curl -fL --retry 3 https://github.com/mehrdadbahrainy/wallforge/releases/download/v0.3.15/wallforge-v0.3.15-linux-x64.tar.gz -o prior.tar.gz
           echo '06f205e289a926bf5fb6cc4ee6f3aace11983ea707a6ab0a6e5bdf1a80067a83  prior.tar.gz' | sha256sum -c
-          sudo snap install multipass
+          bash ops/ci/install-multipass.sh
           sudo snap start multipass.multipassd
           for i in $(seq 1 60); do
             if sudo test -s /var/snap/multipass/common/data/multipassd/multipass_root_cert.pem && sudo multipass list >/dev/null; then break; fi
@@ -473,7 +485,7 @@ jobs:
         run: |
           set -euo pipefail
           (cd bundle && sha256sum -c SHA256SUMS.txt)
-          sudo snap install multipass
+          bash ops/ci/install-multipass.sh
           sudo snap start multipass.multipassd
           ready=0
           for i in $(seq 1 60); do

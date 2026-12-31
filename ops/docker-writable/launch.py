@@ -31,18 +31,21 @@ def check(value, message):
         raise RuntimeError(message)
 
 
-def verify(c, net, name, port, image):
+def verify(c, net, name, port, image, reduced_ci=False):
     h = c['HostConfig']
     check(c['Image'] == image and c['Name'] == '/' + name and c['Config']['Hostname'] == name,
           'Unexpected image/container identity')
     check(not h['Privileged'] and h['CgroupnsMode'] == 'private'
           and h['NetworkMode'] == name and h.get('PidMode', '') == ''
           and h.get('IpcMode') == 'private' and not h.get('UTSMode')
-          and not h.get('UsernsMode'), 'Container namespaces are not the launch contract')
-    for key in ('Binds', 'Mounts', 'VolumesFrom', 'Devices', 'DeviceRequests', 'SecurityOpt', 'CapDrop',
+          and not h.get('UsernsMode') and c['Config']['Tty'], 'Container namespaces/console are not the launch contract')
+    for key in ('Binds', 'Mounts', 'VolumesFrom', 'Devices', 'DeviceRequests', 'CapDrop',
                 'ExtraHosts', 'Links', 'GroupAdd', 'Dns', 'DnsOptions', 'DnsSearch'):
         check(not h.get(key), 'Unexpected Docker permission/configuration: ' + key)
-    check(set(c.removeprefix('CAP_') for c in h.get('CapAdd') or []) == {'NET_ADMIN', 'SYS_ADMIN'}, 'Unexpected capability set')
+    # Engine 28/API 1.48+ exposes only the container's own private cgroup mount writable.
+    # No other security option (in particular LSM/seccomp override or systempaths unmask).
+    check(h.get('SecurityOpt') == ['writable-cgroups=true'], 'Unexpected Docker security options')
+    check(set(c.removeprefix('CAP_') for c in h.get('CapAdd') or []) == ({'NET_ADMIN'} if reduced_ci else {'NET_ADMIN', 'SYS_ADMIN'}), 'Unexpected capability set')
     check(h.get('Tmpfs') == {'/run': 'rw,nosuid,nodev', '/run/lock': 'rw,nosuid,nodev'}
           and all(m['Type'] == 'tmpfs' and m['Destination'] in ('/run', '/run/lock')
                   for m in c.get('Mounts', [])), 'Unexpected mounts')
@@ -76,6 +79,8 @@ def main():
     parser.add_argument('--port', type=int, default=5843)
     parser.add_argument('--confirm-disposable', action='store_true', required=True)
     parser.add_argument('--acceptance', action='store_true', help='Run mutation/recovery acceptance in fresh lab; leave it for inspection')
+    parser.add_argument('--ci-host-proof', action='store_true',
+                        help='GitHub-hosted CI only: prove private cgroup subtree on the actual Docker host before installation')
     args = parser.parse_args()
     check(1024 <= args.port <= 65535, 'Invalid host-loopback port')
     check(hashlib.sha256(args.archive.read_bytes()).hexdigest() == args.sha256.lower(), 'Archive integrity mismatch')
@@ -85,8 +90,20 @@ def main():
               'Expected unpublished versioned build VERSION 0.4.0')
     import os
     check(not os.environ.get('DOCKER_HOST'), 'Explicit remote daemon override is unsupported')
+    if args.ci_host_proof:
+        check(args.acceptance and os.environ.get('GITHUB_ACTIONS') == 'true' and os.name == 'posix',
+              'Host proof is reserved for hosted acceptance')
     endpoint = inspect('context', 'inspect')['Endpoints']['docker']['Host']
     check(endpoint.startswith(('unix:///', 'npipe:////./pipe/')), 'Only a local Docker Engine is supported')
+    api = docker('version', '--format', '{{.Server.APIVersion}}', capture=True).strip()
+    try:
+        version = tuple(int(part) for part in api.split('.'))
+    except ValueError:
+        version = ()
+    check(len(version) == 2 and version >= (1, 48),
+          'Requires Docker Engine 28/API 1.48+ for private writable cgroups; no unsafe fallback')
+    check(docker('info', '--format', '{{.CgroupVersion}}', capture=True).strip() == '2',
+          'Requires cgroup v2; no unsafe fallback')
     name = 'wf-writable-' + secrets.token_hex(5)
     url = f'https://127.0.0.1:{args.port}'
     created = False
@@ -99,12 +116,13 @@ def main():
             docker('network', 'create', '--ipv6', name)
             net = inspect('network', 'inspect', name)
             check(net['Driver'] == 'bridge' and not net.get('Containers'), 'Network is not a new bridge')
-            docker('run', '-d', '--name', name, '--hostname', name, '--network', name,
-                   '--cgroupns=private', '--ipc=private', '--cap-add=NET_ADMIN', '--cap-add=SYS_ADMIN',
+            docker('run', '-d', '--tty', '--env', 'container=docker', '--name', name, '--hostname', name, '--network', name,
+                   '--cgroupns=private', '--ipc=private', '--security-opt', 'writable-cgroups=true',
+                   '--cap-add=NET_ADMIN', *([] if args.ci_host_proof else ['--cap-add=SYS_ADMIN']),
                    '--tmpfs', '/run:rw,nosuid,nodev', '--tmpfs', '/run/lock:rw,nosuid,nodev',
                    '--stop-signal', 'SIGRTMIN+3', '--restart=no', '-p', f'127.0.0.1:{args.port}:5443',
                    '--entrypoint', '/bin/bash', image, '-c',
-                   'test "$(cat /proc/self/cgroup)" = "0::/" && mount -o remount,rw /sys/fs/cgroup && exec /lib/systemd/systemd')
+                   'set -eu; printf "systemd startup cgroup: "; cat /proc/self/cgroup; printf "systemd startup cgroup filesystem: "; stat -fc %T /sys/fs/cgroup; findmnt -rn -o FSTYPE,VFS-OPTIONS,FSROOT --mountpoint /sys/fs/cgroup; test "$(cat /proc/self/cgroup)" = "0::/" || { echo "Private cgroup path check failed" >&2; exit 31; }; test "$(findmnt -rn -o FSTYPE --mountpoint /sys/fs/cgroup)" = cgroup2 || { echo "Private cgroup filesystem check failed" >&2; exit 32; }; findmnt -rn -o VFS-OPTIONS --mountpoint /sys/fs/cgroup | grep -Eq "(^|,)rw(,|$)" || { echo "Private cgroup mount is not writable" >&2; exit 33; }; export SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=info; exec /lib/systemd/systemd')
             created = True
             for _ in range(40):
                 c = inspect('inspect', name)
@@ -115,8 +133,14 @@ def main():
                 time.sleep(1)
             else:
                 raise RuntimeError('Systemd did not become ready')
-            verify(inspect('inspect', name), inspect('network', 'inspect', name), name, args.port, image)
-            docker('exec', name, 'bash', '-ec', 'test "$(cat /proc/1/comm)" = systemd; grep -q "^0::/init.scope" /proc/1/cgroup; install -d -m 0755 /etc/wallforge /bundle')
+            verify(inspect('inspect', name), inspect('network', 'inspect', name), name, args.port, image, args.ci_host_proof)
+            if args.ci_host_proof:
+                # Only the fixed checked-out CI proof script and generated fixture name.
+                # This runs BEFORE copying/installing the candidate or any acceptance writes.
+                proof = pathlib.Path(__file__).resolve().parents[1] / 'ci' / 'assert-private-cgroup.sh'
+                check(proof.is_file(), 'Hosted private cgroup proof script is absent')
+                subprocess.run(['/usr/bin/bash', str(proof), name], check=True)
+            docker('exec', name, 'bash', '-ec', 'test "$(cat /proc/1/comm)" = systemd; grep -q "^0::/init.scope" /proc/1/cgroup; findmnt -rn -o VFS-OPTIONS --mountpoint /sys/fs/cgroup | grep -Eq "(^|,)rw(,|$)"; test -d /sys/fs/cgroup/init.scope; install -d -m 0755 /etc/wallforge /bundle')
             docker('exec', '-i', name, 'bash', '-ec', 'umask 077; cat >/etc/wallforge/docker-writable-lab; chmod 0444 /etc/wallforge/docker-writable-lab',
                    input=f'wallforge-docker-writable-v1 {name}\n')
             docker('cp', str(args.archive.resolve()), name + ':/bundle.tar.gz')
@@ -129,18 +153,29 @@ def main():
             docker('cp', name + ':/opt/wallforge/tls/localhost.crt', str(cert))
             reach(url, cert)
             if args.acceptance:
+                if args.ci_host_proof:
+                    docker('exec', '-i', '-e', 'WALLFORGE_CI_SANDBOX_PROOF=1', name, 'bash', '-s', '--', 'installed',
+                           input=proof.with_name('assert-effective-unit-sandbox.sh').read_text(encoding='utf-8'))
                 docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/docker-writable-acceptance.py')
                 reach(url, cert)
                 docker('restart', name)
                 reach(url, cert)
+                if args.ci_host_proof:
+                    subprocess.run(['/usr/bin/bash', str(proof), name], check=True)
+                    docker('exec', '-i', '-e', 'WALLFORGE_CI_SANDBOX_PROOF=1', name, 'bash', '-s', '--', 'installed',
+                           input=proof.with_name('assert-effective-unit-sandbox.sh').read_text(encoding='utf-8'))
                 docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/docker-writable-acceptance.py', 'post-restart')
                 docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/package-transactions-native.py')
                 reach(url, cert)
                 docker('restart', name)
                 reach(url, cert)
+                if args.ci_host_proof:
+                    subprocess.run(['/usr/bin/bash', str(proof), name], check=True)
+                    docker('exec', '-i', '-e', 'WALLFORGE_CI_SANDBOX_PROOF=1', name, 'bash', '-s', '--', 'installed',
+                           input=proof.with_name('assert-effective-unit-sandbox.sh').read_text(encoding='utf-8'))
                 docker('exec', '-e', 'WALLFORGE_DISPOSABLE_LAB=1', name, 'python3', '/bundle/package-transactions-native.py', 'post-ssh-restart')
                 reach(url, cert)
-            verify(inspect('inspect', name), inspect('network','inspect',name), name, args.port, image)
+            verify(inspect('inspect', name), inspect('network','inspect',name), name, args.port, image, args.ci_host_proof)
             print(f'PASS local TLS health and isolation contract: {url}; container={name}; user=wfadmin')
             if args.acceptance:
                 print('Acceptance fixture password is not logged; use docker exec -it ' + name + ' passwd wfadmin to choose your lab password.')
@@ -148,6 +183,7 @@ def main():
         except Exception:
             if created:
                 subprocess.run(['docker','logs','--tail','50',name],check=False)
+                subprocess.run(['docker','inspect','--format','{{.State.Status}} {{.State.Error}} {{.State.ExitCode}}',name],check=False)
                 subprocess.run(['docker','stop',name],check=False)
             print('Lab did not pass; only newly created resources retained for diagnostics: ' + name)
             raise
