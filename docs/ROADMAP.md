@@ -5,7 +5,7 @@
 Our guiding rule is **security before feature count**. Each version has an explicit scope, exclusions, and exit criteria. Target versions may be adjusted before their implementation, but changes must be reflected here and in release notes.
 
 
-> **Current plan (2026-12-30):** v0.3.15 is the latest published release, qualified for native Ubuntu 22.04 and 24.04 LTS x86_64/systemd. The owner reviewed the installed panel and approved a Storage-first v0.4.0 development scope. The authoritative forward sequence is [Post-v0.3.15 product roadmap — fresh Ubuntu and operations](PRODUCT_ROADMAP_AFTER_0.3.15.md); its milestones replace the earlier *future* numbering preserved in historical sections below. Existing release tags, product code, and acceptance records are unchanged. All new features are planned only until implemented and independently qualified.
+> **Current plan (2026-12-31):** [v0.4.0](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.4.0) is the latest published release: read-only Storage and installer experience, qualified for native Ubuntu 22.04 and 24.04 LTS x86_64/systemd. Two hosted Docker systemd jobs failed before application startup on the cgroup remount limitation, not passed. v0.5.0 operational diagnostics is the next planned milestone. The authoritative forward sequence is [Post-v0.3.15 product roadmap — fresh Ubuntu and operations](PRODUCT_ROADMAP_AFTER_0.3.15.md); historical releases/gates and earlier numbering are preserved. Future features remain planned until implemented and independently qualified.
 
 ## Version matrix
 
@@ -15,7 +15,7 @@ Our guiding rule is **security before feature count**. Each version has an expli
 | **v0.2.0 (released)** | Firewall management with recovery | Create/update/remove UFW rules, IPv4/IPv6 representation, input & conflict checks, plan/diff before apply, timed host-side rollback, explicit confirmation, concurrency lock, pre-change snapshot and audit records | Tested on disposable Ubuntu VMs: valid apply, unsafe apply rejection, timeout, browser disconnect, agent/API crash, restore after reboot where feasible; SSH lockout drill with out-of-band recovery |
 | **v0.3.0** | Ubuntu service administration | Inventory of installed systemd services, runtime/boot state, bounded logs, selected package installation and allowlisted lifecycle controls, safe UFW state transitions | Isolated native Ubuntu tests, protected SSH/control plane, no arbitrary commands, audited and bounded package/service operations |
 | **v0.3.15 (released)** | Dual Ubuntu native compatibility | Qualified native Jammy/Noble x86_64; UFW version-specific scope | Exact signed package, independent native gates; [official release](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.3.15) |
-| **v0.4.0 (next, planned)** | Storage and installer experience | All attached/mounted storage, accessible capacity/used/free charts; root summary, installer phase progress and correct provenance label | Read-only dual-native/storage isolation, no disk mutations; installer regression and existing gates |
+| **[v0.4.0 (released)](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.4.0)** | Storage and installer experience | Read-only attached/mounted storage, accessible capacity/used/free charts; root summary, installer phase progress and package identity | Dual-native installed gates passed; known Docker pre-app limitation disclosed, no disk mutations |
 | **v0.5.0 (planned)** | Operational diagnostics | Overview alerts/checklist, safe service logs and detail, local APT freshness, account/group read-only search and details | Bounded data, safe allowlists, accurate stale/unavailable states, no new unrestricted writes |
 | **v0.6.0 (planned)** | Linux users and groups | Protected human account lifecycle, local group/role separation | Fresh authorization, no self/last-admin lockout, credential safety and audit |
 | **v0.7.0 (planned)** | SSH & sudo | Reviewed key and privilege changes; independent recovery | Syntax checks, actual alternate access and lockout regression |
@@ -161,7 +161,7 @@ A version is not complete merely because its UI exists.
 
 ## خلاصه نقشه راه فارسی
 
-**به‌روزرسانی ۳۰ دسامبر ۲۰۲۶:** نسخه فعلی 0.3.15 منتشر شده. مسیر جدید و جزئیات هر نسخه در [رودمپ پس از 0.3.15](PRODUCT_ROADMAP_AFTER_0.3.15.md) ثبت شده؛ شماره‌گذاری آیندهٔ جدول تاریخی زیر جایگزین شده است.
+**به‌روزرسانی ۳۱ دسامبر ۲۰۲۶:** نسخه [۰.۴.۰](https://github.com/mehrdadbahrainy/wallforge/releases/tag/v0.4.0) با Storage فقط‌خواندنی و بهبود مراحل نصب منتشر شد. آزمون‌های بومی هر دو Ubuntu 22.04 و 24.04 LTS موفق بودند؛ دو آزمون Docker systemd در محدودیت cgroup میزبان پیش از اجرای برنامه ناموفق ماندند. نسخه ۰.۵.۰ مرحله برنامه‌ریزی‌شده بعدی است. مسیر جدید و جزئیات هر نسخه در [رودمپ پس از 0.3.15](PRODUCT_ROADMAP_AFTER_0.3.15.md) ثبت شده؛ شماره‌گذاری آیندهٔ جدول تاریخی زیر جایگزین شده است.
 
 نسخه 0.1.0 به صورت فقط‌خواندنی برای نصب بومی اوبونتو منتشر شده است. نسخه 0.2.0 منتشر شده و نسخه 0.3.0 اولویت توسعه مدیریت سرویس‌ها است.
 
