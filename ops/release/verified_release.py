@@ -62,6 +62,20 @@ CONTROLLER_PATHS = frozenset({
     '.github/workflows/release-contract.yml',
 })
 ASSOCIATION_CONTROLLER_PATHS = CONTROLLER_PATHS - {'.github/workflows/verified-release.yml','.github/workflows/release-contract.yml'}
+# One finite, historical v0.4.0 transport correction; not a general chain.
+# Source and intermediate identities were independently qualified/reviewed.
+V040_SOURCE='ea507b3759ad1fd4d893611b9b33390392a0a7cc'
+V040_SOURCE_TREE='271975d36dcb30e021edba6691cbf1d163018206'
+V040_INTERMEDIATE='fcc907f402092dabd6c12e2cb537bef5364c0212'
+V040_INTERMEDIATE_TREE='ab122cfc9678f92bdac5b504759a50e27f578b06'
+V040_INTERMEDIATE_HEAD='db6f9773c820514d28e120e1f9007fbebc061768'
+V040_INTERMEDIATE_PR=121
+V040_INTERMEDIATE_CONTRACT=52984870681
+V040_FINAL_PR=122
+V040_GATES={'ordinary':52868925049,'coverage':52868924570,'safe':52868924759,
+            'readiness':52868924656,'reboot':52868924659,'artifact':52868924601,
+            'strict':52856251768,'apt':52856251807}
+
 VERIFIED_INPUT_OLD = """      source:
         description: Exact current main merge commit SHA
         required: true
@@ -325,7 +339,7 @@ class GitHub:
                 0<size<=MAX_PACKAGE,'invalid fixed binary endpoint/size')
         opener=urllib.request.build_opener(NoRedirect())
         request=urllib.request.Request('https://api.github.com/'+path,headers={
-            'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/octet-stream',
+            'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/octet-stream' if asset else 'application/vnd.github+json',
             'X-GitHub-Api-Version':'2022-11-28','User-Agent':'WallForge release verification'})
         deadline=time.monotonic()+BINARY_TIMEOUT_SECONDS
         with hard_binary_deadline():
@@ -414,24 +428,58 @@ class Qualification:
         except (ValueError,UnicodeError):raise Refused('invalid controller workflow bytes')
         require(len(raw)==b['size'] and hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==sha,'controller workflow blob bytes differ')
         return text
+
     def verify_controller(self,source):
         controller=self.c.api(f'repos/{REPO}/git/commits/{self.controller}')
-        require(controller.get('sha')==self.controller and len(controller.get('parents',[]))==2 and controller['parents'][0]['sha']==self.source,'controller is not one direct merge successor')
-        head=controller['parents'][1]['sha'];number=self.i['controller_pr'];pr=self.c.api(f'repos/{REPO}/pulls/{number}')
-        require(pr.get('number')==number and pr.get('merged') is True and pr.get('merge_commit_sha')==self.controller
-                and pr['base']['ref']=='main' and pr['base']['sha']==self.source
+        require(controller.get('sha')==self.controller and len(controller.get('parents',[]))==2,
+                'controller is not a two-parent merge')
+        if controller['parents'][0]['sha']==self.source:
+            return self.verify_controller_hop(source,controller,self.i['controller_pr'],self.i['controller_contract_run'])
+        # This one-off path is bound to the exact original qualified release
+        # and already reviewed first hop. Any other predecessor, third hop,
+        # version, product PR, gate IDs or final controller PR is refused.
+        require(self.source==V040_SOURCE and source['tree']['sha']==V040_SOURCE_TREE
+                and self.i['version']=='0.4.0' and self.i['pr']==120 and self.i['gates']==V040_GATES
+                and self.i['allow_hosted_cgroup_blocker'] is True
+                and controller['parents'][0]['sha']==V040_INTERMEDIATE
+                and self.i['controller_pr']==V040_FINAL_PR and self.i['controller_contract_run']!=V040_INTERMEDIATE_CONTRACT,
+                'controller is not the fixed v0.4.0 transport successor')
+        middle=self.c.api(f'repos/{REPO}/git/commits/{V040_INTERMEDIATE}')
+        require(middle.get('sha')==V040_INTERMEDIATE and middle['tree']['sha']==V040_INTERMEDIATE_TREE
+                and [x.get('sha') for x in middle.get('parents',[])]==[V040_SOURCE,V040_INTERMEDIATE_HEAD],
+                'fixed intermediate controller identity differs')
+        first=self.verify_controller_hop(source,middle,V040_INTERMEDIATE_PR,V040_INTERMEDIATE_CONTRACT,association_required=True)
+        second=self.verify_controller_hop(middle,controller,self.i['controller_pr'],self.i['controller_contract_run'],association_required=True)
+        changed,before,after=self.controller_changes(source,controller)
+        require(changed==ASSOCIATION_CONTROLLER_PATHS,'fixed transport successor changed unexpected source bytes')
+        return second|{'mode':'fixed-v040-two-hop-transport-successor','qualifiedSource':self.source,
+                'qualifiedSourceTree':source['tree']['sha'],'hops':[first,second],
+                'changedControlBlobs':[{'path':p,'mode':'100644','sourceBlob':before[p][2],'controllerBlob':after[p][2]} for p in sorted(changed)]}
+
+    def controller_changes(self,source,controller):
+        before=self.leaf_tree(source['tree']['sha']);after=self.leaf_tree(controller['tree']['sha'])
+        require(set(before)==set(after),'controller added/deleted/renamed leaf path')
+        changed={p for p in before if before[p]!=after[p]}
+        for path in changed:
+            require(before[path][:2]==after[path][:2]==('100644','blob') and before[path][2]!=after[path][2],'controller changed path mode/type or not bytes')
+        return changed,before,after
+
+    def verify_controller_hop(self,source,controller,number,run_id,association_required=False):
+        source_sha=source['sha'];target=controller['sha']
+        require(len(controller.get('parents',[]))==2 and controller['parents'][0]['sha']==source_sha,
+                'controller is not one direct merge successor')
+        head=controller['parents'][1]['sha'];pr=self.c.api(f'repos/{REPO}/pulls/{number}')
+        require(pr.get('number')==number and pr.get('merged') is True and pr.get('merge_commit_sha')==target
+                and pr['base']['ref']=='main' and pr['base']['sha']==source_sha
                 and pr['base']['repo']['id']==REPO_ID and pr['base']['repo']['full_name']==REPO
                 and pr['head']['sha']==head and pr['head']['repo']['id']==REPO_ID and pr['head']['repo']['full_name']==REPO,
                 'controller PR ancestry/repository mismatch')
         head_commit=self.c.api(f'repos/{REPO}/git/commits/{head}')
         require(head_commit.get('sha')==head and head_commit['tree']['sha']==controller['tree']['sha'],'controller PR/main tree mismatch')
-        before=self.leaf_tree(source['tree']['sha']);after=self.leaf_tree(controller['tree']['sha'])
-        require(set(before)==set(after),'controller added/deleted/renamed leaf path')
-        changed={p for p in before if before[p]!=after[p]}
-        require(changed in (CONTROLLER_PATHS,ASSOCIATION_CONTROLLER_PATHS),'controller changed unexpected or missing path')
+        changed,before,after=self.controller_changes(source,controller)
+        require(changed in (CONTROLLER_PATHS,ASSOCIATION_CONTROLLER_PATHS) and
+                (not association_required or changed==ASSOCIATION_CONTROLLER_PATHS),'controller changed unexpected or missing path')
         association_only=changed==ASSOCIATION_CONTROLLER_PATHS
-        for path in changed:
-            require(before[path][:2]==after[path][:2]==('100644','blob') and before[path][2]!=after[path][2],'controller changed path mode/type or not bytes')
         for path,old,new in (('.github/workflows/verified-release.yml',VERIFIED_INPUT_OLD,VERIFIED_INPUT_NEW),
                              ('.github/workflows/release-contract.yml',CONTRACT_TRIGGER_OLD,CONTRACT_TRIGGER_NEW)):
             old_text=self.blob(before[path][2]);new_text=self.blob(after[path][2])
@@ -439,14 +487,14 @@ class Qualification:
                 require(before[path]==after[path] and before[path][:2]==('100644','blob') and old_text==new_text and old_text.count(new)==1,
                         'association controller workflows not unchanged current templates: '+path)
             else:require(old_text.count(old)==1 and new_text==old_text.replace(old,new,1),'controller workflow changed beyond fixed input/trigger-only diff: '+path)
-        run_id=self.i['controller_contract_run'];run=self.c.api(f'repos/{REPO}/actions/runs/{run_id}')
-        require(run.get('id')==run_id and run.get('head_sha')==self.controller and run.get('head_repository',{}).get('full_name')==REPO
+        run=self.c.api(f'repos/{REPO}/actions/runs/{run_id}')
+        require(run.get('id')==run_id and run.get('head_sha')==target and run.get('head_repository',{}).get('full_name')==REPO
                 and run.get('event')=='push' and run.get('head_branch')=='main' and run.get('path')=='.github/workflows/release-contract.yml'
                 and run.get('status')=='completed' and run.get('conclusion')=='success','wrong or failed controller-main contract run')
-        jobs,history=self.attempt_jobs(run,'controller-contract',self.controller,{'contract'})
+        jobs,history=self.attempt_jobs(run,'controller-contract',target,{'contract'})
         require(jobs['contract']['conclusion']=='success','controller contract job failed')
-        return {'mode':'direct-association-only-successor' if association_only else 'direct-control-only-successor','sha':self.controller,'tree':controller['tree']['sha'],'pr':number,'prHead':head,
-                'qualifiedSource':self.source,'qualifiedSourceTree':source['tree']['sha'],
+        return {'mode':'direct-association-only-successor' if association_only else 'direct-control-only-successor','sha':target,'tree':controller['tree']['sha'],'pr':number,'prHead':head,
+                'qualifiedSource':source_sha,'qualifiedSourceTree':source['tree']['sha'],
                 'changedControlBlobs':[{'path':p,'mode':'100644','sourceBlob':before[p][2],'controllerBlob':after[p][2]} for p in sorted(changed)],
                 'contractRun':run_id,'contractJob':jobs['contract']['id'],'contractAttemptHistory':history}
     def lineage(self):

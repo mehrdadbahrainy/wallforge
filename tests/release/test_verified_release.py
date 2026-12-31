@@ -17,14 +17,14 @@ import urllib.error
 import zipfile
 
 spec=importlib.util.spec_from_file_location('release',pathlib.Path(__file__).parents[2]/'ops/release/verified_release.py');r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
-SOURCE='a'*40;HEAD='b'*40;TREE='c'*40;CONTROLLER='f'*40;CONTROL_HEAD='e'*40;CONTROL_TREE='1'*40;CONTROL_PR=456;CONTROL_RUN=77; VERSION='0.4.0'; TAG='v'+VERSION
+SOURCE='a'*40;HEAD='b'*40;TREE='c'*40;CONTROLLER='f'*40;CONTROL_HEAD='e'*40;CONTROL_TREE='1'*40;CONTROL_PR=456;CONTROL_RUN=77;FINAL='3'*40;FINAL_HEAD='4'*40;FINAL_TREE='5'*40;FINAL_RUN=52999999999; VERSION='0.4.0'; TAG='v'+VERSION
 
 def raw(mode='verify',release_id='0'):
     return dict(mode=mode,version=VERSION,source=SOURCE,controller=SOURCE,controller_pr='0',controller_contract_run='0',pr='123',gates=json.dumps({k:i+1 for i,k in enumerate(r.GATES)}),release_id=release_id,allow_hosted_cgroup_blocker=False)
 
 class Fake:
     def __init__(self,work):
-        self.work=work;self.state=None;self.tag=None;self.mutations=[];self.download={};self.pr={'merged':True,'merge_commit_sha':SOURCE,'base':{'ref':'main'},'head':{'sha':HEAD,'repo':{'full_name':r.REPO}}};self.source=SOURCE;self.tree=TREE;self.runs={};self.jobs={};self.prior_attempts={};self.latest_override={};self.extra_commits={};self.trees={};self.blobs={};self.controller_pr=None;self.log='';self.job_logs={};self.commit_links={};self.suites={};self.artifacts=[];self.attest_ok=True
+        self.work=work;self.state=None;self.tag=None;self.mutations=[];self.download={};self.pr={'merged':True,'merge_commit_sha':SOURCE,'base':{'ref':'main'},'head':{'sha':HEAD,'repo':{'full_name':r.REPO}}};self.source=SOURCE;self.tree=TREE;self.runs={};self.jobs={};self.prior_attempts={};self.latest_override={};self.extra_commits={};self.trees={};self.blobs={};self.controller_pr=None;self.pinned_prs={};self.log='';self.job_logs={};self.commit_links={};self.suites={};self.artifacts=[];self.attest_ok=True
         for key,(path,event,names) in r.GATES.items():
             id=json.loads(raw()['gates'])[key];sha=SOURCE if event=='push' else HEAD
             self.runs[id]=dict(id=id,head_sha=sha,head_repository={'full_name':r.REPO},head_branch='main',event=event,path='.github/workflows/'+path,status='completed',conclusion='success',run_attempt=1,run_started_at='2026-01-01T00:00:00Z',updated_at='2026-01-01T00:00:20Z',pull_requests=[{'number':123,'head':{'sha':HEAD,'repo':{'id':r.REPO_ID}},'base':{'ref':'main','sha':'d'*40,'repo':{'id':r.REPO_ID}}}] if event=='pull_request' else [])
@@ -83,6 +83,30 @@ class Fake:
         after={x['path']:x for x in self.trees[CONTROL_TREE]['tree']}
         for path in r.CONTROLLER_PATHS-r.ASSOCIATION_CONTROLLER_PATHS:
             before[path]['sha']=after[path]['sha']
+    def install_pinned_transport_controller(self):
+        self.install_association_controller()
+        self.source=FINAL
+        before=copy.deepcopy(self.trees[TREE]);before['sha']=r.V040_SOURCE_TREE
+        middle=copy.deepcopy(self.trees[CONTROL_TREE]);middle['sha']=r.V040_INTERMEDIATE_TREE
+        final=copy.deepcopy(middle);final['sha']=FINAL_TREE
+        for e in final['tree']:
+            if e['path'] in r.ASSOCIATION_CONTROLLER_PATHS:e['sha']=self.blob(e['path']+' final transport correction')
+        self.trees.update({r.V040_SOURCE_TREE:before,r.V040_INTERMEDIATE_TREE:middle,FINAL_TREE:final})
+        self.extra_commits.update({
+            r.V040_SOURCE:dict(sha=r.V040_SOURCE,tree={'sha':r.V040_SOURCE_TREE},parents=[{'sha':'6'*40},{'sha':'7'*40}]),
+            r.V040_INTERMEDIATE:dict(sha=r.V040_INTERMEDIATE,tree={'sha':r.V040_INTERMEDIATE_TREE},parents=[{'sha':r.V040_SOURCE},{'sha':r.V040_INTERMEDIATE_HEAD}]),
+            r.V040_INTERMEDIATE_HEAD:dict(sha=r.V040_INTERMEDIATE_HEAD,tree={'sha':r.V040_INTERMEDIATE_TREE},parents=[{'sha':r.V040_SOURCE}]),
+            FINAL:dict(sha=FINAL,tree={'sha':FINAL_TREE},parents=[{'sha':r.V040_INTERMEDIATE},{'sha':FINAL_HEAD}]),
+            FINAL_HEAD:dict(sha=FINAL_HEAD,tree={'sha':FINAL_TREE},parents=[{'sha':r.V040_INTERMEDIATE}]),
+        })
+        repo={'id':r.REPO_ID,'full_name':r.REPO}
+        for number,base,head,merge in ((r.V040_INTERMEDIATE_PR,r.V040_SOURCE,r.V040_INTERMEDIATE_HEAD,r.V040_INTERMEDIATE),
+                                       (r.V040_FINAL_PR,r.V040_INTERMEDIATE,FINAL_HEAD,FINAL)):
+            self.pinned_prs[number]=dict(number=number,merged=True,merge_commit_sha=merge,
+                base={'ref':'main','sha':base,'repo':repo},head={'sha':head,'repo':repo})
+        for rid,sha in ((r.V040_INTERMEDIATE_CONTRACT,r.V040_INTERMEDIATE),(FINAL_RUN,FINAL)):
+            self.runs[rid]=dict(self.runs[CONTROL_RUN],id=rid,head_sha=sha)
+            self.jobs[rid]=[dict(self.jobs[CONTROL_RUN][0],id=rid*1000,run_id=rid,head_sha=sha)]
     def install_alternate_association(self):
         repo={'id':r.REPO_ID,'full_name':r.REPO,'private':False};base='d'*40;synthetic='2'*40
         self.pr.update(number=123,state='closed',created_at='2025-12-31T23:59:00Z',merged_at='2026-01-01T00:01:00Z',
@@ -128,6 +152,7 @@ class Fake:
         if p.startswith('git/blobs/'):return self.blobs[p.split('/')[2]]
         if p.startswith('commits/'+HEAD+'/pulls?per_page=2&page='):return self.commit_links.get(int(p[-1]),[])
         if p.startswith('check-suites/'):return self.suites[int(p.split('/')[-1])]
+        if p.startswith('pulls/') and int(p.split('/')[1]) in self.pinned_prs:return self.pinned_prs[int(p.split('/')[1])]
         if p=='pulls/123':return self.pr
         if p==f'pulls/{CONTROL_PR}':return self.controller_pr
         if p.startswith('actions/runs/'):
@@ -366,6 +391,58 @@ class Contract(unittest.TestCase):
         self.f.job_logs[j]=self.f.job_logs[j].replace('2'*40,'3'*40)
         self.f.extra_commits['3'*40]=dict(self.f.extra_commits['2'*40],sha='3'*40)
         self.refuse(self.q())
+    def pinned_q(self,**kwargs):
+        options=dict(source=r.V040_SOURCE,controller=FINAL,pr='120',controller_pr=str(r.V040_FINAL_PR),
+                     controller_contract_run=str(FINAL_RUN),gates=json.dumps(r.V040_GATES),allow_hosted_cgroup_blocker=True)
+        options.update(kwargs);return self.q(**options)
+    def test_fixed_v040_transport_successor_both_contracts_and_lineage(self):
+        self.f.install_pinned_transport_controller();q=self.pinned_q()
+        self.assertEqual(q.main()['sha'],r.V040_SOURCE)
+        proof=q.controller_proof;self.assertEqual(proof['mode'],'fixed-v040-two-hop-transport-successor')
+        self.assertEqual(proof['qualifiedSource'],r.V040_SOURCE);self.assertEqual(proof['sha'],FINAL)
+        self.assertEqual([(h['qualifiedSource'],h['sha'],h['pr'],h['contractRun']) for h in proof['hops']],
+            [(r.V040_SOURCE,r.V040_INTERMEDIATE,r.V040_INTERMEDIATE_PR,r.V040_INTERMEDIATE_CONTRACT),
+             (r.V040_INTERMEDIATE,FINAL,r.V040_FINAL_PR,FINAL_RUN)])
+        self.assertEqual({x['path'] for x in proof['changedControlBlobs']},r.ASSOCIATION_CONTROLLER_PATHS)
+        self.assertEqual([len(h['contractAttemptHistory']) for h in proof['hops']],[1,1])
+        self.assertFalse(self.f.mutations)
+    def test_fixed_v040_transport_successor_rejects_other_input_scope(self):
+        self.f.install_pinned_transport_controller()
+        wrong_gates=dict(r.V040_GATES,strict=999)
+        for kwargs in (dict(source=SOURCE),dict(version='0.4.1'),dict(pr='119'),dict(controller_pr='123'),
+                       dict(gates=json.dumps(wrong_gates)),dict(allow_hosted_cgroup_blocker=False),
+                       dict(controller_contract_run=str(r.V040_INTERMEDIATE_CONTRACT))):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(r.Refused):self.pinned_q(**kwargs).main()
+        self.assertFalse(self.f.mutations)
+    def test_fixed_v040_transport_successor_refuses_wrong_lineage_tree_workflows_contract(self):
+        def change_path(f,tree,path,value):
+            next(x for x in f.trees[tree]['tree'] if x['path']==path).update(value)
+        cases=[
+            ('arbitrary intermediate',lambda f:f.extra_commits[FINAL]['parents'][0].update(sha='9'*40)),
+            ('third hop',lambda f:f.extra_commits[FINAL]['parents'][0].update(sha='8'*40)),
+            ('wrong original tree',lambda f:f.extra_commits[r.V040_SOURCE]['tree'].update(sha='8'*40)),
+            ('wrong intermediate tree',lambda f:f.extra_commits[r.V040_INTERMEDIATE]['tree'].update(sha='8'*40)),
+            ('wrong intermediate head',lambda f:f.extra_commits[r.V040_INTERMEDIATE]['parents'][1].update(sha='8'*40)),
+            ('wrong intermediate parent',lambda f:f.extra_commits[r.V040_INTERMEDIATE]['parents'][0].update(sha='8'*40)),
+            ('wrong intermediate PR base',lambda f:f.pinned_prs[r.V040_INTERMEDIATE_PR]['base'].update(sha='8'*40)),
+            ('wrong final PR base',lambda f:f.pinned_prs[r.V040_FINAL_PR]['base'].update(sha='8'*40)),
+            ('wrong final head tree',lambda f:f.extra_commits[FINAL_HEAD]['tree'].update(sha='8'*40)),
+            ('failed intermediate contract',lambda f:f.runs[r.V040_INTERMEDIATE_CONTRACT].update(conclusion='failure')),
+            ('failed final contract',lambda f:f.runs[FINAL_RUN].update(conclusion='failure')),
+            ('wrong intermediate attempt head',lambda f:f.prior_attempts.update({(r.V040_INTERMEDIATE_CONTRACT,1):(dict(f.runs[r.V040_INTERMEDIATE_CONTRACT],head_sha='8'*40),f.jobs[r.V040_INTERMEDIATE_CONTRACT])})),
+            ('wrong final attempt head',lambda f:f.prior_attempts.update({(FINAL_RUN,1):(dict(f.runs[FINAL_RUN],head_sha='8'*40),f.jobs[FINAL_RUN])})),
+            ('intermediate product change',lambda f:change_path(f,r.V040_INTERMEDIATE_TREE,'src/WallForge.Api/Program.cs',{'sha':f.blob('other product')})),
+            ('final product change',lambda f:change_path(f,FINAL_TREE,'src/WallForge.Api/Program.cs',{'sha':f.blob('other product')})),
+            ('final workflow bytes',lambda f:change_path(f,FINAL_TREE,'.github/workflows/verified-release.yml',{'sha':f.blob('changed workflow')})),
+            ('final workflow mode',lambda f:change_path(f,FINAL_TREE,'.github/workflows/release-contract.yml',{'mode':'100755'})),
+            ('final reverted original control blob',lambda f:change_path(f,FINAL_TREE,'ops/release/verified_release.py',{'sha':next(x['sha'] for x in f.trees[r.V040_SOURCE_TREE]['tree'] if x['path']=='ops/release/verified_release.py')})),
+        ]
+        for label,change in cases:
+            with self.subTest(label=label):
+                self.f=Fake(self.work);self.f.install_pinned_transport_controller();change(self.f)
+                with self.assertRaises(r.Refused):self.pinned_q().main()
+                self.assertFalse(self.f.mutations)
     def test_controller_product_change_refuses(self):
         self.f.install_controller();entry=next(x for x in self.f.trees[CONTROL_TREE]['tree'] if x['path']=='src/WallForge.Api/Program.cs');entry['sha']=self.f.blob('malicious product change');self.refuse(self.controller_q())
     def test_controller_new_or_deleted_path_refuses(self):
@@ -525,12 +602,33 @@ class RawTransport(unittest.TestCase):
             first,second=[x.args[0] for x in opener.open.call_args_list]
             self.assertEqual(first.full_url,'https://api.github.com/'+path)
             self.assertEqual(first.get_header('Authorization'),'Bearer test-only')
+            self.assertEqual(first.get_header('Accept'),'application/vnd.github+json')
+            self.assertEqual(second.get_header('Accept'),'application/octet-stream')
             self.assertIsNone(second.get_header('Authorization'));self.assertIsNone(second.get_header('Cookie'));self.assertIsNone(second.get_header('Referer'))
             self.assertEqual(second.full_url,'https://productionresultssa0.blob.core.windows.net/artifact?sig=test-only')
             opener.open.reset_mock();opener.open.side_effect=[self.response(data,len(data))]
             r.GitHub().binary(f'repos/{r.REPO}/releases/assets/456',out,len(data),asset=True)
             self.assertEqual(out.read_bytes(),data)
             self.assertEqual(opener.open.call_args.args[0].get_header('Accept'),'application/octet-stream')
+    def test_artifact_documented_json_not_octet_stream_and_no_relaxed_status(self):
+        # Actual hosted diagnostic 52985917868: every original artifact
+        # rejected octet-stream (415) and returned 302 using documented JSON.
+        path=f'repos/{r.REPO}/actions/artifacts/18290810071/zip'
+        with tempfile.TemporaryDirectory() as td,mock.patch.object(r.urllib.request,'build_opener') as builder,mock.patch.dict(os.environ,{'GH_TOKEN':'test-only'}):
+            out=pathlib.Path(td)/'bytes';opener=builder.return_value
+            def responding(req,**_):
+                if req.full_url=='https://api.github.com/'+path:
+                    if req.get_header('Accept')!='application/vnd.github+json':raise urllib.error.HTTPError(req.full_url,415,'wrong media',{},io.BytesIO())
+                    raise self.redirect('https://productionresultssa0.blob.core.windows.net/artifact?sig=test-only')
+                self.assertEqual(req.full_url,'https://productionresultssa0.blob.core.windows.net/artifact?sig=test-only')
+                self.assertEqual(req.get_header('Accept'),'application/octet-stream');self.assertIsNone(req.get_header('Authorization'))
+                return self.response(b'x',1)
+            opener.open.side_effect=responding
+            r.GitHub().binary(path,out,1);self.assertEqual(out.read_bytes(),b'x')
+            for status in (401,403,404,410,415,429,500,301,307,308):
+                opener.open.reset_mock();opener.open.side_effect=[self.redirect('https://productionresultssa0.blob.core.windows.net/artifact?sig=secret',status)]
+                with self.assertRaises(r.Refused):r.GitHub().binary(path,out,1)
+                self.assertEqual(opener.open.call_count,1)
     def test_binary_rejects_bad_endpoint_redirect_length_or_response(self):
         path=f'repos/{r.REPO}/actions/artifacts/123/zip'
         with tempfile.TemporaryDirectory() as td, mock.patch.object(r.urllib.request,'build_opener') as builder, mock.patch.dict(os.environ,{'GH_TOKEN':'test-only'}):
