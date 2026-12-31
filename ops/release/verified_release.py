@@ -285,6 +285,32 @@ class GitHub:
     def pages(self,path):
         data=json.loads(self.gh('api','--paginate','--slurp',path,stdout=subprocess.PIPE).stdout)
         return [item for page in data for item in page]
+    def public_check_suite(self,sid):
+        # Checks:read is deliberately not granted to the release workflow.
+        # GitHub documents this dedicated endpoint as public-read without
+        # credentials. Direct fixed HTTPS GET, no redirects and no token.
+        require(type(sid) is int and 0<sid<10**19,'invalid numeric public check suite')
+        url=f'https://api.github.com/repos/{REPO}/check-suites/{sid}'
+        opener=urllib.request.build_opener(NoRedirect())
+        req=urllib.request.Request(url,headers={'Accept':'application/vnd.github+json',
+            'X-GitHub-Api-Version':'2022-11-28','User-Agent':'WallForge release verification'},method='GET')
+        with hard_binary_deadline():
+            try:
+                with opener.open(req,timeout=30) as f:
+                    require(f.status==200 and f.headers.get('Content-Encoding') in (None,'identity'),
+                            'public check suite response refused')
+                    size=f.headers.get('Content-Length')
+                    require(size is None or (re.fullmatch(r'[0-9]{1,6}',size) and 0<int(size)<=262144),
+                            'public check suite response size invalid')
+                    raw=f.read(262145)
+                    require(0<len(raw)<=262144 and (size is None or len(raw)==int(size)),
+                            'public check suite response truncated/oversize')
+                result=json.loads(raw)
+                require(isinstance(result,dict),'invalid public check suite JSON')
+                return result
+            except Refused:raise
+            except (urllib.error.URLError,OSError,ValueError,TypeError,http.client.HTTPException):
+                raise Refused('public check suite transport failed') from None
     def get_optional(self,path):
         r=subprocess.run(['gh','api',path],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         if r.returncode:
@@ -522,9 +548,9 @@ class Qualification:
                 'commit PR association differs')
         sid=run.get('check_suite_id')
         require(type(sid) is int and 0<sid<10**19,'missing exact PR check suite')
-        suite=self.c.api(f'repos/{REPO}/check-suites/{sid}')
+        suite=self.c.public_check_suite(sid)
         require(suite.get('id')==sid and suite.get('head_sha')==head and suite.get('after')==head
-                and suite.get('head_branch')==branch and repo_id(suite.get('repository'))
+                and suite.get('head_branch')==branch and repo_id(suite.get('repository')) and suite['repository'].get('private') is False
                 and suite.get('app',{}).get('id')==15368 and suite.get('app',{}).get('slug')=='github-actions'
                 and suite.get('status')=='completed' and suite.get('conclusion')==run.get('conclusion')
                 and timestamp(suite.get('created_at'))==rc

@@ -84,7 +84,7 @@ class Fake:
         for path in r.CONTROLLER_PATHS-r.ASSOCIATION_CONTROLLER_PATHS:
             before[path]['sha']=after[path]['sha']
     def install_alternate_association(self):
-        repo={'id':r.REPO_ID,'full_name':r.REPO};base='d'*40;synthetic='2'*40
+        repo={'id':r.REPO_ID,'full_name':r.REPO,'private':False};base='d'*40;synthetic='2'*40
         self.pr.update(number=123,state='closed',created_at='2025-12-31T23:59:00Z',merged_at='2026-01-01T00:01:00Z',
                        base=dict(ref='main',sha=base,repo=repo),head=dict(ref='feature',sha=HEAD,repo=repo))
         self.commit_links[1]=[copy.deepcopy(self.pr)];self.commit_links[2]=[]
@@ -145,6 +145,7 @@ class Fake:
             self.mutations.append(('publish',));self.state.update(payload);self.tag=SOURCE;return copy.deepcopy(self.state)
         if p in ('releases/99','releases/latest'):return copy.deepcopy(self.state)
         raise AssertionError(path)
+    def public_check_suite(self,sid):return self.suites[sid]
     def get_optional(self,path):return {'object':{'sha':self.tag,'type':'commit'}} if self.tag else None
     def pages(self,path):return [copy.deepcopy(self.state)] if self.state else []
     def binary(self,path,out,size,asset=False):out.write_bytes(self.download[path])
@@ -240,6 +241,50 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.f.state['target_commitish'],SOURCE)
         p=self.controller_q('publish','99');a,b=p.prepare();p.release(a,b)
         self.assertEqual(self.f.tag,SOURCE);self.assertEqual(self.f.source,CONTROLLER)
+    def test_controller_plus_alternate_verify_stage_publish(self):
+        self.f.install_association_controller();self.f.install_alternate_association()
+        q=self.controller_q();a,b=q.prepare();q.release(a,b);self.assertFalse(self.f.mutations)
+        proof=json.loads(a['CI-GATES.json'].read_text())
+        self.assertEqual(proof['mainCommit'],SOURCE);self.assertEqual(proof['releaseController']['sha'],CONTROLLER)
+        self.assertEqual(proof['gates']['strict']['prAssociation']['syntheticMerge'],'2'*40)
+        q=self.controller_q('stage');a,b=q.prepare();q.release(a,b)
+        self.assertTrue(self.f.state['draft']);self.assertEqual(self.f.state['target_commitish'],SOURCE)
+        q=self.controller_q('publish','99');a,b=q.prepare();q.release(a,b)
+        self.assertFalse(self.f.state['draft']);self.assertEqual(self.f.tag,SOURCE)
+    def test_actual_historical_pr_checkout_and_suite_fixture(self):
+        # Sanitized public evidence: selected literal checkout lines, exact UTC
+        # step metadata, exact run/suite/PR/Git-object fields from qualified PR120.
+        historical=[{"id":163626152345,"key":"strict","name":"accepted-baseline-38 native independent samples","steps":[{"name":"Run actions/checkout@v4","status":"completed","conclusion":"success","number":2,"started_at":"2026-12-30T22:50:00Z","completed_at":"2026-12-30T22:50:01Z"},{"name":"Run actions/checkout@v4","status":"completed","conclusion":"success","number":3,"started_at":"2026-12-30T22:50:01Z","completed_at":"2026-12-30T22:50:02Z"}],"log":"2026-12-30T22:50:00.2759754Z ##[group]Run actions/checkout@v4\n2026-12-30T22:50:00.5471268Z Syncing repository: mehrdadbahrainy/wallforge\n2026-12-30T22:50:00.5476760Z Working directory is '/home/runner/work/wallforge/wallforge/source'\n2026-12-30T22:50:00.7055530Z ##[group]Fetching the repository\n2026-12-30T22:50:00.7068545Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin 206caa9915580b950bff89d134f72b4c2f3197fc\n2026-12-30T22:50:01.1767427Z From https://github.com/mehrdadbahrainy/wallforge\n2026-12-30T22:50:01.1896874Z ##[group]Checking out the ref\n2026-12-30T22:50:01.1899711Z [command]/usr/bin/git checkout --progress --force 206caa9915580b950bff89d134f72b4c2f3197fc\n2026-12-30T22:50:01.2152403Z [command]/usr/bin/git log -1 --format=%H\n2026-12-30T22:50:01.2187327Z 206caa9915580b950bff89d134f72b4c2f3197fc\n2026-12-30T22:50:01.2574795Z ##[group]Run actions/checkout@v4\n2026-12-30T22:50:01.3523128Z Syncing repository: mehrdadbahrainy/wallforge\n2026-12-30T22:50:01.3527853Z Working directory is '/home/runner/work/wallforge/wallforge/diagnostic-source'\n2026-12-30T22:50:01.5073366Z ##[group]Fetching the repository\n2026-12-30T22:50:01.5084541Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +c4a011ccc1bd816c9dd30e09500cccbcf0f3568d:refs/remotes/pull/120/merge\n2026-12-30T22:50:02.1121338Z From https://github.com/mehrdadbahrainy/wallforge\n2026-12-30T22:50:02.1247128Z ##[group]Checking out the ref\n2026-12-30T22:50:02.1250090Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/120/merge\n2026-12-30T22:50:02.1647946Z [command]/usr/bin/git log -1 --format=%H\n2026-12-30T22:50:02.1685533Z c4a011ccc1bd816c9dd30e09500cccbcf0f3568d\n2026-12-30T22:50:02.1966111Z ##[group]Run actions/setup-dotnet@v4"},{"id":163626152871,"key":"strict","name":"pooled-response-candidate native independent samples","steps":[{"name":"Run actions/checkout@v4","status":"completed","conclusion":"success","number":2,"started_at":"2026-12-30T22:51:09Z","completed_at":"2026-12-30T22:51:10Z"},{"name":"Run actions/checkout@v4","status":"completed","conclusion":"success","number":3,"started_at":"2026-12-30T22:51:10Z","completed_at":"2026-12-30T22:51:11Z"}],"log":"2026-12-30T22:51:09.7942348Z ##[group]Run actions/checkout@v4\n2026-12-30T22:51:10.1530106Z Syncing repository: mehrdadbahrainy/wallforge\n2026-12-30T22:51:10.1532938Z Working directory is '/home/runner/work/wallforge/wallforge/source'\n2026-12-30T22:51:10.3727113Z ##[group]Fetching the repository\n2026-12-30T22:51:10.3736666Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin 84fd494218383884eb470bd6c50943ffd87d1e8f\n2026-12-30T22:51:10.8104438Z From https://github.com/mehrdadbahrainy/wallforge\n2026-12-30T22:51:10.8220628Z ##[group]Checking out the ref\n2026-12-30T22:51:10.8223618Z [command]/usr/bin/git checkout --progress --force 84fd494218383884eb470bd6c50943ffd87d1e8f\n2026-12-30T22:51:10.8555466Z [command]/usr/bin/git log -1 --format=%H\n2026-12-30T22:51:10.8584202Z 84fd494218383884eb470bd6c50943ffd87d1e8f\n2026-12-30T22:51:10.8904265Z ##[group]Run actions/checkout@v4\n2026-12-30T22:51:10.9641062Z Syncing repository: mehrdadbahrainy/wallforge\n2026-12-30T22:51:10.9657541Z Working directory is '/home/runner/work/wallforge/wallforge/diagnostic-source'\n2026-12-30T22:51:11.0869315Z ##[group]Fetching the repository\n2026-12-30T22:51:11.0878247Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +c4a011ccc1bd816c9dd30e09500cccbcf0f3568d:refs/remotes/pull/120/merge\n2026-12-30T22:51:11.5535768Z From https://github.com/mehrdadbahrainy/wallforge\n2026-12-30T22:51:11.5633243Z ##[group]Checking out the ref\n2026-12-30T22:51:11.5636528Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/120/merge\n2026-12-30T22:51:11.5942512Z [command]/usr/bin/git log -1 --format=%H\n2026-12-30T22:51:11.5971131Z c4a011ccc1bd816c9dd30e09500cccbcf0f3568d\n2026-12-30T22:51:11.6123327Z ##[group]Run actions/setup-dotnet@v4"},{"id":163626153042,"key":"strict","name":"jammy-candidate native independent samples","steps":[{"name":"Run actions/checkout@v4","status":"completed","conclusion":"success","number":2,"started_at":"2026-12-30T22:49:20Z","completed_at":"2026-12-30T22:49:21Z"},{"name":"Run actions/checkout@v4","status":"completed","conclusion":"success","number":3,"started_at":"2026-12-30T22:49:21Z","completed_at":"2026-12-30T22:49:22Z"}],"log":"2026-12-30T22:49:20.6799391Z ##[group]Run actions/checkout@v4\n2026-12-30T22:49:20.7720736Z Syncing repository: mehrdadbahrainy/wallforge\n2026-12-30T22:49:20.7797838Z Working directory is '/home/runner/work/wallforge/wallforge/source'\n2026-12-30T22:49:20.8433758Z ##[group]Fetching the repository\n2026-12-30T22:49:20.8439048Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin 84fd494218383884eb470bd6c50943ffd87d1e8f\n2026-12-30T22:49:21.4590183Z From https://github.com/mehrdadbahrainy/wallforge\n2026-12-30T22:49:21.4638774Z ##[group]Checking out the ref\n2026-12-30T22:49:21.4640692Z [command]/usr/bin/git checkout --progress --force 84fd494218383884eb470bd6c50943ffd87d1e8f\n2026-12-30T22:49:21.4832366Z [command]/usr/bin/git log -1 --format=%H\n2026-12-30T22:49:21.4845828Z 84fd494218383884eb470bd6c50943ffd87d1e8f\n2026-12-30T22:49:21.5070368Z ##[group]Run actions/checkout@v4\n2026-12-30T22:49:21.5604928Z Syncing repository: mehrdadbahrainy/wallforge\n2026-12-30T22:49:21.5621145Z Working directory is '/home/runner/work/wallforge/wallforge/diagnostic-source'\n2026-12-30T22:49:21.6260186Z ##[group]Fetching the repository\n2026-12-30T22:49:21.6265080Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +c4a011ccc1bd816c9dd30e09500cccbcf0f3568d:refs/remotes/pull/120/merge\n2026-12-30T22:49:22.1952904Z From https://github.com/mehrdadbahrainy/wallforge\n2026-12-30T22:49:22.2012833Z ##[group]Checking out the ref\n2026-12-30T22:49:22.2014213Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/120/merge\n2026-12-30T22:49:22.2210178Z [command]/usr/bin/git log -1 --format=%H\n2026-12-30T22:49:22.2222910Z c4a011ccc1bd816c9dd30e09500cccbcf0f3568d\n2026-12-30T22:49:22.2395109Z ##[group]Run actions/setup-dotnet@v4"},{"id":163626152716,"key":"apt","name":"package-engine","steps":[{"name":"Run actions/checkout@v4","status":"completed","conclusion":"success","number":2,"started_at":"2026-12-30T22:51:28Z","completed_at":"2026-12-30T22:51:30Z"}],"log":"2026-12-30T22:51:28.5537556Z ##[group]Run actions/checkout@v4\n2026-12-30T22:51:28.7529449Z Syncing repository: mehrdadbahrainy/wallforge\n2026-12-30T22:51:28.7532782Z Working directory is '/home/runner/work/wallforge/wallforge'\n2026-12-30T22:51:28.8797809Z ##[group]Fetching the repository\n2026-12-30T22:51:28.8806917Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +c4a011ccc1bd816c9dd30e09500cccbcf0f3568d:refs/remotes/pull/120/merge\n2026-12-30T22:51:30.0829569Z From https://github.com/mehrdadbahrainy/wallforge\n2026-12-30T22:51:30.0935675Z ##[group]Checking out the ref\n2026-12-30T22:51:30.0940006Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/120/merge\n2026-12-30T22:51:30.1272632Z [command]/usr/bin/git log -1 --format=%H\n2026-12-30T22:51:30.1303868Z c4a011ccc1bd816c9dd30e09500cccbcf0f3568d\n2026-12-30T22:51:30.3311756Z ##[group]Run set -euo pipefail"}]
+        source='ea507b3759ad1fd4d893611b9b33390392a0a7cc';head='84fd494218383884eb470bd6c50943ffd87d1e8f'
+        base='c608d994d68f6ef671e28299335dd77f8688076e';tree='271975d36dcb30e021edba6691cbf1d163018206'
+        synthetic='c4a011ccc1bd816c9dd30e09500cccbcf0f3568d';repo={'id':r.REPO_ID,'full_name':r.REPO,'private':False}
+        branch='fix/verified-release-raw-transport';created='2026-12-30T22:48:54Z'
+        q=self.q();q.source=source;q.i['pr']=120;q.source_commit={'tree':{'sha':tree}}
+        q.qualification_pr=dict(number=120,merged=True,state='closed',created_at='2026-12-30T22:47:37Z',
+            merged_at='2026-12-31T00:16:10Z',merge_commit_sha=source,
+            base=dict(ref='main',sha=base,repo=repo),head=dict(ref=branch,sha=head,repo=repo))
+        def actual_api(path):
+            if path==f'repos/{r.REPO}/commits/{head}/pulls?per_page=2&page=1':return [copy.deepcopy(q.qualification_pr)]
+            if path==f'repos/{r.REPO}/commits/{head}/pulls?per_page=2&page=2':return []
+            if path==f'repos/{r.REPO}/git/commits/{synthetic}':return dict(sha=synthetic,parents=[{'sha':base},{'sha':head}],tree={'sha':tree},author={'date':'2026-12-30T22:48:53Z'})
+            raise AssertionError(path)
+        self.f.api=actual_api
+        intervals=[('22:49:57','23:09:34'),('22:51:08','23:07:56'),('22:49:18','23:03:02'),('22:51:26','22:52:35')]
+        for data,(start,finish) in zip(historical,intervals):
+            self.f.job_logs[data['id']]=data['log']
+            q.actual_jobs.setdefault(data['key'],{})[data['id']]=dict(jobId=data['id'],jobName=data['name'],attempt=1,steps=data['steps'],
+                startedAt=f'2026-12-30T{start}Z',completedAt=f'2026-12-30T{finish}Z')
+        for key,rid,sid,wid,finish in [
+                ('strict',52856251768,142958282592,470630165,'2026-12-30T23:09:34Z'),
+                ('apt',52856251807,142958282693,470619945,'2026-12-30T22:52:35Z')]:
+            run=dict(id=rid,repository=repo,head_repository=repo,head_branch=branch,head_sha=head,created_at=created,
+                     run_started_at=created,updated_at=finish,run_attempt=1,workflow_id=wid,check_suite_id=sid,pull_requests=[],conclusion='success')
+            self.f.suites[sid]=dict(id=sid,repository=repo,head_branch=branch,head_sha=head,after=head,created_at=created,
+                     updated_at=finish,app=dict(id=15368,slug='github-actions'),status='completed',conclusion='success',pull_requests=[])
+            q.attempt_details=[copy.deepcopy(run)]
+            evidence=q.alternate_pr_association(key,run,head,base)
+            self.assertEqual(evidence['syntheticMerge'],synthetic);self.assertEqual(evidence['suite'],sid)
+            self.assertEqual(len(evidence['producers']),3 if key=='strict' else 1)
     def test_association_only_controller_unchanged_workflow_bytes(self):
         self.f.install_association_controller();q=self.controller_q();a,b=q.prepare();q.release(a,b)
         ci=json.loads(a['CI-GATES.json'].read_text());proof=ci['releaseController']
@@ -282,6 +327,7 @@ class Contract(unittest.TestCase):
             ('wrong commit PR base',lambda f:f.commit_links[1][0]['base'].update(sha='0'*40)),
             ('wrong PR base',lambda f:f.pr['base'].update(sha='0'*40)),
             ('fork run',lambda f:f.runs[7].update(repository={'id':999,'full_name':'fork/repo'})),
+            ('private suite',lambda f:f.suites[107]['repository'].update(private=True)),
             ('wrong suite app',lambda f:f.suites[107]['app'].update(id=999)),
             ('contradictory suite',lambda f:f.suites[107].update(pull_requests=[{'number':999}])),
             ('null suite association',lambda f:f.suites[107].update(pull_requests=None)),
@@ -447,6 +493,28 @@ class RawTransport(unittest.TestCase):
         return response
     def redirect(self,url,status=302):
         return urllib.error.HTTPError('https://api.github.com/fixed',status,'redirect',{'Location':url},io.BytesIO())
+    def test_public_check_suite_exact_anonymous_bounded_endpoint(self):
+        with mock.patch.object(r.urllib.request,'build_opener') as builder,mock.patch.dict(os.environ,{'GH_TOKEN':'test-only'}):
+            opener=builder.return_value;data=b'{"id":123}'
+            opener.open.side_effect=[self.response(data,len(data))]
+            self.assertEqual(r.GitHub().public_check_suite(123),{'id':123})
+            request=opener.open.call_args.args[0]
+            self.assertEqual(request.full_url,f'https://api.github.com/repos/{r.REPO}/check-suites/123')
+            self.assertIsNone(request.get_header('Authorization'));self.assertIsNone(request.get_header('Cookie'))
+            self.assertEqual(request.get_method(),'GET');self.assertIsInstance(builder.call_args.args[0],r.NoRedirect)
+            for x in (True,0,'123','123?x=1',10**19):
+                with self.assertRaises(r.Refused):r.GitHub().public_check_suite(x)
+            self.assertEqual(opener.open.call_count,1)
+            for response in (self.response(b'[]'),self.response(b'not-json'),self.response(data,len(data)+1),self.response(data,262145),
+                             self.response(b'x'*262145),self.response(data,encoding='gzip'),self.response(data,status=206),
+                             self.redirect('https://api.github.com/other'),self.redirect('https://evil.example/')):
+                opener.open.reset_mock();opener.open.side_effect=[response]
+                with self.assertRaises(r.Refused):r.GitHub().public_check_suite(123)
+                self.assertEqual(opener.open.call_count,1)
+            def delayed(*_,**__):time.sleep(10)
+            opener.open.side_effect=delayed
+            with mock.patch.object(r,'BINARY_TIMEOUT_SECONDS',0.15):
+                with self.assertRaisesRegex(r.Refused,'deadline'):r.GitHub().public_check_suite(123)
     def test_binary_redirect_never_forwards_auth_and_keeps_escape_bytes(self):
         data=bytes([80,75,27,93,0,194,133,255]);path=f'repos/{r.REPO}/actions/artifacts/123/zip'
         with tempfile.TemporaryDirectory() as td, mock.patch.object(r.urllib.request,'build_opener') as builder, mock.patch.dict(os.environ,{'GH_TOKEN':'test-only'}):
