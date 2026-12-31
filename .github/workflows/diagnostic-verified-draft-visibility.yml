@@ -1,0 +1,65 @@
+name: Diagnostic exact draft visibility (GET only)
+on:
+  push:
+    branches: ['diagnostic/verified-draft-visibility-20261231']
+permissions: {}
+jobs:
+  diagnose:
+    if: github.repository == 'mehrdadbahrainy/wallforge' && github.ref == 'refs/heads/diagnostic/verified-draft-visibility-20261231'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+      pull-requests: read
+    steps:
+      - name: GET-only exact stage-context draft visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, re, subprocess
+          prefix='repos/mehrdadbahrainy/wallforge'
+          tag='v0.4.0';rid=505506717
+          target='ea507b3759ad1fd4d893611b9b33390392a0a7cc'
+          controller='342a1735bdc3a1acc34bd6ee2e4f7cbe0ee5077d'
+          notes='7bc426fabf7f81445a59ef7fb0065e373308aad1'
+          def get(path,*flags):
+              try:
+                  p=subprocess.run(['gh','api',*flags,'--method','GET',prefix+path],
+                                   stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60)
+                  if p.returncode:
+                      m=re.search(rb'HTTP ([1-5][0-9][0-9])',p.stderr)
+                      return (int(m[1]) if m else None),None
+                  if len(p.stdout)>4*1024*1024:return None,None
+                  return 200,json.loads(p.stdout)
+              except Exception:return None,None
+          list_status,pages=get('/releases?per_page=100','--paginate','--slurp')
+          valid=isinstance(pages,list) and all(isinstance(page,list) and all(isinstance(x,dict) for x in page) for page in pages)
+          matches=[x for page in pages for x in page if x.get('tag_name')==tag] if valid else []
+          ids=[x.get('id') for x in matches if type(x.get('id')) is int]
+          status,direct=get('/releases/'+str(rid))
+          blob_status,blob=get('/git/blobs/'+notes)
+          ref_status,ref=get('/git/ref/heads/main')
+          tag_status,_=get('/git/ref/tags/'+tag)
+          tag_release_status,_=get('/releases/tags/'+tag)
+          try:
+              body=base64.b64decode(blob['content']).decode() if blob_status==200 and blob.get('sha')==notes else None
+          except Exception:body=None
+          valid_direct=isinstance(direct,dict)
+          fields=dict(id_match=valid_direct and direct.get('id')==rid,
+                      tag_match=valid_direct and direct.get('tag_name')==tag,
+                      target_match=valid_direct and direct.get('target_commitish')==target,
+                      title_match=valid_direct and direct.get('name')=='WallForge '+tag,
+                      draft=valid_direct and direct.get('draft') is True,
+                      prerelease_false=valid_direct and direct.get('prerelease') is False,
+                      unpublished=valid_direct and direct.get('published_at') is None,
+                      body_match=valid_direct and body is not None and direct.get('body')==body,
+                      assets_count=len(direct['assets']) if valid_direct and isinstance(direct.get('assets'),list) else None)
+          print(json.dumps(dict(list_status=list_status,list_valid=valid,list_match_count=len(matches),matching_ids=ids,
+                                direct_status=status,expected_release_id=rid,**fields,notes_blob_status=blob_status,
+                                main_match=ref_status==200 and isinstance(ref,dict) and ref.get('object',{}).get('type')=='commit'
+                                and ref.get('object',{}).get('sha')==controller,tag_ref_status=tag_status,
+                                release_by_tag_status=tag_release_status)))
+          PY
