@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/agent-response-allocation-profile.yml'
       - 'tests/diagnostics/agent-response-native-profile.py'
+      - 'ops/release/verified_release.py'
       - 'src/WallForge.Api/SafeApplyClient.cs'
       - 'src/WallForge.Api/Identity.cs'
       - 'src/WallForge.Api/LocalAccounts.cs'

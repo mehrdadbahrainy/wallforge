@@ -4,10 +4,16 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
+import sys
+import signal
+import time
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
+import urllib.error
 import zipfile
 
 spec=importlib.util.spec_from_file_location('release',pathlib.Path(__file__).parents[2]/'ops/release/verified_release.py');r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
@@ -99,7 +105,7 @@ class Fake:
         raise AssertionError(path)
     def get_optional(self,path):return {'object':{'sha':self.tag,'type':'commit'}} if self.tag else None
     def pages(self,path):return [copy.deepcopy(self.state)] if self.state else []
-    def binary(self,path,out,asset=False):out.write_bytes(self.download[path])
+    def binary(self,path,out,size,asset=False):out.write_bytes(self.download[path])
     def attestation(self,path,source):r.require(self.attest_ok and source==SOURCE,'bad attestation')
     def logs(self,id):return self.log
     def upload(self,id,name,p):
@@ -273,3 +279,103 @@ class Contract(unittest.TestCase):
     def test_cgroup_exception_requires_explicit_opt_in(self):
         j=next(x for x in self.f.jobs[6] if x['name']=='validate');j['conclusion']='failure';j['steps']=[{'name':r.CGROUP_STEPS['validate'],'conclusion':'failure'}];self.f.runs[6]['conclusion']='failure';self.f.log='##[endgroup]\n'+r.CGROUP+'\n       dmesg(1) may have more information after failed mount system call.\nexited  32\n##[error]Process completed with exit code 1.'
         self.refuse(self.q());self.q(allow_hosted_cgroup_blocker=True).prepare();self.assertFalse(self.f.mutations)
+
+
+class RawTransport(unittest.TestCase):
+    def test_numeric_log_only_uses_flag_and_never_renders_bytes(self):
+        hostile=b'\x1b]0;hostile\x07\xc2\x85'
+        with mock.patch.object(r,'bounded_log_command',return_value=hostile) as call:
+            with mock.patch.dict(os.environ,{'GH_DEBUG':'api','DEBUG':'yes','GH_FORCE_TTY':'1','GH_TOKEN':'test-only'}):
+                self.assertEqual(r.GitHub().logs(123),hostile.decode())
+            argv,env=call.call_args.args
+            self.assertEqual(argv,['gh','api','--allow-escape-sequences',f'repos/{r.REPO}/actions/jobs/123/logs'])
+            self.assertEqual(env['GH_TOKEN'],'test-only')
+            self.assertTrue(all(k not in env for k in ('GH_DEBUG','DEBUG','GH_FORCE_TTY')))
+            for bad in (True,0,-1,'123','123/logs',10**19):
+                with self.assertRaises(r.Refused):r.GitHub().logs(bad)
+            self.assertEqual(call.call_count,1)
+    def test_bounded_subprocess_raw_success_and_sanitized_failure(self):
+        env=os.environ.copy()
+        raw=r.bounded_log_command([sys.executable,'-c','import sys; sys.stdout.buffer.write(bytes([27,93,0,194,133])); sys.stderr.write("not rendered")'],env)
+        self.assertEqual(raw,bytes([27,93,0,194,133]))
+        for argv in ([sys.executable,'-c','import sys; sys.stderr.write("SECRET_ESCAPE"); sys.exit(7)'],
+                     ['/nonexistent-wallforge-test-cli']):
+            with self.assertRaises(r.Refused) as exc:r.bounded_log_command(argv,env)
+            self.assertNotIn('SECRET_ESCAPE',str(exc.exception))
+        for name,stream in (('MAX_LOG_BYTES','stdout'),('MAX_STDERR_BYTES','stderr')):
+            with mock.patch.object(r,name,8):
+                with self.assertRaisesRegex(r.Refused,'byte limit'):
+                    r.bounded_log_command([sys.executable,'-c',f'import sys; sys.{stream}.write("X"*4096)'],env)
+        with mock.patch.object(r,'LOG_TIMEOUT_SECONDS',0.15):
+            with self.assertRaisesRegex(r.Refused,'deadline'):
+                r.bounded_log_command([sys.executable,'-c','import time; time.sleep(20)'],env)
+    def test_cgroup_marker_is_literal_lf_record_not_terminal_control(self):
+        good='##[endgroup]\n'+r.CGROUP+'\n       dmesg(1) may have more information after failed mount system call.\nexited  32\n##[error]Process completed with exit code 1.'
+        self.assertTrue(r.cgroup_preapp(good,'validate'))
+        self.assertTrue(r.cgroup_preapp(good.replace('\n','\r\n'),'validate'))
+        self.assertTrue(r.cgroup_preapp('\x1b[31mnormal build message\x1b[0m\n'+good,'validate'))
+        for control in ('\x1b','\x9b','\x85','\x0b','\x0c','\u2028','\u2029'):
+            self.assertFalse(r.cgroup_preapp(good.replace('##[endgroup]\n','##[endgroup]'+control),'validate'))
+            self.assertFalse(r.cgroup_preapp(good.replace(r.CGROUP,control+r.CGROUP),'validate'))
+        self.assertFalse(r.cgroup_preapp(good.replace('exited  32','\x1b[31mexited  32\x1b[0m'),'validate'))
+    def response(self,data,length=None,encoding=None,status=200):
+        response=io.BytesIO(data);response.status=status;response.headers={}
+        if length is not None:response.headers['Content-Length']=str(length)
+        if encoding is not None:response.headers['Content-Encoding']=encoding
+        return response
+    def redirect(self,url,status=302):
+        return urllib.error.HTTPError('https://api.github.com/fixed',status,'redirect',{'Location':url},io.BytesIO())
+    def test_binary_redirect_never_forwards_auth_and_keeps_escape_bytes(self):
+        data=bytes([80,75,27,93,0,194,133,255]);path=f'repos/{r.REPO}/actions/artifacts/123/zip'
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(r.urllib.request,'build_opener') as builder, mock.patch.dict(os.environ,{'GH_TOKEN':'test-only'}):
+            out=pathlib.Path(td)/'bytes';opener=builder.return_value
+            opener.open.side_effect=[self.redirect('https://productionresultssa0.blob.core.windows.net/artifact?sig=test-only'),self.response(data,len(data))]
+            r.GitHub().binary(path,out,len(data))
+            self.assertEqual(out.read_bytes(),data)
+            first,second=[x.args[0] for x in opener.open.call_args_list]
+            self.assertEqual(first.full_url,'https://api.github.com/'+path)
+            self.assertEqual(first.get_header('Authorization'),'Bearer test-only')
+            self.assertIsNone(second.get_header('Authorization'));self.assertIsNone(second.get_header('Cookie'));self.assertIsNone(second.get_header('Referer'))
+            self.assertEqual(second.full_url,'https://productionresultssa0.blob.core.windows.net/artifact?sig=test-only')
+            opener.open.reset_mock();opener.open.side_effect=[self.response(data,len(data))]
+            r.GitHub().binary(f'repos/{r.REPO}/releases/assets/456',out,len(data),asset=True)
+            self.assertEqual(out.read_bytes(),data)
+            self.assertEqual(opener.open.call_args.args[0].get_header('Accept'),'application/octet-stream')
+    def test_binary_rejects_bad_endpoint_redirect_length_or_response(self):
+        path=f'repos/{r.REPO}/actions/artifacts/123/zip'
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(r.urllib.request,'build_opener') as builder, mock.patch.dict(os.environ,{'GH_TOKEN':'test-only'}):
+            out=pathlib.Path(td)/'bytes';opener=builder.return_value
+            for bad,size in ((path+'?evil=1',1),(path,0),(path,r.MAX_PACKAGE+1),('repos/other/repo/actions/artifacts/123/zip',1)):
+                with self.assertRaises(r.Refused):r.GitHub().binary(bad,out,size)
+            self.assertEqual(opener.open.call_count,0)
+            for url in ('http://release-assets.githubusercontent.com/a','https://evil.test/a','https://arbitraryaccount.blob.core.windows.net/a','https://release-assets.githubusercontent.com.evil.test/a','https://user:secret@release-assets.githubusercontent.com/a','https://release-assets.githubusercontent.com:444/a'):
+                opener.open.reset_mock();opener.open.side_effect=[self.redirect(url)]
+                with self.assertRaises(r.Refused) as exc:r.GitHub().binary(path,out,1)
+                self.assertNotIn(url,str(exc.exception));self.assertEqual(opener.open.call_count,1)
+            for response in (self.response(b'x',2),self.response(b'xy'),self.response(b'',1),self.response(b'x',1,'gzip'),self.response(b'x',1,status=206)):
+                opener.open.side_effect=[response]
+                with self.assertRaises(r.Refused):r.GitHub().binary(path,out,1)
+            opener.open.side_effect=[self.redirect('https://release-assets.githubusercontent.com/a?sig=secret'),self.redirect('https://objects.githubusercontent.com/b?sig=secret')]
+            with self.assertRaises(r.Refused) as exc:r.GitHub().binary(path,out,1)
+            self.assertNotIn('secret',str(exc.exception))
+
+    def test_binary_hard_deadline_interrupts_headers_body_and_final_eof(self):
+        class SlowResponse(io.BytesIO):
+            def __init__(self,slow_at):
+                super().__init__(b'x');self.status=200;self.headers={};self.calls=0;self.slow_at=slow_at
+            def read(self,size=-1):
+                self.calls+=1
+                if self.calls==self.slow_at:time.sleep(10)
+                return super().read(size)
+        path=f'repos/{r.REPO}/actions/artifacts/123/zip'
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(r.urllib.request,'build_opener') as builder, mock.patch.dict(os.environ,{'GH_TOKEN':'test-only'}), mock.patch.object(r,'BINARY_TIMEOUT_SECONDS',0.15):
+            out=pathlib.Path(td)/'bytes';opener=builder.return_value
+            old=signal.getsignal(signal.SIGALRM)
+            def slow_headers(*args,**kwargs):time.sleep(10)
+            for effect in (slow_headers,[SlowResponse(1)],[SlowResponse(2)]):
+                opener.open.side_effect=effect;start=time.monotonic()
+                with self.assertRaisesRegex(r.Refused,'deadline'):
+                    r.GitHub().binary(path,out,1)
+                self.assertLess(time.monotonic()-start,3)
+                self.assertEqual(signal.getitimer(signal.ITIMER_REAL),(0.0,0.0))
+                self.assertEqual(signal.getsignal(signal.SIGALRM),old)

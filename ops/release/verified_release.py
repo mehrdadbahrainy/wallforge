@@ -1,14 +1,20 @@
 """Fail-closed GitHub Actions-only release of previously qualified exact main bytes."""
 import base64
+import contextlib
 import datetime
 import hashlib
+import http.client
 import json
 import os
 import pathlib
 import re
+import selectors
+import signal
 import subprocess
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -32,6 +38,10 @@ CGROUP_STEPS = {'validate':'Validate actual systemd service inventory in private
 MAX_PACKAGE = 512 * 1024 * 1024
 MAX_EVIDENCE = 32 * 1024 * 1024
 MAX_ATTEMPTS = 8
+MAX_LOG_BYTES = 8 * 1024 * 1024
+MAX_STDERR_BYTES = 64 * 1024
+LOG_TIMEOUT_SECONDS = 60
+BINARY_TIMEOUT_SECONDS = 180
 MAX_TOTAL_ARTIFACT_BYTES = MAX_PACKAGE + 128 * 1024 * 1024
 ARTIFACT_PRODUCERS = {
     'wallforge-candidate-unpublished': 'package',
@@ -102,7 +112,7 @@ def require(value, message):
 def cgroup_preapp(logs,name):
     # Logs contain echoed shell script before the endgroup marker. Only actual
     # output between the nearest such marker and terminal error is admissible.
-    lines=[re.sub(r'^\d{4}-\d{2}-\d{2}T[^ ]+Z ', '', line) for line in logs.splitlines()]
+    lines=[re.sub(r'^\d{4}-\d{2}-\d{2}T[^ ]+Z ', '', line) for line in (line.removesuffix('\r') for line in logs.split('\n'))]
     hits=[i for i,line in enumerate(lines) if line==CGROUP]
     if len(hits)!=1:return False
     i=hits[0]; starts=[n for n in range(i) if lines[n]=='##[endgroup]'];ends=[n for n in range(i+1,len(lines)) if lines[n]=='##[error]Process completed with exit code 1.']
@@ -155,6 +165,54 @@ def parse_input(raw):
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl): return None
 
+def bounded_log_command(argv,env):
+    # Hosted Linux runner only. Read both pipes concurrently under byte and
+    # monotonic wall-time limits; error text is deliberately not surfaced.
+    deadline=time.monotonic()+LOG_TIMEOUT_SECONDS
+    streams={}
+    try:
+        with subprocess.Popen(argv,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env) as process:
+            try:
+                with selectors.DefaultSelector() as selector:
+                    for stream,limit in ((process.stdout,MAX_LOG_BYTES),(process.stderr,MAX_STDERR_BYTES)):
+                        streams[stream]=(bytearray(),limit)
+                        selector.register(stream,selectors.EVENT_READ)
+                    while selector.get_map():
+                        remaining=deadline-time.monotonic()
+                        require(remaining>0,'log transport deadline exceeded')
+                        ready=selector.select(remaining)
+                        require(bool(ready),'log transport deadline exceeded')
+                        for key,_ in ready:
+                            stream=key.fileobj;data=os.read(stream.fileno(),65536)
+                            if not data:
+                                selector.unregister(stream);continue
+                            buf,limit=streams[stream]
+                            require(len(buf)+len(data)<=limit,'log transport byte limit exceeded')
+                            buf.extend(data)
+                require(process.wait(timeout=max(0.001,deadline-time.monotonic()))==0,'log transport failed')
+                return bytes(streams[process.stdout][0])
+            finally:
+                if process.poll() is None:process.kill()
+    except (OSError,subprocess.SubprocessError):
+        raise Refused('log transport failed') from None
+
+
+@contextlib.contextmanager
+def hard_binary_deadline():
+    # The verifier runs in the main thread of a hosted Linux Actions job.
+    # An independent timer interrupts even continuous trickling headers/body
+    # and final EOF reads, which socket inactivity timeouts alone cannot bound.
+    require(signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),'binary deadline timer already active')
+    def expired(_signum,_frame):raise Refused('binary download deadline exceeded')
+    previous=signal.signal(signal.SIGALRM,expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL,BINARY_TIMEOUT_SECONDS)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL,0)
+        signal.signal(signal.SIGALRM,previous)
+
+
 class GitHub:
     def gh(self,*args,**kw): return subprocess.run(['gh',*args],check=True,**kw)
     def api(self,path,payload=None,method='GET'):
@@ -170,11 +228,64 @@ class GitHub:
         if r.returncode:
             require(b'HTTP 404' in r.stderr,'unexpected lookup failure');return None
         return json.loads(r.stdout)
-    def binary(self,path,out,asset=False):
-        args=['api',path]+(['-H','Accept: application/octet-stream'] if asset else [])
-        with out.open('wb') as f:self.gh(*args,stdout=f)
+    def binary(self,path,out,size,asset=False):
+        # Raw ZIP/release bytes are not terminal output. Avoid the CLI's terminal
+        # escape filter, and never send our API credential to the signed CDN URL.
+        expected = (rf'repos/{REPO}/releases/assets/[1-9][0-9]{{0,18}}' if asset else
+                    rf'repos/{REPO}/actions/artifacts/[1-9][0-9]{{0,18}}/zip')
+        require(isinstance(path,str) and re.fullmatch(expected,path) and type(size) is int and
+                0<size<=MAX_PACKAGE,'invalid fixed binary endpoint/size')
+        opener=urllib.request.build_opener(NoRedirect())
+        request=urllib.request.Request('https://api.github.com/'+path,headers={
+            'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/octet-stream',
+            'X-GitHub-Api-Version':'2022-11-28','User-Agent':'WallForge release verification'})
+        deadline=time.monotonic()+BINARY_TIMEOUT_SECONDS
+        with hard_binary_deadline():
+            try:
+                try:response=opener.open(request,timeout=30)
+                except urllib.error.HTTPError as error:
+                    with error:
+                        require(error.code==302,'binary API response refused')
+                        location=error.headers.get('Location')
+                        require(isinstance(location,str) and 0<len(location)<=8192,'invalid signed binary redirect')
+                        target=urllib.parse.urlsplit(location)
+                        host=target.hostname or ''
+                        require(target.scheme=='https' and target.username is None and target.password is None and
+                                target.port in (None,443) and not target.fragment and
+                                (host in ('release-assets.githubusercontent.com','objects.githubusercontent.com') or
+                                 re.fullmatch(r'productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net',host)),
+                                'untrusted signed binary redirect host')
+                    # The signed URL is used once, WITHOUT Authorization, cookies,
+                    # Referer, or automatic redirects; never log it or raw response.
+                    response=opener.open(urllib.request.Request(location,headers={
+                        'Accept':'application/octet-stream','User-Agent':'WallForge release verification'}),timeout=30)
+                with response:
+                    require(response.status==200,'binary download response refused')
+                    length=response.headers.get('Content-Length')
+                    require(length is None or (re.fullmatch(r'[0-9]{1,12}',length) and int(length)==size),'binary length mismatch')
+                    require(response.headers.get('Content-Encoding') in (None,'identity'),'unexpected binary encoding')
+                    with out.open('wb') as f:
+                        remaining=size
+                        while remaining:
+                            require(time.monotonic()<=deadline,'binary download deadline exceeded')
+                            chunk=response.read(min(remaining,65536))
+                            require(0<len(chunk)<=remaining,'truncated/invalid binary download')
+                            f.write(chunk);remaining-=len(chunk)
+                        require(time.monotonic()<=deadline,'binary download deadline exceeded')
+                        extra=response.read(1)
+                        require(time.monotonic()<=deadline,'binary download deadline exceeded')
+                        require(not extra,'oversize binary download')
+            except Refused as error:
+                raise Refused(str(error)) from None
+            except (urllib.error.URLError,OSError,ValueError,TypeError,http.client.HTTPException):
+                raise Refused('binary transport failed') from None
     def logs(self,job):
-        return self.gh('api',f'repos/{REPO}/actions/jobs/{job}/logs',stdout=subprocess.PIPE).stdout.decode(errors='replace')
+        require(type(job) is int and 0<job<10**19,'invalid numeric log job')
+        # The flag is permitted only here: raw bytes are bounded into memory,
+        # stderr is independently bounded/discarded, and neither is rendered.
+        env={k:v for k,v in os.environ.items() if k not in ('GH_DEBUG','DEBUG','GH_FORCE_TTY')}
+        raw=bounded_log_command(['gh','api','--allow-escape-sequences',f'repos/{REPO}/actions/jobs/{job}/logs'],env)
+        return raw.decode('utf-8',errors='replace')
     def upload(self,id,name,p):
         require(type(id) is int and id>0 and p.name==name,'invalid numeric draft upload')
         url=f'https://uploads.github.com/repos/{REPO}/releases/{id}/assets?'+urllib.parse.urlencode({'name':name})
@@ -366,7 +477,7 @@ class Qualification:
         # archives. Never extract failed evidence or substitute it for successful qualification.
         for proof in self.artifact_proofs:
             aid=proof['id'];p=self.work/f'artifact-{aid}.zip'
-            self.c.binary(f'repos/{REPO}/actions/artifacts/{aid}/zip',p)
+            self.c.binary(f'repos/{REPO}/actions/artifacts/{aid}/zip',p,proof['sizeBytes'])
             require(p.stat().st_size==proof['sizeBytes'] and hashfile(p)==proof['zipSha256'],'downloaded artifact differs: '+proof['name'])
             proof['selectedForRelease']=self.selected_artifacts.get(proof['name']) is proof;proof.setdefault('currentSuccessfulEvidence',False)
 
@@ -427,7 +538,7 @@ class Qualification:
         names=[a['name'] for a in r['assets']];require(len(set(names))==len(names) and set(names)<=set(assets),'duplicate/unknown asset')
         if complete:require(set(names)==set(assets),'incomplete draft')
         for a in r['assets']:
-            p=assets[a['name']];require(a['state']=='uploaded' and a['size']==p.stat().st_size and a.get('digest')=='sha256:'+hashfile(p),'asset not exact/settled');dest=self.work/f'download-{a["id"]}';self.c.binary(f'repos/{REPO}/releases/assets/{a["id"]}',dest,asset=True);require(hashfile(dest)==hashfile(p),'downloaded asset mismatch')
+            p=assets[a['name']];require(a['state']=='uploaded' and a['size']==p.stat().st_size and a.get('digest')=='sha256:'+hashfile(p),'asset not exact/settled');dest=self.work/f'download-{a["id"]}';self.c.binary(f'repos/{REPO}/releases/assets/{a["id"]}',dest,a['size'],asset=True);require(hashfile(dest)==hashfile(p),'downloaded asset mismatch')
         return set(names)
     def release(self,assets,body):
         self.main();mode=self.i['mode'];id=self.i['release_id'];matches=self.releases();tag=self.tag_ref()
