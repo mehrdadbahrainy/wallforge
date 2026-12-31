@@ -61,6 +61,7 @@ CONTROLLER_PATHS = frozenset({
     'docs/VERIFIED_RELEASE_PIPELINE.md','.github/workflows/verified-release.yml',
     '.github/workflows/release-contract.yml',
 })
+ASSOCIATION_CONTROLLER_PATHS = CONTROLLER_PATHS - {'.github/workflows/verified-release.yml','.github/workflows/release-contract.yml'}
 VERIFIED_INPUT_OLD = """      source:
         description: Exact current main merge commit SHA
         required: true
@@ -127,6 +128,67 @@ def timestamp(value):
     try:datetime.datetime.strptime(value,'%Y-%m-%dT%H:%M:%SZ')
     except ValueError:raise Refused('invalid GitHub UTC timestamp')
     return value
+
+def checkout_merge_proof(logs,key,pr,steps,job_name,head):
+    # Only the trusted checkout action STEP, before product code starts, can
+    # supply evidence. The strict gate's first checkout is the matrix source;
+    # its second is diagnostic-source; APT has just one checkout.
+    expected=2 if key=='strict' else 1
+    checkout=[s for s in steps if s.get('name')=='Run actions/checkout@v4']
+    require(len(checkout)==expected and [s.get('number') for s in checkout]==list(range(2,2+expected))
+            and all(s.get('status')=='completed' and s.get('conclusion')=='success' for s in checkout),
+            'missing/failed exact checkout steps')
+    step=checkout[-1];begin=timestamp(step.get('started_at'));end=timestamp(step.get('completed_at'))
+    require(begin<=end,'invalid checkout step interval')
+    rows=[]
+    for line in logs.split('\n'):
+        m=re.fullmatch(r'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z (.*)',line.removesuffix('\r'))
+        if m:rows.append((m[1]+'Z',m[2]))
+    runs=[i for i,(_,line) in enumerate(rows) if line.startswith('##[group]Run ')]
+    starts=[i for i in runs if rows[i][1]=='##[group]Run actions/checkout@v4']
+    require(len(starts)==expected and runs[:expected]==starts,'unexpected checkout log grouping')
+    if key=='strict':
+        first=rows[starts[0]:starts[1]]
+        primary=[line for _,line in first]
+        wanted='206caa9915580b950bff89d134f72b4c2f3197fc' if job_name=='accepted-baseline-38 native independent samples' else head
+        required=['Syncing repository: '+REPO,"Working directory is '/home/runner/work/wallforge/wallforge/source'",
+                  '[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin '+wanted,
+                  '[command]/usr/bin/git checkout --progress --force '+wanted,
+                  '[command]/usr/bin/git log -1 --format=%H',wanted]
+        require(all(primary.count(x)==1 for x in required),'strict matrix source checkout differs')
+        positions=[primary.index(x) for x in required]
+        require(positions==sorted(positions) and positions[-1]==positions[-2]+1
+                and all(timestamp(checkout[0].get('started_at'))<=first[i][0]<=timestamp(checkout[0].get('completed_at')) for i in positions),
+                'strict matrix source checkout interval/order differs')
+    lo=starts[-1];hi=next((i for i in runs if i>lo),len(rows))
+    group=rows[lo:hi];lines=[line for _,line in group]
+    target=f'refs/remotes/pull/{pr}/merge'
+    expected_dir='/home/runner/work/wallforge/wallforge'+('/diagnostic-source' if key=='strict' else '')
+    fetch=r'\[command\]/usr/bin/git -c protocol\.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin \+([0-9a-f]{40}):'+re.escape(target)
+    fs=[(i,re.fullmatch(fetch,line)) for i,line in enumerate(lines) if line.startswith('[command]/usr/bin/git -c protocol.version=2 fetch ')]
+    cs=[i for i,line in enumerate(lines) if line.startswith('[command]/usr/bin/git checkout ')]
+    ls=[i for i,line in enumerate(lines) if line=='[command]/usr/bin/git log -1 --format=%H']
+    require(len(fs)==len(cs)==len(ls)==1 and fs[0][1] is not None
+            and lines[cs[0]]=='[command]/usr/bin/git checkout --progress --force '+target,
+            'missing/ambiguous checkout merge commands')
+    fi,m=fs[0];ci=cs[0];li=ls[0];sha=m[1]
+    require(fi<ci<li and li+1<len(lines) and lines[li+1]==sha,'checkout merge SHA/order mismatch')
+    marker=['Syncing repository: '+REPO,"Working directory is '"+expected_dir+"'",
+            '##[group]Fetching the repository','From https://github.com/'+REPO,
+            '##[group]Checking out the ref']
+    require(all(lines.count(x)==1 for x in marker),'checkout repo/path/group evidence missing')
+    mi=[lines.index(x) for x in marker]
+    require(0<mi[0]<mi[1]<mi[2]<fi<mi[3]<mi[4]<ci<li,'checkout markers out of order')
+    anchors=[0,*mi,fi,ci,li,li+1]
+    require(all(begin<=group[i][0]<=end for i in anchors)
+            and [group[i][0] for i in sorted(anchors)]==sorted(group[i][0] for i in anchors),
+            'checkout evidence outside actual step interval')
+    # No later or earlier fake/repeated PR-merge fetch/checkout command is
+    # acceptable, even if the primary trusted section was otherwise valid.
+    suspicious=[i for i,(_,line) in enumerate(rows) if line.startswith('[command]/usr/bin/git ')
+                and 'refs/remotes/pull/' in line and (' fetch ' in line or ' checkout ' in line)]
+    require(suspicious==[lo+fi,lo+ci],'conflicting checkout merge anchors')
+    return sha
 
 def numbered_page(page,key):
     require(isinstance(page,dict) and isinstance(page.get(key),list) and type(page.get('total_count')) is int
@@ -340,20 +402,24 @@ class Qualification:
         before=self.leaf_tree(source['tree']['sha']);after=self.leaf_tree(controller['tree']['sha'])
         require(set(before)==set(after),'controller added/deleted/renamed leaf path')
         changed={p for p in before if before[p]!=after[p]}
-        require(changed==CONTROLLER_PATHS,'controller changed unexpected or missing path')
+        require(changed in (CONTROLLER_PATHS,ASSOCIATION_CONTROLLER_PATHS),'controller changed unexpected or missing path')
+        association_only=changed==ASSOCIATION_CONTROLLER_PATHS
         for path in changed:
             require(before[path][:2]==after[path][:2]==('100644','blob') and before[path][2]!=after[path][2],'controller changed path mode/type or not bytes')
         for path,old,new in (('.github/workflows/verified-release.yml',VERIFIED_INPUT_OLD,VERIFIED_INPUT_NEW),
                              ('.github/workflows/release-contract.yml',CONTRACT_TRIGGER_OLD,CONTRACT_TRIGGER_NEW)):
             old_text=self.blob(before[path][2]);new_text=self.blob(after[path][2])
-            require(old_text.count(old)==1 and new_text==old_text.replace(old,new,1),'controller workflow changed beyond fixed input/trigger-only diff: '+path)
+            if association_only:
+                require(before[path]==after[path] and before[path][:2]==('100644','blob') and old_text==new_text and old_text.count(new)==1,
+                        'association controller workflows not unchanged current templates: '+path)
+            else:require(old_text.count(old)==1 and new_text==old_text.replace(old,new,1),'controller workflow changed beyond fixed input/trigger-only diff: '+path)
         run_id=self.i['controller_contract_run'];run=self.c.api(f'repos/{REPO}/actions/runs/{run_id}')
         require(run.get('id')==run_id and run.get('head_sha')==self.controller and run.get('head_repository',{}).get('full_name')==REPO
                 and run.get('event')=='push' and run.get('head_branch')=='main' and run.get('path')=='.github/workflows/release-contract.yml'
                 and run.get('status')=='completed' and run.get('conclusion')=='success','wrong or failed controller-main contract run')
         jobs,history=self.attempt_jobs(run,'controller-contract',self.controller,{'contract'})
         require(jobs['contract']['conclusion']=='success','controller contract job failed')
-        return {'mode':'direct-control-only-successor','sha':self.controller,'tree':controller['tree']['sha'],'pr':number,'prHead':head,
+        return {'mode':'direct-association-only-successor' if association_only else 'direct-control-only-successor','sha':self.controller,'tree':controller['tree']['sha'],'pr':number,'prHead':head,
                 'qualifiedSource':self.source,'qualifiedSourceTree':source['tree']['sha'],
                 'changedControlBlobs':[{'path':p,'mode':'100644','sourceBlob':before[p][2],'controllerBlob':after[p][2]} for p in sorted(changed)],
                 'contractRun':run_id,'contractJob':jobs['contract']['id'],'contractAttemptHistory':history}
@@ -361,11 +427,12 @@ class Qualification:
         main=self.main(); p=self.c.api(f'repos/{REPO}/pulls/{self.i["pr"]}');require(p['merged'] and p['merge_commit_sha']==self.source and p['base']['ref']=='main' and p['head']['repo']['full_name']==REPO,'merged PR mismatch')
         head=p['head']['sha'];require(len(main['parents'])==2 and main['parents'][1]['sha']==head,'ancestry not exact merge')
         require(self.c.api(f'repos/{REPO}/git/commits/{head}')['tree']['sha']==main['tree']['sha'],'PR/main tree mismatch')
+        self.qualification_pr=p
         return head,main['tree']['sha'],main['parents'][0]['sha']
     def attempt_jobs(self,run,key,expected,names):
         run_id=run['id'];attempt=run.get('run_attempt')
         require(type(attempt) is int and 1<=attempt<=MAX_ATTEMPTS,'invalid/excessive run attempts: '+key)
-        actual={};seen_ids=set();history=[];previous_end=None
+        actual={};seen_ids=set();history=[];previous_end=None;attempt_details=[]
         for n in range(1,attempt+1):
             path=f'repos/{REPO}/actions/runs/{run_id}/attempts/{n}'
             detail=self.c.api(path)
@@ -373,6 +440,7 @@ class Qualification:
                     and detail.get('event')==run['event'] and detail.get('path')==run['path']
                     and detail.get('head_repository',{}).get('full_name')==REPO and detail.get('status')=='completed',
                     'attempt identity mismatch: '+key)
+            attempt_details.append(detail)
             start=timestamp(detail.get('run_started_at'));end=timestamp(detail.get('updated_at'))
             require(start<=end and (previous_end is None or previous_end<=start),'overlapping or reversed attempt interval: '+key)
             previous_end=end
@@ -398,7 +466,7 @@ class Qualification:
                 else:
                     require(not any(p['fingerprint']==fingerprint for p in actual.values()),'duplicate actual execution identity: '+name)
                     producer={'jobId':job_id,'jobName':name,'attempt':n,'conclusion':conclusion,'startedAt':js,
-                              'completedAt':je,'fingerprint':fingerprint}
+                              'completedAt':je,'fingerprint':fingerprint,'steps':j['steps']}
                     actual[job_id]=producer
                 latest_actual[name]=producer
                 entries.append({'id':job_id,'name':name,'conclusion':conclusion,'startedAt':js,'completedAt':je,
@@ -410,19 +478,96 @@ class Qualification:
         require(all(latest_by[name].get('id')==by[name]['id'] and latest_by[name].get('run_attempt')==attempt
                     and job_fingerprint(latest_by[name])==job_fingerprint(by[name]) for name in names),'latest/attempt jobs disagree: '+key)
         require(history[-1]['conclusion']==run.get('conclusion'),'latest attempt/run conclusion mismatch: '+key)
-        self.actual_jobs[key]=actual;self.latest_actual[key]=latest_actual
+        self.actual_jobs[key]=actual;self.latest_actual[key]=latest_actual;self.attempt_details=attempt_details
         return latest_by,history
+
+    def exact_pr_association(self,associated,head,base):
+        require(isinstance(associated,list) and len(associated)==1 and isinstance(associated[0],dict),
+                'missing/ambiguous PR-run association')
+        a=associated[0]
+        require(a.get('number')==self.i['pr'] and a.get('head',{}).get('sha')==head
+                and a.get('head',{}).get('repo',{}).get('id')==REPO_ID
+                and a.get('base',{}).get('ref')=='main' and a.get('base',{}).get('sha')==base
+                and a.get('base',{}).get('repo',{}).get('id')==REPO_ID,'wrong PR run ancestry')
+    def alternate_pr_association(self,key,run,head,base):
+        # The API can drop associations for a merged/deleted head branch.
+        # This is not a waiver: bind the same exact PR using independent
+        # current commit association + historical runner checkout proof.
+        p=self.qualification_pr
+        branch=p.get('head',{}).get('ref')
+        def repo_id(value):
+            return isinstance(value,dict) and value.get('id')==REPO_ID and value.get('full_name')==REPO
+        require(isinstance(branch,str) and branch and len(branch)<=255 and branch!='main'
+                and p.get('number')==self.i['pr'] and p.get('merged') is True and p.get('state')=='closed'
+                and p.get('merge_commit_sha')==self.source
+                and p.get('head',{}).get('sha')==head and repo_id(p.get('head',{}).get('repo'))
+                and p.get('base',{}).get('ref')=='main' and p.get('base',{}).get('sha')==base
+                and repo_id(p.get('base',{}).get('repo'))
+                and run.get('head_branch')==branch and repo_id(run.get('repository')) and repo_id(run.get('head_repository')),
+                'alternate PR identity/branch/repository mismatch')
+        created=timestamp(p.get('created_at'));merged=timestamp(p.get('merged_at'));rc=timestamp(run.get('created_at'))
+        require(created<=rc<merged,'PR run not created before merge')
+        # A page size of two is sufficient to detect ambiguity; demand the
+        # second page empty as well, so unexpected/truncated results fail closed.
+        path=f'repos/{REPO}/commits/{head}/pulls?per_page=2&page='
+        links=self.c.api(path+'1')
+        require(isinstance(links,list) and len(links)==1 and self.c.api(path+'2')==[],
+                'unknown/ambiguous commit PR association')
+        linked=links[0]
+        require(isinstance(linked,dict) and linked.get('number')==self.i['pr'] and linked.get('state')=='closed'
+                and linked.get('merge_commit_sha')==self.source and linked.get('merged_at')==merged
+                and linked.get('head',{}).get('sha')==head and linked.get('head',{}).get('ref')==branch
+                and linked.get('base',{}).get('sha')==base and linked.get('base',{}).get('ref')=='main'
+                and repo_id(linked.get('head',{}).get('repo')) and repo_id(linked.get('base',{}).get('repo')),
+                'commit PR association differs')
+        sid=run.get('check_suite_id')
+        require(type(sid) is int and 0<sid<10**19,'missing exact PR check suite')
+        suite=self.c.api(f'repos/{REPO}/check-suites/{sid}')
+        require(suite.get('id')==sid and suite.get('head_sha')==head and suite.get('after')==head
+                and suite.get('head_branch')==branch and repo_id(suite.get('repository'))
+                and suite.get('app',{}).get('id')==15368 and suite.get('app',{}).get('slug')=='github-actions'
+                and suite.get('status')=='completed' and suite.get('conclusion')==run.get('conclusion')
+                and timestamp(suite.get('created_at'))==rc
+                and rc<=timestamp(suite.get('updated_at'))<merged,'check suite identity/timing mismatch')
+        for detail in [suite,*self.attempt_details]:
+            assoc=detail.get('pull_requests')
+            if assoc!=[]:self.exact_pr_association(assoc,head,base)
+        for detail in self.attempt_details:
+            require(detail.get('check_suite_id')==sid and detail.get('workflow_id')==run.get('workflow_id')
+                    and detail.get('head_branch')==branch and repo_id(detail.get('repository')) and repo_id(detail.get('head_repository'))
+                    and timestamp(detail.get('created_at'))==rc
+                    and rc<=timestamp(detail.get('run_started_at'))<=timestamp(detail.get('updated_at'))<merged,
+                    'PR attempt identity/timing mismatch')
+        require(rc<=timestamp(run.get('run_started_at'))<=timestamp(run.get('updated_at'))<merged,
+                'PR run finished after merge')
+        producers=[]
+        for job in sorted(self.actual_jobs[key].values(),key=lambda j:j['jobId']):
+            require(rc<=job['startedAt']<=job['completedAt']<merged,'PR producer outside original lifetime')
+            sha=checkout_merge_proof(self.c.logs(job['jobId']),key,self.i['pr'],job['steps'],job['jobName'],head)
+            producers.append({'jobId':job['jobId'],'attempt':job['attempt'],'syntheticMerge':sha})
+        require(producers and len({j['syntheticMerge'] for j in producers})==1,'conflicting synthetic merge checkout evidence')
+        sha=producers[0]['syntheticMerge']
+        synthetic=self.c.api(f'repos/{REPO}/git/commits/{sha}')
+        require(synthetic.get('sha')==sha and [x.get('sha') for x in synthetic.get('parents',[])]==[base,head]
+                and synthetic.get('tree',{}).get('sha')==self.source_commit['tree']['sha']
+                and created<=timestamp(synthetic.get('author',{}).get('date'))<=rc,
+                'synthetic merge commit parent/tree/timing mismatch')
+        require(getattr(self,'synthetic_merge',sha)==sha,'PR gates disagree on synthetic merge')
+        self.synthetic_merge=sha
+        return {'mode':'commit-pr-plus-runner-synthetic-merge','pr':self.i['pr'],'run':run['id'],'suite':sid,
+                'syntheticMerge':sha,'base':base,'head':head,'tree':synthetic['tree']['sha'],'producers':producers}
 
     def outcomes(self,head,base):
         result={}
         for key,(path,event,names) in GATES.items():
             id=self.i['gates'][key]; r=self.c.api(f'repos/{REPO}/actions/runs/{id}');expected=self.source if event=='push' else head
             require(r['id']==id and r['head_sha']==expected and r['head_repository']['full_name']==REPO and r['event']==event and r['path']=='.github/workflows/'+path and r['status']=='completed','wrong or incomplete run: '+key)
+            association=None
             if event=='push':require(r['head_branch']=='main','wrong push branch')
-            else:
-                associated=r.get('pull_requests',[]);require(len(associated)==1,'missing/ambiguous PR-run association')
-                a=associated[0];require(a['number']==self.i['pr'] and a['head']['sha']==head and a['head']['repo']['id']==REPO_ID and a['base']['ref']=='main' and a['base']['sha']==base and a['base']['repo']['id']==REPO_ID,'wrong PR run ancestry')
+            elif r.get('pull_requests')!=[]:self.exact_pr_association(r.get('pull_requests'),head,base)
             by,history=self.attempt_jobs(r,key,expected,names)
+            if event=='pull_request':
+                association=self.alternate_pr_association(key,r,head,base) if r.get('pull_requests')==[] else {'mode':'run-pr-association','pr':self.i['pr']}
             evidence=[];blocked=False
             for name in sorted(names):
                 j=by[name];require(j['status']=='completed','incomplete job: '+name);status=j['conclusion'];producer=self.latest_actual[key][name];item={'id':j['id'],'name':name,'conclusion':status,'producerJobId':producer['jobId'],'producerAttempt':producer['attempt']}
@@ -434,6 +579,7 @@ class Qualification:
                 evidence.append(item)
             require(r['conclusion']==('failure' if blocked else 'success'),'run conclusion mismatch')
             result[key]={'id':id,'source':expected,'event':event,'conclusion':r['conclusion'],'jobs':evidence,'attemptHistory':history}
+            if association is not None:result[key]['prAssociation']=association
         return result
     def bind_artifacts(self):
         run=self.i['gates']['artifact'];actual=self.actual_jobs['artifact'];latest=self.latest_actual['artifact']

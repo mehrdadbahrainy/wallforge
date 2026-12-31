@@ -24,7 +24,7 @@ def raw(mode='verify',release_id='0'):
 
 class Fake:
     def __init__(self,work):
-        self.work=work;self.state=None;self.tag=None;self.mutations=[];self.download={};self.pr={'merged':True,'merge_commit_sha':SOURCE,'base':{'ref':'main'},'head':{'sha':HEAD,'repo':{'full_name':r.REPO}}};self.source=SOURCE;self.tree=TREE;self.runs={};self.jobs={};self.prior_attempts={};self.latest_override={};self.extra_commits={};self.trees={};self.blobs={};self.controller_pr=None;self.log='';self.artifacts=[];self.attest_ok=True
+        self.work=work;self.state=None;self.tag=None;self.mutations=[];self.download={};self.pr={'merged':True,'merge_commit_sha':SOURCE,'base':{'ref':'main'},'head':{'sha':HEAD,'repo':{'full_name':r.REPO}}};self.source=SOURCE;self.tree=TREE;self.runs={};self.jobs={};self.prior_attempts={};self.latest_override={};self.extra_commits={};self.trees={};self.blobs={};self.controller_pr=None;self.log='';self.job_logs={};self.commit_links={};self.suites={};self.artifacts=[];self.attest_ok=True
         for key,(path,event,names) in r.GATES.items():
             id=json.loads(raw()['gates'])[key];sha=SOURCE if event=='push' else HEAD
             self.runs[id]=dict(id=id,head_sha=sha,head_repository={'full_name':r.REPO},head_branch='main',event=event,path='.github/workflows/'+path,status='completed',conclusion='success',run_attempt=1,run_started_at='2026-01-01T00:00:00Z',updated_at='2026-01-01T00:00:20Z',pull_requests=[{'number':123,'head':{'sha':HEAD,'repo':{'id':r.REPO_ID}},'base':{'ref':'main','sha':'d'*40,'repo':{'id':r.REPO_ID}}}] if event=='pull_request' else [])
@@ -77,6 +77,46 @@ class Fake:
         self.controller_pr={'number':CONTROL_PR,'merged':True,'merge_commit_sha':CONTROLLER,'base':{'ref':'main','sha':SOURCE,'repo':{'id':r.REPO_ID,'full_name':r.REPO}},'head':{'sha':CONTROL_HEAD,'repo':{'id':r.REPO_ID,'full_name':r.REPO}}}
         self.runs[CONTROL_RUN]=dict(id=CONTROL_RUN,head_sha=CONTROLLER,head_repository={'full_name':r.REPO},head_branch='main',event='push',path='.github/workflows/release-contract.yml',status='completed',conclusion='success',run_attempt=1,run_started_at='2026-01-01T01:00:00Z',updated_at='2026-01-01T01:00:20Z')
         self.jobs[CONTROL_RUN]=[dict(id=CONTROL_RUN*1000,run_id=CONTROL_RUN,run_attempt=1,head_sha=CONTROLLER,name='contract',status='completed',conclusion='success',started_at='2026-01-01T01:00:01Z',completed_at='2026-01-01T01:00:10Z',steps=[])]
+    def install_association_controller(self):
+        self.install_controller()
+        before={x['path']:x for x in self.trees[TREE]['tree']}
+        after={x['path']:x for x in self.trees[CONTROL_TREE]['tree']}
+        for path in r.CONTROLLER_PATHS-r.ASSOCIATION_CONTROLLER_PATHS:
+            before[path]['sha']=after[path]['sha']
+    def install_alternate_association(self):
+        repo={'id':r.REPO_ID,'full_name':r.REPO};base='d'*40;synthetic='2'*40
+        self.pr.update(number=123,state='closed',created_at='2025-12-31T23:59:00Z',merged_at='2026-01-01T00:01:00Z',
+                       base=dict(ref='main',sha=base,repo=repo),head=dict(ref='feature',sha=HEAD,repo=repo))
+        self.commit_links[1]=[copy.deepcopy(self.pr)];self.commit_links[2]=[]
+        self.extra_commits[synthetic]={'sha':synthetic,'parents':[{'sha':base},{'sha':HEAD}],'tree':{'sha':TREE},'author':{'date':'2025-12-31T23:59:59Z'}}
+        for key in ('strict','apt'):
+            rid=json.loads(raw()['gates'])[key];sid=rid+100;run=self.runs[rid]
+            run.update(pull_requests=[],head_branch='feature',repository=repo,head_repository=repo,
+                       created_at='2026-01-01T00:00:00Z',check_suite_id=sid,workflow_id=rid+200)
+            self.suites[sid]=dict(id=sid,head_sha=HEAD,after=HEAD,head_branch='feature',repository=repo,
+                                 app={'id':15368,'slug':'github-actions'},status='completed',conclusion='success',
+                                 created_at='2026-01-01T00:00:00Z',updated_at='2026-01-01T00:00:20Z',pull_requests=[])
+            for j in self.jobs[rid]:
+                steps=[dict(name='Run actions/checkout@v4',number=2,status='completed',conclusion='success',
+                            started_at='2026-01-01T00:00:02Z',completed_at='2026-01-01T00:00:03Z')]
+                if key=='strict':steps.append(dict(steps[0],number=3,started_at='2026-01-01T00:00:04Z',completed_at='2026-01-01T00:00:06Z'))
+                j['steps']=steps
+                primary='206caa9915580b950bff89d134f72b4c2f3197fc' if j['name']=='accepted-baseline-38 native independent samples' else HEAD
+                logs=['2026-01-01T00:00:02.0000000Z '+x for x in [
+                    '##[group]Run actions/checkout@v4','Syncing repository: '+r.REPO,"Working directory is '/home/runner/work/wallforge/wallforge/source'",
+                    '[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin '+primary,
+                    '[command]/usr/bin/git checkout --progress --force '+primary,'[command]/usr/bin/git log -1 --format=%H',primary]] if key=='strict' else []
+                second='04' if key=='strict' else '02'
+                prefix=f'2026-01-01T00:00:{second}.0000000Z '
+                root='/home/runner/work/wallforge/wallforge'+('/diagnostic-source' if key=='strict' else '')
+                logs.extend(prefix+x for x in [
+                    '##[group]Run actions/checkout@v4','Syncing repository: '+r.REPO,"Working directory is '"+root+"'",
+                    '##[group]Fetching the repository',
+                    '[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +'+synthetic+':refs/remotes/pull/123/merge',
+                    'From https://github.com/'+r.REPO,'##[group]Checking out the ref',
+                    '[command]/usr/bin/git checkout --progress --force refs/remotes/pull/123/merge',
+                    '[command]/usr/bin/git log -1 --format=%H',synthetic,'##[group]Run fixture product tests'])
+                self.job_logs[j['id']]='\n'.join(logs)
     def api(self,path,payload=None,method='GET'):
         p=path.removeprefix(f'repos/{r.REPO}/')
         if p=='git/ref/heads/main':return {'object':{'sha':self.source,'type':'commit'}}
@@ -86,6 +126,8 @@ class Fake:
             return {'sha':sha,'tree':{'sha':self.tree},'parents':[{'sha':'d'*40},{'sha':HEAD}]}
         if p.startswith('git/trees/'):return self.trees[p.split('/')[2].split('?')[0]]
         if p.startswith('git/blobs/'):return self.blobs[p.split('/')[2]]
+        if p.startswith('commits/'+HEAD+'/pulls?per_page=2&page='):return self.commit_links.get(int(p[-1]),[])
+        if p.startswith('check-suites/'):return self.suites[int(p.split('/')[-1])]
         if p=='pulls/123':return self.pr
         if p==f'pulls/{CONTROL_PR}':return self.controller_pr
         if p.startswith('actions/runs/'):
@@ -107,7 +149,7 @@ class Fake:
     def pages(self,path):return [copy.deepcopy(self.state)] if self.state else []
     def binary(self,path,out,size,asset=False):out.write_bytes(self.download[path])
     def attestation(self,path,source):r.require(self.attest_ok and source==SOURCE,'bad attestation')
-    def logs(self,id):return self.log
+    def logs(self,id):return self.job_logs.get(id,self.log)
     def upload(self,id,name,p):
         self.mutations.append(('upload',id,name));aid=len(self.state['assets'])+100;self.state['assets'].append(dict(id=aid,name=name,state='uploaded',size=p.stat().st_size,digest='sha256:'+r.hashfile(p)));self.download[f'repos/{r.REPO}/releases/assets/{aid}']=p.read_bytes()
 
@@ -198,6 +240,86 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.f.state['target_commitish'],SOURCE)
         p=self.controller_q('publish','99');a,b=p.prepare();p.release(a,b)
         self.assertEqual(self.f.tag,SOURCE);self.assertEqual(self.f.source,CONTROLLER)
+    def test_association_only_controller_unchanged_workflow_bytes(self):
+        self.f.install_association_controller();q=self.controller_q();a,b=q.prepare();q.release(a,b)
+        ci=json.loads(a['CI-GATES.json'].read_text());proof=ci['releaseController']
+        self.assertEqual(proof['mode'],'direct-association-only-successor')
+        self.assertEqual({x['path'] for x in proof['changedControlBlobs']},r.ASSOCIATION_CONTROLLER_PATHS)
+        self.assertFalse(self.f.mutations)
+    def test_association_controller_wrong_unchanged_template_refuses(self):
+        self.f.install_association_controller()
+        for sha in (TREE,CONTROL_TREE):
+            entry=next(x for x in self.f.trees[sha]['tree'] if x['path']=='.github/workflows/verified-release.yml');entry['sha']=self.f.blob('unexpected old workflow')
+        self.refuse(self.controller_q())
+    def test_association_controller_extra_path_refuses(self):
+        self.f.install_association_controller()
+        entry=next(x for x in self.f.trees[CONTROL_TREE]['tree'] if x['path']=='src/WallForge.Api/Program.cs')
+        entry['sha']=self.f.blob('different product');self.refuse(self.controller_q())
+    def test_association_controller_not_direct_source_successor_refuses(self):
+        self.f.install_association_controller();self.f.extra_commits[CONTROLLER]['parents'][0]['sha']='0'*40
+        self.refuse(self.controller_q())
+    def test_association_controller_workflow_mode_refuses(self):
+        self.f.install_association_controller()
+        for sha in (TREE,CONTROL_TREE):
+            next(x for x in self.f.trees[sha]['tree'] if x['path']=='.github/workflows/verified-release.yml')['mode']='100755'
+        self.refuse(self.controller_q())
+    def test_exact_alternate_pr_association_receipt(self):
+        self.f.install_alternate_association();q=self.q();a,b=q.prepare();q.release(a,b)
+        ci=json.loads(a['CI-GATES.json'].read_text())
+        for key,count in (('strict',3),('apt',1)):
+            p=ci['gates'][key]['prAssociation'];self.assertEqual(p['mode'],'commit-pr-plus-runner-synthetic-merge')
+            self.assertEqual(p['syntheticMerge'],'2'*40);self.assertEqual(len(p['producers']),count)
+        self.assertFalse(self.f.mutations)
+    def test_alternate_association_metadata_refusal_matrix(self):
+        cases=[
+            ('null run association',lambda f:f.runs[7].update(pull_requests=None)),
+            ('wrong nonempty association',lambda f:f.runs[7].update(pull_requests=[{'number':999}])),
+            ('ambiguous nonempty association',lambda f:f.runs[7].update(pull_requests=[{},{}])),
+            ('missing association',lambda f:f.runs[7].pop('pull_requests')),
+            ('unknown commit links',lambda f:f.commit_links.update({1:[]})),
+            ('ambiguous commit links',lambda f:f.commit_links[1].append(copy.deepcopy(f.pr))),
+            ('truncated commit links',lambda f:f.commit_links.update({2:[copy.deepcopy(f.pr)]})),
+            ('wrong commit PR base',lambda f:f.commit_links[1][0]['base'].update(sha='0'*40)),
+            ('wrong PR base',lambda f:f.pr['base'].update(sha='0'*40)),
+            ('fork run',lambda f:f.runs[7].update(repository={'id':999,'full_name':'fork/repo'})),
+            ('wrong suite app',lambda f:f.suites[107]['app'].update(id=999)),
+            ('contradictory suite',lambda f:f.suites[107].update(pull_requests=[{'number':999}])),
+            ('null suite association',lambda f:f.suites[107].update(pull_requests=None)),
+            ('wrong suite branch',lambda f:f.suites[107].update(head_branch='other')),
+            ('suite after merge',lambda f:f.suites[107].update(updated_at='2026-01-01T00:02:00Z')),
+            ('run after merge',lambda f:f.runs[7].update(updated_at='2026-01-01T00:02:00Z')),
+            ('attempt contradiction',lambda f:f.prior_attempts.update({(7,1):(dict(f.runs[7],check_suite_id=888),f.jobs[7])})),
+            ('attempt association conflict',lambda f:f.prior_attempts.update({(7,1):(dict(f.runs[7],pull_requests=[{'number':999}]),f.jobs[7])})),
+            ('wrong synthetic tree',lambda f:f.extra_commits['2'*40]['tree'].update(sha='0'*40)),
+            ('wrong synthetic parent order',lambda f:f.extra_commits['2'*40]['parents'].reverse()),
+            ('wrong synthetic time',lambda f:f.extra_commits['2'*40]['author'].update(date='2026-01-01T00:02:00Z')),
+        ]
+        for label,change in cases:
+            with self.subTest(label=label):
+                self.f=Fake(self.work);self.f.install_alternate_association();change(self.f);self.refuse(self.q())
+    def test_alternate_checkout_refusal_matrix(self):
+        cases=[
+            ('wrong ref',lambda t:t.replace('pull/123/merge','pull/456/merge')),
+            ('wrong output',lambda t:t.replace('\n2026-01-01T00:00:04.0000000Z '+ '2'*40,'\n2026-01-01T00:00:04.0000000Z '+'3'*40)),
+            ('wrong order',lambda t:t.replace('##[group]Checking out the ref','##[group]Fetching the repository')),
+            ('missing repo anchor',lambda t:t.replace('Syncing repository: '+r.REPO,'other repository')),
+            ('wrong checkout path',lambda t:t.replace('/diagnostic-source','/wrong')),
+            ('late log timestamp',lambda t:t.replace('00:00:04.','00:00:09.')),
+            ('fake later fetch',lambda t:t+'\n2026-01-01T00:00:09.0000000Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/123/merge'),
+            ('duplicate checkout',lambda t:t+'\n2026-01-01T00:00:09.0000000Z ##[group]Run actions/checkout@v4'),
+        ]
+        for label,change in cases:
+            with self.subTest(label=label):
+                self.f=Fake(self.work);self.f.install_alternate_association()
+                job=self.f.jobs[7][0]['id'];self.f.job_logs[job]=change(self.f.job_logs[job]);self.refuse(self.q())
+    def test_alternate_conflicting_producer_merge_sha(self):
+        self.f.install_alternate_association();job=self.f.jobs[7][0]['id']
+        self.f.job_logs[job]=self.f.job_logs[job].replace('2'*40,'3'*40);self.refuse(self.q())
+    def test_alternate_cross_gate_conflicting_synthetic_sha(self):
+        self.f.install_alternate_association();j=self.f.jobs[8][0]['id']
+        self.f.job_logs[j]=self.f.job_logs[j].replace('2'*40,'3'*40)
+        self.f.extra_commits['3'*40]=dict(self.f.extra_commits['2'*40],sha='3'*40)
+        self.refuse(self.q())
     def test_controller_product_change_refuses(self):
         self.f.install_controller();entry=next(x for x in self.f.trees[CONTROL_TREE]['tree'] if x['path']=='src/WallForge.Api/Program.cs');entry['sha']=self.f.blob('malicious product change');self.refuse(self.controller_q())
     def test_controller_new_or_deleted_path_refuses(self):
